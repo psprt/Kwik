@@ -6,6 +6,9 @@
   "mode": "client",
   "log_level": "info",
 
+  // Optional local HTTP control & test API (/health, /match, /probe)
+  "api_listen": "127.0.0.1:10811",
+
   // Optional pure-Go Fake-IP DNS (auto-enabled whenever a "tun" inbound is configured)
   "dns": {
     "fakeip_enabled": false,
@@ -33,7 +36,7 @@
     {
       "tag": "mixed-in",
       "type": "mixed",
-      "listen": "127.0.0.1:7890"
+      "listen": "127.0.0.1:10810"
     }
     // Pure-Go Linux TUN inbound (requires CAP_NET_ADMIN / root)
     /*
@@ -42,7 +45,7 @@
       "tag": "tun-in",
       "type": "tun",
       "interface_name": "kwik0",
-      "inet4_address": "172.19.0.1/30",
+      "inet4_address": "172.24.0.1/30",
       "mtu": 1500,
       "auto_route": true,
       "sniff": true

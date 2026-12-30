@@ -11,8 +11,9 @@ import (
 
 // Config represents the top-level JSONC configuration for Kwik.
 type Config struct {
-	Mode      string       `json:"mode"`      // "client" or "server"
-	LogLevel  string       `json:"log_level"` // "debug", "info", "warn", "error"
+	Mode      string       `json:"mode"`                 // "client" or "server"
+	LogLevel  string       `json:"log_level"`            // "debug", "info", "warn", "error"
+	APIListen string       `json:"api_listen,omitempty"` // optional control/test HTTP API (e.g. "127.0.0.1:10811")
 	DNS       *DNSConfig   `json:"dns,omitempty"`
 	Kwikr     *KwikrConfig `json:"kwikr,omitempty"`
 	Inbounds  []Inbound    `json:"inbounds"`
@@ -84,7 +85,7 @@ type Inbound struct {
 
 	// TUN-specific options (type == "tun")
 	InterfaceName string `json:"interface_name,omitempty"` // defaults to "kwik0"
-	Inet4Address  string `json:"inet4_address,omitempty"`  // defaults to "172.19.0.1/30"
+	Inet4Address  string `json:"inet4_address,omitempty"`  // defaults to "172.24.0.1/30"
 	MTU           int    `json:"mtu,omitempty"`            // defaults to 1500
 	AutoRoute     bool   `json:"auto_route,omitempty"`
 	StrictRoute   bool   `json:"strict_route,omitempty"`
@@ -276,7 +277,7 @@ func Parse(data []byte) (*Config, error) {
 				cfg.Inbounds[i].InterfaceName = "kwik0"
 			}
 			if cfg.Inbounds[i].Inet4Address == "" {
-				cfg.Inbounds[i].Inet4Address = "172.19.0.1/30"
+				cfg.Inbounds[i].Inet4Address = "172.24.0.1/30"
 			}
 			if cfg.Inbounds[i].MTU <= 0 {
 				cfg.Inbounds[i].MTU = 1500

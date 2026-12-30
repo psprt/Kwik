@@ -6,6 +6,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
@@ -81,7 +82,8 @@ func TestEngineM4SRSTUNFakeIPAndKwikr(t *testing.T) {
 
 	// 4. Start client Engine with: mixed + .srs rule-set + Fake-IP DNS + embedded Kwikr (KTP/1)
 	cliCfg := &config.Config{
-		Mode: "client",
+		Mode:      "client",
+		APIListen: "127.0.0.1:0",
 		DNS: &config.DNSConfig{
 			FakeIPEnabled: true,
 			FakeIPCIDR:    "198.18.0.0/15",
@@ -210,6 +212,47 @@ func TestEngineM4SRSTUNFakeIPAndKwikr(t *testing.T) {
 	}
 	if !bytes.Equal(got.Bytes(), msg) {
 		t.Fatalf("TUN->KPP/1 echo mismatch: got %q want %q", got.String(), string(msg))
+	}
+
+	// 6. Verify control API: /health, /match, and /probe through KPP/1 tunnel
+	probeSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("203.0.113.42"))
+	}))
+	defer probeSrv.Close()
+
+	apiBase := cliBound["api"]
+	if apiBase == "" {
+		t.Fatal("expected control API bound address")
+	}
+	hResp, err := http.Get(apiBase + "/health")
+	if err != nil {
+		t.Fatalf("api /health failed: %v", err)
+	}
+	defer hResp.Body.Close()
+	var hData map[string]any
+	if err := json.NewDecoder(hResp.Body).Decode(&hData); err != nil || hData["ok"] != true || hData["version"] != "0.4.0-alpha.1" {
+		t.Fatalf("unexpected api /health: %+v err=%v", hData, err)
+	}
+
+	mResp, err := http.Get(apiBase + "/match?host=sub.blocked.m4.test&port=443&net=tcp")
+	if err != nil {
+		t.Fatalf("api /match failed: %v", err)
+	}
+	defer mResp.Body.Close()
+	var mData map[string]any
+	if err := json.NewDecoder(mResp.Body).Decode(&mData); err != nil || mData["outbound"] != "block" {
+		t.Fatalf("unexpected api /match: %+v err=%v", mData, err)
+	}
+
+	pResp, err := http.Get(apiBase + "/probe?outbound=kpp-out&url=" + probeSrv.URL)
+	if err != nil {
+		t.Fatalf("api /probe failed: %v", err)
+	}
+	defer pResp.Body.Close()
+	var pData ProbeResult
+	if err := json.NewDecoder(pResp.Body).Decode(&pData); err != nil || !pData.OK || pData.Body != "203.0.113.42" {
+		t.Fatalf("unexpected api /probe: %+v err=%v", pData, err)
 	}
 	_ = dns.TypeA
 }

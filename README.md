@@ -2,7 +2,7 @@
 
 Lightweight, self-owned multi-protocol proxy engine in pure Go (`CGO_ENABLED=0`), designed around **KPP/1** (Kwik Proxy Protocol v1) with **Route A-Lite** compatibility for mainstream airport protocols.
 
-## Supported Protocols & Subsystems (v0.4.0-m4)
+## Supported Protocols & Subsystems (v0.4.0-alpha.1)
 
 | Protocol | Transport Composition | TCP | UDP | Notes |
 | :--- | :--- | :---: | :---: | :--- |
@@ -21,6 +21,15 @@ Lightweight, self-owned multi-protocol proxy engine in pure Go (`CGO_ENABLED=0`)
 - QUIC / HTTP/3 & RFC 9221 Datagrams: [`github.com/quic-go/quic-go`](https://github.com/quic-go/quic-go) (`v0.51.0`)
 - Standard `XTLS REALITY` client handshake, pure-Go RFC 6455 WebSocket wrapper, and pure-Go BLAKE3-256 are implemented directly in this repo with zero extra dependencies.
 
+## Default Port Scheme
+
+| Component | Default | Description |
+| :--- | :--- | :--- |
+| `mixed` inbound | `127.0.0.1:10810` | SOCKS5 + HTTP mixed local proxy (replaces generic `7890`) |
+| `api_listen` | `127.0.0.1:10811` | Local HTTP test/control API (`/health`, `/match`, `/probe`) |
+| `kwikr` (`KTP/1`) | `127.0.0.1:8787` | Embedded Kwikr Hub + EdgePeer + `/tcp` gateway (retains Kwikr native port) |
+| `tun` interface | `kwik0` / `172.24.0.1/30` | Pure-Go L3 TUN + Fake-IP `198.18.0.0/15` |
+
 ## CLI Usage
 
 ```bash
@@ -31,8 +40,12 @@ CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o kwik ./cmd/kwik
 ./kwik check -c examples/client.jsonc
 ./kwik run -c examples/client.jsonc
 
+# Test proxy / exit IP / route match directly (works even behind a router proxy)
+./kwik test -c examples/client.jsonc -match www.baidu.cn
+./kwik test -u 'anytls://password@host:443?sni=www.microsoft.com&fp=chrome#node' -ip
+
 # Instant local proxy from a single airport URI
-./kwik quick -u 'anytls://password@host:443?sni=www.microsoft.com&fp=chrome#node' -l 127.0.0.1:7890
+./kwik quick -u 'anytls://password@host:443?sni=www.microsoft.com&fp=chrome#node' -l 127.0.0.1:10810
 
 # Convert an airport URI into JSONC client config
 ./kwik import-uri 'tuic://uuid:pass@host:443?sni=example.com&alpn=h3#node'

@@ -1,13 +1,17 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"flag"
 	"fmt"
 	"log"
+	"net"
 	"os"
 	"os/signal"
+	"strconv"
 	"syscall"
+	"time"
 
 	"github.com/psprt/kwik/pkg/config"
 	"github.com/psprt/kwik/pkg/engine"
@@ -17,7 +21,7 @@ import (
 	"github.com/psprt/kwik/pkg/transport"
 )
 
-const version = "0.4.0-m4 (Route A-Lite · KPP/1 + SS/2022 + AnyTLS + TUIC v5 + Hysteria2 + TUN + SRS + KTP/1)"
+const version = "0.4.0-alpha.1 (Route A-Lite · KPP/1 + SS/2022 + AnyTLS + TUIC v5 + Hysteria2 + TUN + SRS + KTP/1)"
 
 func main() {
 	if len(os.Args) < 2 {
@@ -53,10 +57,10 @@ func main() {
 		fmt.Println(string(b))
 	case "import-uri":
 		fs := flag.NewFlagSet("import-uri", flag.ExitOnError)
-		listen := fs.String("listen", "127.0.0.1:7890", "local mixed inbound listen address")
+		listen := fs.String("listen", "127.0.0.1:10810", "local mixed inbound listen address")
 		_ = fs.Parse(os.Args[2:])
 		if fs.NArg() < 1 {
-			log.Fatal("usage: kwik import-uri [-listen 127.0.0.1:7890] <uri>")
+			log.Fatal("usage: kwik import-uri [-listen 127.0.0.1:10810] <uri>")
 		}
 		cfg, err := buildClientConfigFromURI(fs.Arg(0), *listen)
 		if err != nil {
@@ -67,16 +71,67 @@ func main() {
 	case "quick":
 		fs := flag.NewFlagSet("quick", flag.ExitOnError)
 		uri := fs.String("u", "", "airport / KPP share URI")
-		listen := fs.String("l", "127.0.0.1:7890", "local mixed SOCKS5+HTTP listen address")
+		listen := fs.String("l", "127.0.0.1:10810", "local mixed SOCKS5+HTTP listen address")
 		_ = fs.Parse(os.Args[2:])
 		if *uri == "" {
-			log.Fatal("usage: kwik quick -u <uri> [-l 127.0.0.1:7890]")
+			log.Fatal("usage: kwik quick -u <uri> [-l 127.0.0.1:10810]")
 		}
 		cfg, err := buildClientConfigFromURI(*uri, *listen)
 		if err != nil {
 			log.Fatalf("quick URI error: %v", err)
 		}
 		runEngine(cfg)
+	case "test":
+		fs := flag.NewFlagSet("test", flag.ExitOnError)
+		cfgPath := fs.String("c", "", "path to JSONC config file")
+		uri := fs.String("u", "", "airport / KPP share URI")
+		outbound := fs.String("outbound", "", "outbound tag to probe (default: route.final)")
+		probeURL := fs.String("url", "http://cp.cloudflare.com/generate_204", "URL to probe through outbound")
+		wantIP := fs.Bool("ip", false, "shorthand for -url http://api.ipify.org")
+		matchTarget := fs.String("match", "", "test route decision for host[:port] without network I/O")
+		_ = fs.Parse(os.Args[2:])
+		if *cfgPath == "" && *uri == "" {
+			log.Fatal("usage: kwik test (-c <config.jsonc> | -u <uri>) [-outbound tag] [-url http://...] [-ip] [-match host[:port]]")
+		}
+		var cfg *config.Config
+		var err error
+		if *cfgPath != "" {
+			cfg, err = config.LoadFile(*cfgPath)
+		} else {
+			cfg, err = buildClientConfigFromURI(*uri, "127.0.0.1:10810")
+		}
+		if err != nil {
+			log.Fatalf("load config failed: %v", err)
+		}
+		eng, err := engine.New(cfg)
+		if err != nil {
+			log.Fatalf("init engine failed: %v", err)
+		}
+		defer eng.Close()
+		if *matchTarget != "" {
+			host, portStr, merr := net.SplitHostPort(*matchTarget)
+			var port uint16
+			if merr != nil {
+				host = *matchTarget
+			} else if p, perr := strconv.Atoi(portStr); perr == nil && p > 0 && p <= 65535 {
+				port = uint16(p)
+			}
+			tag := eng.MatchRoute(host, port, "tcp", "")
+			fmt.Printf("MATCH target=%s outbound=%s\n", *matchTarget, tag)
+			return
+		}
+		targetURL := *probeURL
+		if *wantIP {
+			targetURL = "http://api.ipify.org"
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+		defer cancel()
+		res := eng.ProbeOutbound(ctx, *outbound, targetURL)
+		b, _ := json.MarshalIndent(res, "", "  ")
+		fmt.Println(string(b))
+		if !res.OK {
+			os.Exit(1)
+		}
 	case "ruleset-info":
 		if len(os.Args) < 3 {
 			log.Fatal("usage: kwik ruleset-info <path.srs|.list|.jsonc>")
@@ -175,7 +230,8 @@ func runEngine(cfg *config.Config) {
 func printUsage() {
 	fmt.Println("Usage: kwik <command> [options]")
 	fmt.Println("  run -c <config.jsonc>          Start Kwik client or server")
-	fmt.Println("  quick -u <uri> [-l addr]       Start local mixed proxy straight from a node URI")
+	fmt.Println("  test (-c cfg | -u uri) [opts]  Probe outbound latency/IP or test route match")
+	fmt.Println("  quick -u <uri> [-l addr]       Start local mixed proxy straight from a node URI (default :10810)")
 	fmt.Println("  import-uri [-listen addr] <uri> Convert an airport URI into JSONC client config")
 	fmt.Println("  ruleset-info <file>            Inspect transparent proxy .srs / .list / .jsonc rule-set")
 	fmt.Println("  check -c <config.jsonc>        Validate JSONC configuration")

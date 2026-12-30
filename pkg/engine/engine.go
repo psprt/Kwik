@@ -4,11 +4,15 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log"
 	"net"
+	"net/http"
+	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -297,7 +301,252 @@ func (e *Engine) Start() (map[string]string, error) {
 		}
 		bound["kwikr"] = addr
 	}
+	if e.cfg.APIListen != "" {
+		addr, err := e.startControlAPI(e.cfg.APIListen)
+		if err != nil {
+			_ = e.Close()
+			return nil, err
+		}
+		bound["api"] = addr
+	}
 	return bound, nil
+}
+
+// ProbeResult reports latency, HTTP status, and an optional body snippet from an outbound probe.
+type ProbeResult struct {
+	OK        bool   `json:"ok"`
+	Outbound  string `json:"outbound"`
+	URL       string `json:"url"`
+	Status    int    `json:"status,omitempty"`
+	LatencyMS int64  `json:"latency_ms"`
+	Body      string `json:"body,omitempty"`
+	Error     string `json:"error,omitempty"`
+}
+
+// MatchRoute exposes route evaluation for CLI testing and the control API.
+func (e *Engine) MatchRoute(host string, port uint16, network, protocol string) string {
+	return e.rt.MatchMeta(ruleset.MatchMeta{
+		Host:     host,
+		Port:     port,
+		Network:  network,
+		Protocol: protocol,
+	})
+}
+
+func (e *Engine) dialOutboundTag(ctx context.Context, tag, target string) (io.ReadWriteCloser, error) {
+	out, ok := e.findOutbound(tag)
+	if !ok {
+		if tag == "block" {
+			return nil, fmt.Errorf("blocked by rule: %s", target)
+		}
+		return (&net.Dialer{Timeout: 8 * time.Second}).DialContext(ctx, "tcp", target)
+	}
+	switch out.Type {
+	case "block":
+		return nil, fmt.Errorf("blocked by outbound %q: %s", out.Tag, target)
+	case "direct":
+		return (&net.Dialer{Timeout: 8 * time.Second}).DialContext(ctx, "tcp", target)
+	case "kpp":
+		sess, err := e.getOrDialKPP(out)
+		if err != nil {
+			return nil, err
+		}
+		return sess.OpenTCP(target)
+	case "ss", "shadowsocks", "anytls", "tuic", "hysteria2", "hy2":
+		ob, ok := e.outbounds[out.Tag]
+		if !ok {
+			return nil, fmt.Errorf("outbound %q not initialized", out.Tag)
+		}
+		return ob.DialTCP(ctx, target)
+	default:
+		return nil, fmt.Errorf("unsupported outbound type %q", out.Type)
+	}
+}
+
+// ProbeOutbound performs an end-to-end HTTP(S) GET through the named outbound and measures latency.
+func (e *Engine) ProbeOutbound(ctx context.Context, tag, probeURL string) ProbeResult {
+	if probeURL == "" {
+		probeURL = "http://cp.cloudflare.com/generate_204"
+	}
+	if tag == "" {
+		tag = e.cfg.Route.Final
+		if tag == "" {
+			for _, o := range e.cfg.Outbounds {
+				if o.Type != "direct" && o.Type != "block" {
+					tag = o.Tag
+					break
+				}
+			}
+		}
+	}
+	res := ProbeResult{Outbound: tag, URL: probeURL}
+	u, err := url.Parse(probeURL)
+	if err != nil || u.Host == "" {
+		res.Error = fmt.Sprintf("invalid probe url %q", probeURL)
+		return res
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "http" && scheme != "https" {
+		res.Error = "probe url must be http or https"
+		return res
+	}
+	host := u.Hostname()
+	port := u.Port()
+	if port == "" {
+		if scheme == "https" {
+			port = "443"
+		} else {
+			port = "80"
+		}
+	}
+	target := net.JoinHostPort(host, port)
+	path := u.RequestURI()
+	if path == "" {
+		path = "/"
+	}
+
+	start := time.Now()
+	raw, err := e.dialOutboundTag(ctx, tag, target)
+	if err != nil {
+		res.LatencyMS = time.Since(start).Milliseconds()
+		res.Error = err.Error()
+		return res
+	}
+	defer raw.Close()
+
+	var rw io.ReadWriter = raw
+	if scheme == "https" {
+		if nc, ok := raw.(net.Conn); ok {
+			tc := tls.Client(nc, &tls.Config{ServerName: host, MinVersion: tls.VersionTLS12})
+			_ = tc.SetDeadline(time.Now().Add(8 * time.Second))
+			if err := tc.HandshakeContext(ctx); err != nil {
+				res.LatencyMS = time.Since(start).Milliseconds()
+				res.Error = "tls handshake: " + err.Error()
+				return res
+			}
+			rw = tc
+		}
+	}
+	req := fmt.Sprintf("GET %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: kwik-probe/0.4\r\nConnection: close\r\n\r\n", path, u.Host)
+	if _, err := io.WriteString(rw, req); err != nil {
+		res.LatencyMS = time.Since(start).Milliseconds()
+		res.Error = err.Error()
+		return res
+	}
+	data, err := io.ReadAll(io.LimitReader(rw, 16384))
+	res.LatencyMS = time.Since(start).Milliseconds()
+	if err != nil && len(data) == 0 {
+		res.Error = err.Error()
+		return res
+	}
+	rawStr := string(data)
+	head, body, hasBody := strings.Cut(rawStr, "\r\n\r\n")
+	if !hasBody {
+		head = rawStr
+	}
+	if nl := strings.IndexByte(head, '\n'); nl >= 0 {
+		head = head[:nl]
+	}
+	parts := strings.Fields(head)
+	if len(parts) >= 2 {
+		if code, cerr := strconv.Atoi(parts[1]); cerr == nil {
+			res.Status = code
+		}
+	}
+	res.Body = strings.TrimSpace(body)
+	if len(res.Body) > 256 {
+		res.Body = res.Body[:256]
+	}
+	res.OK = res.Status >= 200 && res.Status < 400
+	if !res.OK && res.Error == "" {
+		res.Error = fmt.Sprintf("unexpected HTTP status line: %q", strings.TrimSpace(head))
+	}
+	return res
+}
+
+type apiServerCloser struct {
+	srv *http.Server
+}
+
+func (a apiServerCloser) Close() error {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	return a.srv.Shutdown(ctx)
+}
+
+func (e *Engine) startControlAPI(listen string) (string, error) {
+	ln, err := net.Listen("tcp", listen)
+	if err != nil {
+		return "", fmt.Errorf("api listen %s: %w", listen, err)
+	}
+	mux := http.NewServeMux()
+	writeJSON := func(w http.ResponseWriter, code int, v any) {
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-store")
+		w.WriteHeader(code)
+		_ = json.NewEncoder(w).Encode(v)
+	}
+	mux.HandleFunc("/health", func(w http.ResponseWriter, _ *http.Request) {
+		ins := make([]string, 0, len(e.cfg.Inbounds))
+		for _, in := range e.cfg.Inbounds {
+			ins = append(ins, in.Tag)
+		}
+		outs := make([]string, 0, len(e.cfg.Outbounds))
+		for _, o := range e.cfg.Outbounds {
+			outs = append(outs, o.Tag)
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":        true,
+			"version":   "0.4.0-alpha.1",
+			"mode":      e.cfg.Mode,
+			"inbounds":  ins,
+			"outbounds": outs,
+		})
+	})
+	mux.HandleFunc("/match", func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		host := strings.TrimSpace(q.Get("host"))
+		var port uint16
+		if p, perr := strconv.Atoi(q.Get("port")); perr == nil && p > 0 && p <= 65535 {
+			port = uint16(p)
+		}
+		netw := q.Get("net")
+		if netw == "" {
+			netw = "tcp"
+		}
+		proto := q.Get("proto")
+		tag := e.MatchRoute(host, port, netw, proto)
+		writeJSON(w, http.StatusOK, map[string]any{
+			"host":     host,
+			"port":     port,
+			"network":  netw,
+			"protocol": proto,
+			"outbound": tag,
+		})
+	})
+	mux.HandleFunc("/probe", func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+		defer cancel()
+		res := e.ProbeOutbound(ctx, q.Get("outbound"), q.Get("url"))
+		code := http.StatusOK
+		if !res.OK {
+			code = http.StatusBadGateway
+		}
+		writeJSON(w, code, res)
+	})
+	srv := &http.Server{
+		Handler:           mux,
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+	go func() {
+		_ = srv.Serve(ln)
+	}()
+	e.mu.Lock()
+	e.closers = append(e.closers, apiServerCloser{srv: srv})
+	e.mu.Unlock()
+	log.Printf("[kwik] control API listening on http://%s", ln.Addr().String())
+	return "http://" + ln.Addr().String(), nil
 }
 
 // FakeIP returns the Engine's Fake-IP pool (if enabled or TUN is configured).
@@ -802,33 +1051,7 @@ func (e *Engine) dialTCPMeta(meta ruleset.MatchMeta) (io.ReadWriteCloser, error)
 		target = net.JoinHostPort(meta.Host, fmt.Sprintf("%d", meta.Port))
 	}
 	tag := e.rt.MatchMeta(meta)
-	out, ok := e.findOutbound(tag)
-	if !ok {
-		if tag == "block" {
-			return nil, fmt.Errorf("blocked by rule: %s", target)
-		}
-		return net.DialTimeout("tcp", target, 8*time.Second)
-	}
-	switch out.Type {
-	case "block":
-		return nil, fmt.Errorf("blocked by outbound %q: %s", out.Tag, target)
-	case "direct":
-		return net.DialTimeout("tcp", target, 8*time.Second)
-	case "kpp":
-		sess, err := e.getOrDialKPP(out)
-		if err != nil {
-			return nil, err
-		}
-		return sess.OpenTCP(target)
-	case "ss", "shadowsocks", "anytls", "tuic", "hysteria2", "hy2":
-		ob, ok := e.outbounds[out.Tag]
-		if !ok {
-			return nil, fmt.Errorf("outbound %q not initialized", out.Tag)
-		}
-		return ob.DialTCP(context.Background(), target)
-	default:
-		return nil, fmt.Errorf("unsupported outbound type %q", out.Type)
-	}
+	return e.dialOutboundTag(context.Background(), tag, target)
 }
 
 func (e *Engine) openUDP() (inbound.UDPHandler, error) {
