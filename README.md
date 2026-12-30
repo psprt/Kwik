@@ -2,7 +2,9 @@
 
 Lightweight, self-owned multi-protocol proxy engine in pure Go (`CGO_ENABLED=0`), designed around **KPP/1** (Kwik Proxy Protocol v1) with **Route A-Lite** compatibility for mainstream airport protocols.
 
-## Supported Protocols & Subsystems (v0.5.0-alpha.1)
+Documentation: **[https://kwik.psprt.workers.dev](https://kwik.psprt.workers.dev)**
+
+## Supported Protocols & Subsystems (v0.5.1-alpha.1)
 
 | Protocol | Transport Composition | TCP | UDP | Notes |
 | :--- | :--- | :---: | :---: | :--- |
@@ -11,8 +13,8 @@ Lightweight, self-owned multi-protocol proxy engine in pure Go (`CGO_ENABLED=0`)
 | **AnyTLS v2** | `tls`, `utls`, `reality`, `ws+tls` | Yes | Yes (UoT v2) | SHA-256 auth, dynamic padding scheme + MD5 update, `cmdSYN`→`cmdPSH(SocksAddr)` |
 | **TUIC v5** ("QUIC v5") | QUIC / TLS 1.3 | Yes | Yes (`native` / `quic`) | RFC 5705 `ExportKeyingMaterial` auth, fragmentation, `Dissociate`, `Heartbeat` |
 | **Hysteria2** | QUIC / HTTP/3 | Yes | Yes (Datagram) | HTTP/3 `POST /auth` (`233`), `0x401` varint TCP, fragmented UDP datagrams |
-| **TUN + Fake-IP DNS** | Pure-Go L3 (`pkg/tun`, `pkg/dns`) | Yes | Yes | Lean `lean userspace TUN`-inspired userspace TCP/UDP engine, zero gVisor bloat, Linux `/dev/net/tun` + Fake-IP `198.18.0.0/15` |
-| **Rule Engine + `.srs`** | `pkg/ruleset`, `pkg/router`, `pkg/sniff` | — | — | Native `transparent proxy` `.srs` (v1–v3) binary reader, `.list`/JSONC, succinct domain trie, binary-search IP intervals, TLS/HTTP/QUIC SNI sniffing |
+| **TUN + Fake-IP DNS** | Pure-Go L3 (`pkg/tun`, `pkg/dns`) | Yes | Yes | Self-owned lean pure-Go userspace TCP/UDP engine, zero gVisor bloat, Linux `/dev/net/tun` + Fake-IP `198.18.0.0/15` |
+| **Rule Engine + `.srs`** | `pkg/ruleset`, `pkg/router`, `pkg/sniff` | — | — | Native binary `.srs` (v1–v3) reader, `.list`/JSONC, succinct domain trie, binary-search IP intervals, TLS/HTTP/QUIC SNI sniffing |
 | **Embedded Kwikr (`KTP/1`)** | `pkg/ktp` (stdlib-only) | WS/E2EE | — | Optional in-process `KTP/1` Hub, headless `EdgePeer` (Drive/Inbox/WOL), and `/tcp` gateway (note: app-layer E2EE, not L3 WireGuard VPN) |
 | **MCP + NL Rules + Sandbox** | `pkg/mcp`, `pkg/nlrule`, `pkg/engine` | HTTP/stdio | — | Zero-dep MCP server (`kwik mcp` & `POST /mcp`), bilingual NL rule compiler (`kwik nl-rule`), AI Agent Sandbox (`:10815`), sticky `urltest`/`fallback`/`selector` groups |
 
@@ -68,4 +70,5 @@ CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o kwik ./cmd/kwik
 - **Milestone 1 (`f35f870`)**: KPP/1 wire protocol, JSONC config parser, mixed SOCKS5/HTTP inbound, rule router, E2E loopback tests.
 - **Milestone 2 (`385f29f`)**: Dual outer transports (`uTLS/REALITY` TCP passthrough + `QUIC/H3` UDP with `"dual"` server & `"auto"` fallback), `pkg/sub` URI/subscription parser.
 - **Milestone 3 (`2a10cac`)**: Self-owned `XTLS REALITY` client, pure-Go WebSocket, pure-Go BLAKE3-256, `Shadowsocks` (AEAD + SIP022 2022 + EIH), `AnyTLS v2`, `TUIC v5`, `Hysteria2`, `import-uri` & `quick` CLI modes.
-- **Milestone 4 (Route A-Lite)**: Pure-Go TUN + userspace TCP/UDP stack (`pkg/tun`) & Fake-IP DNS (`pkg/dns`), native `transparent proxy` `.srs` v1–v3 binary rule-sets + succinct domain trie + binary-search IP interval router (`pkg/ruleset`, `pkg/router`), TLS/HTTP/QUIC Initial SNI sniffer (`pkg/sniff`), and embedded Kwikr `KTP/1` Hub + `EdgePeer` (`pkg/ktp`).
+- **Milestone 4 (Route A-Lite)**: Pure-Go TUN + userspace TCP/UDP stack (`pkg/tun`) & Fake-IP DNS (`pkg/dns`), native binary `.srs` v1–v3 rule-sets + succinct domain trie + binary-search IP interval router (`pkg/ruleset`, `pkg/router`), TLS/HTTP/QUIC Initial SNI sniffer (`pkg/sniff`), and embedded Kwikr `KTP/1` Hub + `EdgePeer` (`pkg/ktp`).
+- **Milestone 5 (`v0.5.1-alpha.1`)**: Native MCP control plane (`kwik mcp` & `POST /mcp`), bilingual NL rule compiler (`kwik nl-rule`), AI Agent Sandbox (`:10815`), sticky `urltest`/`fallback`/`selector` groups, subscription importer (`kwik sub-import`), automated 5-platform GitHub Releases, and editorial docs hosted at [kwik.psprt.workers.dev](https://kwik.psprt.workers.dev).

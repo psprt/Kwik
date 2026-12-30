@@ -169,7 +169,7 @@ func (s *IPRangeSet) Contains(addr netip.Addr) bool {
 	return idx < len(s.ranges6) && bytes.Compare(s.ranges6[idx].From[:], a16[:]) <= 0
 }
 
-// ReadSRSIPSet decodes a transparent proxy SRS binary IP set:
+// ReadSRSIPSet decodes a binary .srs IP set:
 // uint8 version (1) + big-endian uint64 count + pairs of (uvarint addrLen, addrBytes).
 func ReadSRSIPSet(r *bufio.Reader) (*IPRangeSet, error) {
 	ver, err := r.ReadByte()
@@ -213,7 +213,7 @@ func ReadSRSIPSet(r *bufio.Reader) (*IPRangeSet, error) {
 	return set, nil
 }
 
-// WriteSRSIPSet encodes s in exact transparent proxy SRS binary IP set wire format.
+// WriteSRSIPSet encodes s in standard binary .srs IP set wire format.
 func WriteSRSIPSet(w io.Writer, s *IPRangeSet) error {
 	if _, err := w.Write([]byte{1}); err != nil {
 		return err

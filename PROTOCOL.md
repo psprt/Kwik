@@ -10,7 +10,7 @@ KPP/1 (Kwik Proxy Protocol v1) supports **dual composable outer transports**:
 
 ## 2. Standard XTLS REALITY Client (`pkg/transport/xtls_reality.go`)
 
-For interoperating with existing Xray / transparent proxy / mihomo airport servers:
+For interoperating with standard upstream proxy servers:
 - Accepts Base64URL or hex 32-byte X25519 `public_key` (`pbk`) and hex `short_id` (`sid`).
 - Uses uTLS `HelloCustom` + preset `ClientHello`, extracts ephemeral X25519 private key from `State13.KeyShareKeys.Ecdhe`, computes ECDH shared secret.
 - Derives 32-byte `authKey = HKDF-SHA256(ikm=shared, salt=Random[:20], info="REALITY")`.
@@ -27,9 +27,9 @@ For interoperating with existing Xray / transparent proxy / mihomo airport serve
 ## 4. Pure-Go TUN, Fake-IP DNS, Sniffing & Rule-Sets (Milestone 4)
 
 - **Sniffer (`pkg/sniff`)**: Bounds-checked TLS ClientHello SNI parser (TCP record + raw QUIC CRYPTO frame), HTTP/1.x `Host` extractor, and RFC 9001 QUIC v1 Initial packet decryptor (HKDF-SHA256 + AES-128-ECB header protection + AES-128-GCM).
-- **Rule-Sets (`pkg/ruleset`)**: Byte-accurate pure-Go decoder/encoder for `transparent proxy` binary `.srs` v1–v3 (zlib + `uvarint` rules + succinct reversed-label domain trie + merged sorted IPv4/IPv6 interval tables with big-endian `uint64` count + AdGuard matcher + logical AND/OR/invert), plus Clash/Surge `.list` and JSONC source formats.
+- **Rule-Sets (`pkg/ruleset`)**: Byte-accurate pure-Go decoder/encoder for standard binary `.srs` rule-sets (v1–v3, zlib + `uvarint` rules + succinct reversed-label domain trie + merged sorted IPv4/IPv6 interval tables with big-endian `uint64` count + AdGuard matcher + logical AND/OR/invert), plus Clash/Surge `.list` and JSONC source formats.
 - **Fake-IP DNS (`pkg/dns`)**: RFC 2544 pool (`198.18.0.0/15`) with bidirectional domain↔IPv4 ring mapping; synthesizes `A` (TTL 1s) and `AAAA` NODATA for proxied domains while forwarding direct domains upstream.
-- **TUN Stack (`pkg/tun`)**: `lean userspace TUN`-inspired lean pure-Go L3→stream engine (no gVisor). Handles Linux `/dev/net/tun` (`IFF_TUN | IFF_NO_PI`) and in-memory `PipeDevice` for unprivileged tests, with userspace TCP handshake/ACK/retransmission/FIN, NAT UDP session table, UDP `:53` DNS hijack, Fake-IP restoration, and SNI sniffing.
+- **TUN Stack (`pkg/tun`)**: Kwik's self-owned lean pure-Go L3→stream engine (no gVisor). Handles Linux `/dev/net/tun` (`IFF_TUN | IFF_NO_PI`) and in-memory `PipeDevice` for unprivileged tests, with userspace TCP handshake/ACK/retransmission/FIN, NAT UDP session table, UDP `:53` DNS hijack, Fake-IP restoration, and SNI sniffing.
 
 ## 5. Embedded Kwikr (`KTP/1`) Subsystem (`pkg/ktp`)
 
@@ -39,7 +39,7 @@ Pure stdlib Go embedding of Kwikr's `KTP/1` edge daemon (distinct from a Layer-3
 - Optional SSRF-hardened `/tcp` WebSocket bridge that can route through Kwik's router when `route_via_kwik: true`.
 - `/api/health` and `/api/wol` HTTP endpoints in the same slim static binary.
 
-## 6. AI-Era Control Plane, Sticky Groups & Sandbox (v0.5.0-alpha.1)
+## 6. AI-Era Control Plane, Sticky Groups & Sandbox (v0.5.1-alpha.1)
 
 - **Single Binary Client/Server**: `kwik` uses one static binary for both `"mode": "client"` and `"mode": "server"` (no separate server binary).
 - **Sticky Outbound Groups (`pkg/engine/group.go`)**: `"selector"`, `"fallback"`, and `"urltest"` with per-host sticky affinity (`sticky_ttl_sec`, default 600s) so long-lived LLM SSE/WebSocket sessions stay pinned to a stable healthy exit IP with automatic failover on dial errors.

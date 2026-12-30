@@ -172,7 +172,7 @@ func (ss *succinctSet) keys() []string {
 	return result
 }
 
-// SuccinctDomainMatcher is wire-compatible with standard binary .srs Matcher.
+// SuccinctDomainMatcher implements a compact succinct reversed-label domain matcher.
 type SuccinctDomainMatcher struct {
 	set   *succinctSet
 	count int
@@ -210,7 +210,7 @@ func NewSuccinctDomainMatcher(domains, domainSuffix []string) *SuccinctDomainMat
 	}
 }
 
-// ReadSuccinctDomainMatcher decodes a standard .srs succinct domain matcher from r.
+// ReadSuccinctDomainMatcher decodes a binary .srs succinct domain matcher from r.
 func ReadSuccinctDomainMatcher(r *bufio.Reader) (*SuccinctDomainMatcher, error) {
 	ss, err := readSuccinctSet(r)
 	if err != nil {
@@ -223,7 +223,7 @@ func ReadSuccinctDomainMatcher(r *bufio.Reader) (*SuccinctDomainMatcher, error) 
 	return &SuccinctDomainMatcher{set: ss, count: count}, nil
 }
 
-// Write encodes the matcher in standard .srs wire format.
+// Write encodes the matcher in standard binary .srs wire format.
 func (m *SuccinctDomainMatcher) Write(w io.Writer) error {
 	return m.set.Write(w)
 }
@@ -336,7 +336,7 @@ func (m *SuccinctDomainMatcher) Dump() (domains, suffixes []string) {
 	return domains, suffixes
 }
 
-// AdGuardMatcher is wire-compatible with standard binary .srs AdGuardMatcher.
+// AdGuardMatcher implements a compact succinct AdGuard domain rule matcher.
 type AdGuardMatcher struct {
 	set   *succinctSet
 	count int
@@ -381,7 +381,7 @@ func NewAdGuardMatcher(ruleLines []string) *AdGuardMatcher {
 	}
 }
 
-// ReadAdGuardMatcher decodes a standard .srs AdGuardMatcher from r.
+// ReadAdGuardMatcher decodes a binary .srs AdGuardMatcher from r.
 func ReadAdGuardMatcher(r *bufio.Reader) (*AdGuardMatcher, error) {
 	ss, err := readSuccinctSet(r)
 	if err != nil {
@@ -394,7 +394,7 @@ func ReadAdGuardMatcher(r *bufio.Reader) (*AdGuardMatcher, error) {
 	return &AdGuardMatcher{set: ss, count: count}, nil
 }
 
-// Write encodes the AdGuardMatcher in standard .srs wire format.
+// Write encodes the AdGuardMatcher in standard binary .srs wire format.
 func (m *AdGuardMatcher) Write(w io.Writer) error {
 	return m.set.Write(w)
 }

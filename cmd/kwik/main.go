@@ -23,7 +23,7 @@ import (
 	"github.com/psprt/kwik/pkg/transport"
 )
 
-const version = "0.5.0-alpha.1 (Route A-Lite · KPP/1 + Multi-Protocol + TUN + SRS + KTP/1 + MCP + Sandbox)"
+const version = "0.5.1-alpha.1 (Route A-Lite · KPP/1 + Multi-Protocol + TUN + SRS + KTP/1 + MCP + Sandbox)"
 
 func main() {
 	if len(os.Args) < 2 {
@@ -290,7 +290,7 @@ func printUsage() {
 	fmt.Println("  mcp -c <config.jsonc>          Run zero-dependency stdio MCP control server")
 	fmt.Println("  nl-rule \"<intent>\"             Compile natural-language intent into a JSONC route rule")
 	fmt.Println("  sub-import [-listen addr] <url> Fetch subscription URL and emit JSONC with sticky urltest")
-	fmt.Println("  ruleset-info <file>            Inspect transparent proxy .srs / .list / .jsonc rule-set")
+	fmt.Println("  ruleset-info <file>            Inspect binary .srs / .list / .jsonc rule-set")
 	fmt.Println("  check -c <config.jsonc>        Validate JSONC configuration")
 	fmt.Println("  keygen                         Generate KPP/1 PSK + REALITY X25519 keypair")
 	fmt.Println("  parse-uri <uri>                Parse airport / KPP share URI")

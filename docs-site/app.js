@@ -43,7 +43,7 @@ const HERO_SVG = `
   <circle cx="20" cy="23" r="3" fill="var(--line-strong)"/>
   <circle cx="31" cy="23" r="3" fill="var(--line-strong)"/>
   <circle cx="42" cy="23" r="3" fill="var(--line-strong)"/>
-  <text x="56" y="26.5" font-family="ui-monospace,Consolas,monospace" font-size="9.5" fill="var(--muted)">Kwik — v0.5.0-alpha.1</text>
+  <text x="56" y="26.5" font-family="ui-monospace,Consolas,monospace" font-size="9.5" fill="var(--muted)">Kwik — v0.5.1-alpha.1</text>
   <circle cx="336" cy="23" r="3.5" fill="var(--accent-emerald)"/>
 
   <rect x="18" y="58" width="90" height="32" rx="8" fill="var(--surface)" stroke="var(--line)"/>
@@ -103,7 +103,7 @@ const PAGES = {
 
       <h2>为什么选择 Route A-Lite</h2>
       <div class="feat-grid">
-        <div class="feat-card"><div class="feat-tag">SELF-OWNED CORE</div><h3>自研精简数据面</h3><p>KPP/1、纯 Go TUN 用户态 TCP/UDP 栈、Fake-IP DNS、.srs 二进制编解码器、BLAKE3 与 XTLS REALITY 客户端全部自研，零 gVisor / transparent proxy 依赖。</p></div>
+        <div class="feat-card"><div class="feat-tag">SELF-OWNED CORE</div><h3>自研精简数据面</h3><p>KPP/1、纯 Go TUN 用户态 TCP/UDP 栈、Fake-IP DNS、.srs 二进制编解码器、BLAKE3 与 XTLS REALITY 客户端全部自研，零外部重型内核或 gVisor 依赖。</p></div>
         <div class="feat-card"><div class="feat-tag">MAINSTREAM INTEROP</div><h3>主流机场即开即测</h3><p>优先支持 Shadowsocks（AEAD + SIP022 2022）、AnyTLS v2、TUIC v5 与 Hysteria2，配合订阅导入直接生成带粘性测速组的 JSONC。</p></div>
         <div class="feat-card"><div class="feat-tag">AI-ERA CONTROL PLANE</div><h3>MCP + 自然语言规则</h3><p>内置零依赖 MCP Server（<code>kwik mcp</code> 与 <code>POST /mcp</code>），支持路由解释、出站探活、节点切换与双语自然语言规则编译。</p></div>
         <div class="feat-card"><div class="feat-tag">SECURITY ISOLATION</div><h3>AI Agent 出口沙箱</h3><p>独立监听 <code>:10815</code>，在拨号前强制拦截 loopback / RFC1918 / CGNAT / 云元数据 IP，并支持域名白名单与审计日志。</p></div>
@@ -115,7 +115,7 @@ const PAGES = {
     lead: 'Kwik 采用完全自主的端口体系（彻底移除 7890），并且客户端与服务端共享同一个静态二进制。',
     html: `
       <h2>Client 端与 Server 端是否区分？</h2>
-      <div class="callout emerald"><strong>不区分二进制！</strong>与 <code>transparent proxy</code> 类似，<code>kwik</code> 只有一个静态可执行文件，仅通过 JSONC 配置中的 <code>"mode": "client"</code> 或 <code>"mode": "server"</code> 切换运行角色：客户端启 <code>mixed</code>/<code>tun</code>/<code>agent_sandbox</code>；服务端启 <code>kpp</code>（支持 <code>tls</code>/<code>reality</code>/<code>quic</code>/<code>dual</code> 双外层）并自动将未授权探测透传给 decoy 站点。</div>
+      <div class="callout emerald"><strong>不区分二进制！</strong><code>kwik</code> 只有一个静态可执行文件，仅通过 JSONC 配置中的 <code>"mode": "client"</code> 或 <code>"mode": "server"</code> 切换运行角色：客户端启 <code>mixed</code>/<code>tun</code>/<code>agent_sandbox</code>；服务端启 <code>kpp</code>（支持 <code>tls</code>/<code>reality</code>/<code>quic</code>/<code>dual</code> 双外层）并自动将未授权探测透传给 decoy 站点。</div>
 
       <h2>默认端口与虚拟网段</h2>
       <div class="table-card"><table>
@@ -237,7 +237,7 @@ const PAGES = {
   },
   'core-tun': {
     title: '纯 Go TUN 与 Fake-IP DNS',
-    lead: '借鉴 lean userspace TUN 的轻量化代理特化理念，零 gVisor 依赖，自带半连接/空闲 TCP 回收与实时统计。',
+    lead: '自研轻量化代理特化纯 Go 用户态协议栈，零 gVisor 依赖，自带半连接/空闲 TCP 回收与实时统计。',
     html: `
       ${code('jsonc', '"dns": { "fakeip_enabled": true, "fakeip_cidr": "198.18.0.0/15", "upstream": "223.5.5.5:53" },\n"inbounds": [{\n  "tag": "tun-in", "type": "tun", "interface_name": "kwik0",\n  "inet4_address": "172.24.0.1/30", "mtu": 1500, "auto_route": true, "sniff": true\n}]')}
       <p><code>pkg/tun</code> 支持 Linux <code>/dev/net/tun</code>（需 <code>CAP_NET_ADMIN</code>）与无特权测试用内存网卡 <code>PipeDevice</code>，内置 <code>Stats()</code> 暴露活跃 TCP/UDP 数、DNS 查询量与 IPv6 丢弃计数。</p>
@@ -245,7 +245,7 @@ const PAGES = {
   },
   'core-srs': {
     title: '.srs 二进制规则集与嗅探',
-    lead: '原生字节级兼容社区 transparent proxy .srs (v1–v3) 二进制规则集，也支持 .list 与 JSONC source。',
+    lead: '原生字节级编解码标准二进制 .srs (v1–v3) 规则集，也支持 .list 与 JSONC source。',
     html: `
       <p><code>pkg/sniff</code> 在 TCP 握手或 QUIC Initial 阶段无损提取 TLS SNI、HTTP Host 与 RFC 9001 QUIC v1 Initial SNI，让纯 IP 的 TUN 流量同样精确命中域名规则。</p>
       ${code('bash', './kwik ruleset-info ./rules/geosite-cn.srs')}
@@ -283,7 +283,7 @@ const PAGES = {
     html: `
       <ul>
         <li><strong>v0.4.0-alpha.1</strong>：自主端口体系、纯 Go TUN + Fake-IP、<code>.srs</code> 二进制规则集、内嵌 Kwikr <code>KTP/1</code>、<code>kwik test</code>。</li>
-        <li><strong>v0.5.0-alpha.1（当前）</strong>：五平台 GitHub Release 自动化、原生 MCP Server（stdio + HTTP）、双语自然语言规则编译、AI Agent 出口沙箱、粘性 <code>urltest</code>/<code>fallback</code>/<code>selector</code> 组、订阅拉取与 TUN 连接回收统计。</li>
+        <li><strong>v0.5.1-alpha.1（当前）</strong>：五平台 GitHub Release 自动化、原生 MCP Server（stdio + HTTP）、双语自然语言规则编译、AI Agent 出口沙箱、粘性 <code>urltest</code>/<code>fallback</code>/<code>selector</code> 组、订阅拉取、TUN 连接回收统计、自研文档站与跨平台快捷键提示。</li>
         <li><strong>后续 Beta</strong>：完整 IPv6 TUN 数据面、图形化桌面/移动端外壳（Win/macOS/Android + iOS 侧载评估）、规则热重载。</li>
       </ul>
     `
@@ -442,5 +442,29 @@ document.getElementById('themeBtn').onclick = () => {
 };
 window.addEventListener('hashchange', () => renderPage(location.hash.slice(1)));
 
+function initSearchShortcutHint() {
+  const kbd = document.getElementById('searchKbd');
+  if (!kbd) return;
+  const ua = navigator.userAgent || '';
+  const platform = (navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || '';
+  const isCoarseOnly = Boolean(
+    window.matchMedia &&
+    window.matchMedia('(pointer: coarse)').matches &&
+    !window.matchMedia('(any-pointer: fine)').matches
+  );
+  const isMobileUA = /Android.*Mobile|iPhone|iPod|BlackBerry|IEMobile|Opera Mini/i.test(ua);
+  if (isCoarseOnly || isMobileUA) {
+    kbd.hidden = true;
+    return;
+  }
+  const isCrOS = /CrOS/i.test(ua) || /Chrome\s*OS/i.test(platform);
+  const isMac = !isCrOS && (/Mac/i.test(platform) || /Macintosh|Mac OS X/i.test(ua));
+  kbd.innerHTML = isMac
+    ? '<span>⌘</span><span>K</span>'
+    : '<span>Ctrl</span><span class="kbd-sep">+</span><span>K</span>';
+  kbd.hidden = false;
+}
+
+initSearchShortcutHint();
 renderRail();
 renderPage(location.hash.slice(1) || 'overview');

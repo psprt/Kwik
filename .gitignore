@@ -5,3 +5,4 @@ bin/
 *.pem
 *.key
 .DS_Store
+.wrangler/

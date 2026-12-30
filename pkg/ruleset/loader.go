@@ -208,7 +208,7 @@ type sourceRule struct {
 	Invert        bool         `json:"invert,omitempty"`
 }
 
-// ParseSourceJSONC parses a transparent proxy headless source rule-set JSON/JSONC document.
+// ParseSourceJSONC parses a headless source rule-set JSON/JSONC document.
 func ParseSourceJSONC(data []byte) (*RuleSet, error) {
 	clean, err := config.StripJSONC(data)
 	if err != nil {

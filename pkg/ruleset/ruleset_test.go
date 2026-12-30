@@ -208,7 +208,7 @@ IP-CIDR,223.5.5.0/24
 
 	srcPath := filepath.Join(dir, "rules.jsonc")
 	srcContent := `{
-		// transparent proxy headless source rule-set
+		// headless source rule-set
 		"version": 2,
 		"rules": [
 			{

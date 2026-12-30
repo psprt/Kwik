@@ -158,7 +158,7 @@
   ],
 
   "route": {
-    // External rule-sets: transparent proxy binary .srs (v1-v3), Clash/Surge .list, or JSONC source
+    // External rule-sets: binary .srs (v1-v3), .list, or JSONC source
     "rule_set": [
       /*
       {

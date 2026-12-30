@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <title>Kwik — 轻量纯 Go 多协议代理与 AI 互联内核文档</title>
-  <meta name="description" content="Kwik (v0.5.0-alpha.1) 官方文档：Route A-Lite 纯 Go 内核，原生 KPP/1 双外层协议、TUN + Fake-IP、.srs 二进制规则集、内嵌 Kwikr KTP/1、MCP 控制面、自然语言规则编译与 AI Agent 沙箱。" />
+  <meta name="description" content="Kwik (v0.5.1-alpha.1) 官方文档：Route A-Lite 纯 Go 内核，原生 KPP/1 双外层协议、TUN + Fake-IP、.srs 二进制规则集、内嵌 Kwikr KTP/1、MCP 控制面、自然语言规则编译与 AI Agent 沙箱。" />
   <meta property="og:title" content="Kwik — Pure-Go Proxy & AI Connectivity Kernel" />
   <meta property="og:description" content="KPP/1 · Shadowsocks 2022 · AnyTLS v2 · TUIC v5 · Hysteria2 · TUN · .srs · KTP/1 · MCP · Agent Sandbox" />
   <meta name="theme-color" id="metaTheme" content="#F7F6F2" />
@@ -35,13 +35,13 @@
           <img src="icon.svg" alt="Kwik logo" class="brand-logo" width="26" height="26" />
           <span class="brand-name">Kwik</span>
         </a>
-        <span class="pill-ver">v0.5.0-alpha.1</span>
+        <span class="pill-ver">v0.5.1-alpha.1</span>
       </div>
 
       <button class="search-trigger" id="searchTrigger" type="button" aria-label="搜索文档">
         <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
         <span>搜索文档、端口、协议或 CLI…</span>
-        <kbd>⌘K</kbd>
+        <kbd id="searchKbd" class="search-kbd" hidden aria-hidden="true"></kbd>
       </button>
 
       <div class="top-right">

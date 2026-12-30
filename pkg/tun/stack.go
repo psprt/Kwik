@@ -378,7 +378,7 @@ func (u *udpSession) close() {
 	}
 }
 
-// --- Lean Userspace TCP State Machine (lean userspace TUN inspired, pure Go) ---
+// --- Kwik Lean Userspace TCP State Machine (pure Go) ---
 
 type unackedSeg struct {
 	seq     uint32

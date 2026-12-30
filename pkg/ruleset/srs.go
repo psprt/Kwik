@@ -13,7 +13,7 @@ import (
 	"strings"
 )
 
-// SRSMagicBytes is the 3-byte transparent proxy binary rule-set header magic.
+// SRSMagicBytes is the 3-byte binary .srs rule-set header magic.
 var SRSMagicBytes = [3]byte{0x53, 0x52, 0x53} // "SRS"
 
 const (
@@ -163,7 +163,7 @@ func (r *CompiledRule) Match(meta MatchMeta) bool {
 
 func (r *CompiledRule) matchDefault(meta MatchMeta) bool {
 	hasAny := false
-	// Within a transparent proxy default rule, different item categories are ANDed,
+	// Within a default rule, different item categories are ANDed,
 	// while domain/domain_suffix/domain_keyword/domain_regex/adguard are ORed together
 	// (domain conditions form one group).
 	if len(r.Networks) > 0 {
@@ -265,7 +265,7 @@ func (rs *RuleSet) Stats() Stats {
 	return st
 }
 
-// ReadSRS parses a transparent proxy binary .srs rule-set (version 1..3).
+// ReadSRS parses a binary .srs rule-set (version 1..3).
 func ReadSRS(r io.Reader) (*RuleSet, error) {
 	var magic [3]byte
 	if _, err := io.ReadFull(r, magic[:]); err != nil {
@@ -531,7 +531,7 @@ func readSRSLogicalRule(r *bufio.Reader, depth int) (CompiledRule, error) {
 	return cr, nil
 }
 
-// ParsePortRange parses transparent proxy port range syntax "start:end", ":end", "start:", or "port".
+// ParsePortRange parses port range syntax "start:end", ":end", "start:", or "port".
 func ParsePortRange(s string) (PortRange, error) {
 	s = strings.TrimSpace(s)
 	if s == "" {
@@ -567,7 +567,7 @@ func ParsePortRange(s string) (PortRange, error) {
 	return PortRange{Start: start, End: end}, nil
 }
 
-// WriteSRS encodes a RuleSet into exact transparent proxy binary .srs format (useful for testing & tooling).
+// WriteSRS encodes a RuleSet into standard binary .srs format (useful for testing & tooling).
 func WriteSRS(w io.Writer, rs *RuleSet, version uint8) error {
 	if version == 0 {
 		version = SRSVersion2

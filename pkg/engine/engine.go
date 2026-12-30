@@ -404,7 +404,7 @@ func (e *Engine) HealthJSON() any {
 	e.mu.Unlock()
 	return map[string]any{
 		"ok":             true,
-		"version":        "0.5.0-alpha.1",
+		"version":        "0.5.1-alpha.1",
 		"mode":           e.cfg.Mode,
 		"inbounds":       ins,
 		"outbounds":      outs,

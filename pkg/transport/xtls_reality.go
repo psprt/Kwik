@@ -68,7 +68,7 @@ func DecodeShortIDHex(raw string) ([8]byte, error) {
 }
 
 // DialXTLSReality performs a wire-compatible XTLS REALITY client handshake over uTLS,
-// compatible with standard Xray / transparent proxy / mihomo REALITY servers (for real airport testing).
+// compatible with standard XTLS REALITY upstream servers.
 func DialXTLSReality(ctx context.Context, addr string, opts UTLSOptions) (net.Conn, error) {
 	pubBytes, err := DecodeRealityPublicKey(opts.RealityPub)
 	if err != nil {

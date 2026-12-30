@@ -148,7 +148,7 @@ type Route struct {
 	Final    string          `json:"final"`
 }
 
-// RuleSetConfig declares a local or remote rule-set (transparent proxy .srs binary, .list, or JSONC source).
+// RuleSetConfig declares a local or remote rule-set (binary .srs, .list, or JSONC source).
 type RuleSetConfig struct {
 	Tag       string `json:"tag"`
 	Type      string `json:"type"`             // "local" or "remote"
