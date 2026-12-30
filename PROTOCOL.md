@@ -24,7 +24,7 @@ For interoperating with standard upstream proxy servers:
 - **TUIC v5 (`tuic.go`)**: `Authenticate(0x00)` with RFC 5705 `ExportKeyingMaterial(string(uuid[16]), []byte(password), 32)`, `Connect(0x01)` with TUIC address encoding (`0x00` FQDN / `0x01` IPv4 / `0x02` IPv6 / `0xff` None), `Packet(0x02)` in `native` (datagram) or `quic` (uni-stream) modes with fragmentation, `Dissociate(0x03)`, and periodic `Heartbeat(0x04)`.
 - **Hysteria2 (`hysteria2.go`)**: HTTP/3 `POST https://hysteria/auth` (`Hysteria-Auth`, expects HTTP `233`), QUIC varint `0x401` TCP request stream, and fragmented QUIC datagram UDP relay.
 
-## 4. Pure-Go TUN, Fake-IP DNS, Sniffing & Rule-Sets (Milestone 4)
+## 4. Pure-Go TUN, Fake-IP DNS, Sniffing & Rule-Sets
 
 - **Sniffer (`pkg/sniff`)**: Bounds-checked TLS ClientHello SNI parser (TCP record + raw QUIC CRYPTO frame), HTTP/1.x `Host` extractor, and RFC 9001 QUIC v1 Initial packet decryptor (HKDF-SHA256 + AES-128-ECB header protection + AES-128-GCM).
 - **Rule-Sets (`pkg/ruleset`)**: Byte-accurate pure-Go decoder/encoder for standard binary `.srs` rule-sets (v1–v3, zlib + `uvarint` rules + succinct reversed-label domain trie + merged sorted IPv4/IPv6 interval tables with big-endian `uint64` count + AdGuard matcher + logical AND/OR/invert), plus Clash/Surge `.list` and JSONC source formats.
@@ -39,10 +39,20 @@ Pure stdlib Go embedding of Kwikr's `KTP/1` edge daemon (distinct from a Layer-3
 - Optional SSRF-hardened `/tcp` WebSocket bridge that can route through Kwik's router when `route_via_kwik: true`.
 - `/api/health` and `/api/wol` HTTP endpoints in the same slim static binary.
 
-## 6. AI-Era Control Plane, Sticky Groups & Sandbox (v0.5.1-alpha.1)
+## 6. Control Plane, Sticky Outbound Groups & Sandbox (v0.5.1-alpha.1)
 
-- **Single Binary Client/Server**: `kwik` uses one static binary for both `"mode": "client"` and `"mode": "server"` (no separate server binary).
-- **Sticky Outbound Groups (`pkg/engine/group.go`)**: `"selector"`, `"fallback"`, and `"urltest"` with per-host sticky affinity (`sticky_ttl_sec`, default 600s) so long-lived LLM SSE/WebSocket sessions stay pinned to a stable healthy exit IP with automatic failover on dial errors.
-- **Natural-Language Rule Compiler (`pkg/nlrule`)**: Bilingual (ZH/EN) intent parser expanding presets (`openai`, `anthropic`, `gemini`, `cursor`, `github`, `ai`, `cn`, `ads`, `lan`, `youtube`, `telegram`, `bilibili`), explicit domains, CIDRs, ports, networks, and protocols into valid JSONC `config.Rule`.
-- **AI Agent Sandbox (`pkg/engine/sandbox.go`)**: Dedicated isolated mixed proxy (`127.0.0.1:10815`) enforcing DNS-resolved private/loopback/CGNAT/metadata IP denial, optional domain/preset allowlists, and a 200-entry audit ring buffer (`/sandbox/audit`).
-- **Native MCP Server (`pkg/mcp`)**: Zero-dependency JSON-RPC 2.0 server (`protocolVersion: 2024-11-05`) exposed over both stdio (`kwik mcp -c <cfg>`) and HTTP (`POST /mcp`) with 6 tools (`kwik_health`, `kwik_route_explain`, `kwik_probe`, `kwik_select_outbound`, `kwik_compile_nl_rule`, `kwik_sandbox_audit`).
+- **Single Binary Roles**: `kwik` uses one static binary (`CGO_ENABLED=0`) for both `"mode": "client"` and `"mode": "server"`.
+- **Sticky Outbound Groups (`pkg/engine/group.go`)**: `"selector"`, `"fallback"`, and `"urltest"` with per-host sticky affinity (`sticky_ttl_sec`, default 600s) and 30s failure cooldown with automatic failover.
+- **Rule Compiler (`pkg/nlrule`)**: Bilingual (ZH/EN) intent parser expanding 12 built-in presets (`openai`, `anthropic`, `gemini`, `cursor`, `github`, `ai`, `cn`, `ads`, `lan`, `youtube`, `telegram`, `bilibili`), explicit domains, CIDRs, ports, networks, and protocols into `config.Rule`.
+- **Agent Sandbox (`pkg/engine/sandbox.go`)**: Isolated mixed proxy (`127.0.0.1:10815`) enforcing DNS-resolved private/loopback/CGNAT/link-local/metadata IP denial, optional domain/preset allowlists, and a 200-entry audit ring buffer (`GET /sandbox/audit`).
+- **MCP Server (`pkg/mcp`)**: Zero-dependency JSON-RPC 2.0 server (`protocolVersion: 2024-11-05`) exposed over stdio (`kwik mcp -c <cfg>`) and HTTP (`POST /mcp`) with 6 tools (`kwik_health`, `kwik_route_explain`, `kwik_probe`, `kwik_select_outbound`, `kwik_compile_nl_rule`, `kwik_sandbox_audit`).
+
+## 7. Release & Milestone History
+
+| Milestone | Tag / Ref | Summary |
+| :--- | :--- | :--- |
+| **Milestone 1** | `f35f870` | `KPP/1` wire protocol, JSONC config parser, mixed SOCKS5/HTTP inbound, rule router, loopback E2E tests |
+| **Milestone 2** | `385f29f` | Dual outer transports (`uTLS/REALITY` TCP passthrough + `QUIC/H3` UDP with `"dual"` / `"auto"` fallback), `pkg/sub` URI parser |
+| **Milestone 3** | `2a10cac` | Self-owned `XTLS REALITY` client, pure-Go WebSocket, pure-Go BLAKE3-256, `Shadowsocks` (AEAD + SIP022 2022 + EIH), `AnyTLS v2`, `TUIC v5`, `Hysteria2`, `import-uri` / `quick` |
+| **Milestone 4** | `v0.4.0-alpha.1` | Pure-Go TUN + Fake-IP DNS, binary `.srs` v1–v3 rule-sets + succinct domain trie + IP interval binary search, TLS/HTTP/QUIC SNI sniffer, embedded Kwikr `KTP/1`, custom ports (`10810` / `10811` / `8787`) |
+| **Milestone 5** | `v0.5.1-alpha.1` | Control API (`/health`, `/explain`, `/probe`, `/select`, `/nl-rule`, `/sandbox/audit`), MCP server (stdio + HTTP `/mcp`), rule compiler, Agent Sandbox (`:10815`), sticky outbound groups, subscription importer, developer reference docs ([kwik.psprt.workers.dev](https://kwik.psprt.workers.dev)), tag-only GitHub Release workflow |
