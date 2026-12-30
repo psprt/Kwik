@@ -18,26 +18,44 @@ type Config struct {
 	Route     Route      `json:"route"`
 }
 
+// RealityConfig configures REALITY-style raw-TLS authentication and decoy passthrough.
+type RealityConfig struct {
+	Enabled     bool     `json:"enabled"`
+	PrivateKey  string   `json:"private_key,omitempty"`  // server X25519 private key (hex)
+	PublicKey   string   `json:"public_key,omitempty"`   // client X25519 server public key (hex)
+	ShortIDs    []string `json:"short_ids,omitempty"`    // server allowed 8-byte short IDs (hex)
+	ShortID     string   `json:"short_id,omitempty"`     // client 8-byte short ID (hex)
+	Dest        string   `json:"dest,omitempty"`         // server decoy TLS host:port
+	ServerNames []string `json:"server_names,omitempty"` // server allowed SNIs
+	ServerName  string   `json:"server_name,omitempty"`  // client decoy SNI
+}
+
 // Inbound configures a listening socket on client ("mixed") or server ("kpp").
 type Inbound struct {
-	Tag      string `json:"tag"`
-	Type     string `json:"type"` // "mixed" or "kpp"
-	Listen   string `json:"listen"`
-	PSK      string `json:"psk,omitempty"`
-	TLSCert  string `json:"tls_cert,omitempty"`
-	TLSKey   string `json:"tls_key,omitempty"`
-	AutoTLS  bool   `json:"auto_tls,omitempty"` // dev self-signed cert when cert/key omitted
-	Fallback string `json:"fallback,omitempty"`
+	Tag       string        `json:"tag"`
+	Type      string        `json:"type"`                // "mixed" or "kpp"
+	Transport string        `json:"transport,omitempty"` // "tls", "reality", "quic", "dual"
+	Listen    string        `json:"listen"`
+	PSK       string        `json:"psk,omitempty"`
+	TLSCert   string        `json:"tls_cert,omitempty"`
+	TLSKey    string        `json:"tls_key,omitempty"`
+	AutoTLS   bool          `json:"auto_tls,omitempty"` // dev self-signed cert when cert/key omitted
+	Fallback  string        `json:"fallback,omitempty"`
+	Reality   RealityConfig `json:"reality,omitempty"`
 }
 
 // Outbound configures an upstream dialer ("kpp", "direct", or "block").
 type Outbound struct {
-	Tag        string `json:"tag"`
-	Type       string `json:"type"` // "kpp", "direct", "block"
-	Server     string `json:"server,omitempty"`
-	ServerName string `json:"server_name,omitempty"`
-	PSK        string `json:"psk,omitempty"`
-	Insecure   bool   `json:"insecure,omitempty"`
+	Tag         string        `json:"tag"`
+	Type        string        `json:"type"`                  // "kpp", "direct", "block"
+	Transport   string        `json:"transport,omitempty"`   // "tls", "reality", "quic", "auto"
+	Fingerprint string        `json:"fingerprint,omitempty"` // "chrome", "firefox", "safari", "ios", "random", "go"
+	ALPN        []string      `json:"alpn,omitempty"`
+	Server      string        `json:"server,omitempty"`
+	ServerName  string        `json:"server_name,omitempty"`
+	PSK         string        `json:"psk,omitempty"`
+	Insecure    bool          `json:"insecure,omitempty"`
+	Reality     RealityConfig `json:"reality,omitempty"`
 }
 
 // Route configures rule-based traffic dispatch.
@@ -85,7 +103,6 @@ func StripJSONC(src []byte) ([]byte, error) {
 			continue
 		}
 
-		// Line comment //
 		if c == '/' && i+1 < n && src[i+1] == '/' {
 			i += 2
 			for i < n && src[i] != '\n' {
@@ -94,7 +111,6 @@ func StripJSONC(src []byte) ([]byte, error) {
 			continue
 		}
 
-		// Block comment /* ... */
 		if c == '/' && i+1 < n && src[i+1] == '*' {
 			i += 2
 			closed := false
@@ -123,7 +139,6 @@ func StripJSONC(src []byte) ([]byte, error) {
 		return nil, errors.New("unterminated string literal in JSONC")
 	}
 
-	// Second pass: remove trailing commas before '}' or ']'.
 	res := make([]byte, 0, len(out))
 	inStr = false
 	for j := 0; j < len(out); j++ {
@@ -171,6 +186,26 @@ func Parse(data []byte) (*Config, error) {
 		cfg.LogLevel = "info"
 	}
 	cfg.Mode = strings.ToLower(strings.TrimSpace(cfg.Mode))
+	for i := range cfg.Inbounds {
+		if cfg.Inbounds[i].Type == "kpp" && cfg.Inbounds[i].Transport == "" {
+			if cfg.Inbounds[i].Reality.Enabled {
+				cfg.Inbounds[i].Transport = "reality"
+			} else {
+				cfg.Inbounds[i].Transport = "tls"
+			}
+		}
+		cfg.Inbounds[i].Transport = strings.ToLower(cfg.Inbounds[i].Transport)
+	}
+	for i := range cfg.Outbounds {
+		if cfg.Outbounds[i].Type == "kpp" && cfg.Outbounds[i].Transport == "" {
+			if cfg.Outbounds[i].Reality.Enabled {
+				cfg.Outbounds[i].Transport = "reality"
+			} else {
+				cfg.Outbounds[i].Transport = "tls"
+			}
+		}
+		cfg.Outbounds[i].Transport = strings.ToLower(cfg.Outbounds[i].Transport)
+	}
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
@@ -212,6 +247,16 @@ func (c *Config) Validate() error {
 			if o.PSK == "" {
 				return fmt.Errorf("outbound %q (kpp): psk is required", o.Tag)
 			}
+			switch o.Transport {
+			case "", "tls", "reality", "quic", "auto":
+			default:
+				return fmt.Errorf("outbound %q: unsupported transport %q", o.Tag, o.Transport)
+			}
+			if o.Reality.Enabled || o.Transport == "reality" {
+				if o.Reality.PublicKey == "" {
+					return fmt.Errorf("outbound %q (reality): reality.public_key is required", o.Tag)
+				}
+			}
 		case "direct", "block":
 		default:
 			return fmt.Errorf("outbound %q: unsupported type %q", o.Tag, o.Type)
@@ -236,7 +281,20 @@ func (c *Config) Validate() error {
 			if in.PSK == "" {
 				return fmt.Errorf("inbound %q (kpp): psk is required", in.Tag)
 			}
-			if !in.AutoTLS && (in.TLSCert == "" || in.TLSKey == "") {
+			switch in.Transport {
+			case "", "tls", "reality", "quic", "dual":
+			default:
+				return fmt.Errorf("inbound %q: unsupported transport %q", in.Tag, in.Transport)
+			}
+			if in.Reality.Enabled || in.Transport == "reality" {
+				if in.Reality.PrivateKey == "" {
+					return fmt.Errorf("inbound %q (reality): reality.private_key is required", in.Tag)
+				}
+				if in.Reality.Dest == "" && in.Fallback == "" {
+					return fmt.Errorf("inbound %q (reality): reality.dest (or fallback) is required", in.Tag)
+				}
+			}
+			if in.Transport != "reality" && !in.AutoTLS && (in.TLSCert == "" || in.TLSKey == "") {
 				return fmt.Errorf("inbound %q (kpp): tls_cert and tls_key are required (or set auto_tls: true for dev)", in.Tag)
 			}
 		default:

@@ -1,18 +1,13 @@
 package engine
 
 import (
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
+	"context"
 	"crypto/tls"
-	"crypto/x509"
-	"crypto/x509/pkix"
-	"encoding/pem"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
 	"log"
-	"math/big"
 	"net"
 	"sync"
 	"time"
@@ -21,15 +16,63 @@ import (
 	"github.com/psprt/kwik/pkg/inbound"
 	"github.com/psprt/kwik/pkg/kpp"
 	"github.com/psprt/kwik/pkg/router"
+	"github.com/psprt/kwik/pkg/transport"
+	"github.com/quic-go/quic-go"
 )
 
-// Engine runs a Kwik client or server instance.
+type tunnelSession interface {
+	OpenTCP(targetAddr string) (io.ReadWriteCloser, error)
+	OpenUDP() (inbound.UDPHandler, error)
+	Done() <-chan struct{}
+	Close() error
+}
+
+type tcpMuxAdapter struct {
+	ms *kpp.MuxSession
+}
+
+func (a *tcpMuxAdapter) OpenTCP(target string) (io.ReadWriteCloser, error) {
+	return a.ms.OpenTCP(target)
+}
+
+func (a *tcpMuxAdapter) OpenUDP() (inbound.UDPHandler, error) {
+	u, err := a.ms.OpenUDP()
+	if err != nil {
+		return nil, err
+	}
+	return &udpBridge{u: u}, nil
+}
+
+func (a *tcpMuxAdapter) Done() <-chan struct{} { return a.ms.Done() }
+func (a *tcpMuxAdapter) Close() error          { return a.ms.Close() }
+
+type quicAdapter struct {
+	qs *transport.QUICSession
+}
+
+func (a *quicAdapter) OpenTCP(target string) (io.ReadWriteCloser, error) {
+	return a.qs.OpenTCP(target)
+}
+
+func (a *quicAdapter) OpenUDP() (inbound.UDPHandler, error) {
+	u, err := a.qs.OpenUDP()
+	if err != nil {
+		return nil, err
+	}
+	return &quicUDPBridge{u: u}, nil
+}
+
+func (a *quicAdapter) Done() <-chan struct{} { return a.qs.Done() }
+func (a *quicAdapter) Close() error          { return a.qs.Close() }
+
+// Engine runs a Kwik client or server instance with dual-transport support
+// (TLS 1.3 / uTLS / REALITY over TCP + QUIC/H3 over UDP with auto fallback).
 type Engine struct {
 	cfg      *config.Config
 	rt       *router.Router
 	mu       sync.Mutex
 	closers  []io.Closer
-	sessions map[string]*kpp.MuxSession
+	sessions map[string]tunnelSession
 	closed   bool
 }
 
@@ -41,7 +84,7 @@ func New(cfg *config.Config) (*Engine, error) {
 	return &Engine{
 		cfg:      cfg,
 		rt:       rt,
-		sessions: make(map[string]*kpp.MuxSession),
+		sessions: make(map[string]tunnelSession),
 	}, nil
 }
 
@@ -80,11 +123,11 @@ func (e *Engine) Close() error {
 	}
 	e.closed = true
 	closers := e.closers
-	sessions := make([]*kpp.MuxSession, 0, len(e.sessions))
+	sessions := make([]tunnelSession, 0, len(e.sessions))
 	for _, s := range e.sessions {
 		sessions = append(sessions, s)
 	}
-	e.sessions = make(map[string]*kpp.MuxSession)
+	e.sessions = make(map[string]tunnelSession)
 	e.mu.Unlock()
 
 	for _, s := range sessions {
@@ -96,60 +139,198 @@ func (e *Engine) Close() error {
 	return nil
 }
 
+func loadServerCert(in config.Inbound) (tls.Certificate, error) {
+	if in.TLSCert != "" && in.TLSKey != "" {
+		return tls.LoadX509KeyPair(in.TLSCert, in.TLSKey)
+	}
+	cn := "kwik.local"
+	if len(in.Reality.ServerNames) > 0 {
+		cn = in.Reality.ServerNames[0]
+	}
+	return transport.GenerateEphemeralCert(cn)
+}
+
 func (e *Engine) startKPPServer(in config.Inbound) (string, error) {
 	psk, err := kpp.ParsePSK(in.PSK)
 	if err != nil {
 		return "", fmt.Errorf("inbound %q: %w", in.Tag, err)
 	}
-	var cert tls.Certificate
-	if in.TLSCert != "" && in.TLSKey != "" {
-		cert, err = tls.LoadX509KeyPair(in.TLSCert, in.TLSKey)
-		if err != nil {
-			return "", fmt.Errorf("inbound %q: load TLS cert: %w", in.Tag, err)
-		}
-	} else if in.AutoTLS {
-		cert, err = generateSelfSignedCert()
-		if err != nil {
-			return "", fmt.Errorf("inbound %q: auto TLS: %w", in.Tag, err)
-		}
-	} else {
-		return "", fmt.Errorf("inbound %q: missing TLS cert/key", in.Tag)
-	}
-
-	tlsCfg := &tls.Config{
-		Certificates: []tls.Certificate{cert},
-		MinVersion:   tls.VersionTLS13,
-		NextProtos:   []string{"h2", "http/1.1"},
-	}
-	ln, err := tls.Listen("tcp", in.Listen, tlsCfg)
+	cert, err := loadServerCert(in)
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("inbound %q: load cert: %w", in.Tag, err)
 	}
-	e.mu.Lock()
-	e.closers = append(e.closers, ln)
-	e.mu.Unlock()
-
 	replay := kpp.NewReplayCache(2 * kpp.ReplayWindow)
-	go func() {
-		for {
-			conn, err := ln.Accept()
+	mode := in.Transport
+	if mode == "" {
+		mode = "tls"
+	}
+
+	var boundAddr string
+
+	// Start TCP listener (TLS / REALITY / DUAL)
+	if mode == "tls" || mode == "reality" || mode == "dual" {
+		if in.Reality.Enabled || mode == "reality" {
+			privBytes, err := hex.DecodeString(in.Reality.PrivateKey)
+			if err != nil || len(privBytes) != 32 {
+				return "", fmt.Errorf("inbound %q: invalid reality.private_key", in.Tag)
+			}
+			dest := in.Reality.Dest
+			if dest == "" {
+				dest = in.Fallback
+			}
+			allowedSIDs := transport.ParseShortIDs(in.Reality.ShortIDs)
+			ln, err := net.Listen("tcp", in.Listen)
 			if err != nil {
-				e.mu.Lock()
-				done := e.closed
-				e.mu.Unlock()
-				if done {
+				return "", err
+			}
+			boundAddr = ln.Addr().String()
+			e.mu.Lock()
+			e.closers = append(e.closers, ln)
+			e.mu.Unlock()
+			go func() {
+				for {
+					raw, err := ln.Accept()
+					if err != nil {
+						if e.isClosed() {
+							return
+						}
+						continue
+					}
+					go func(c net.Conn) {
+						tlsConn, ok, err := transport.RealityAccept(c, privBytes, allowedSIDs, replay, cert, dest)
+						if !ok || err != nil {
+							return
+						}
+						e.handleKPPClient(tlsConn, psk, replay, dest)
+					}(raw)
+				}
+			}()
+		} else {
+			tlsCfg := &tls.Config{
+				Certificates: []tls.Certificate{cert},
+				MinVersion:   tls.VersionTLS13,
+				NextProtos:   []string{"h2", "http/1.1"},
+			}
+			ln, err := tls.Listen("tcp", in.Listen, tlsCfg)
+			if err != nil {
+				return "", err
+			}
+			boundAddr = ln.Addr().String()
+			e.mu.Lock()
+			e.closers = append(e.closers, ln)
+			e.mu.Unlock()
+			go func() {
+				for {
+					conn, err := ln.Accept()
+					if err != nil {
+						if e.isClosed() {
+							return
+						}
+						continue
+					}
+					go e.handleKPPClient(conn, psk, replay, in.Fallback)
+				}
+			}()
+		}
+	}
+
+	// Start UDP QUIC/H3 listener (QUIC / DUAL)
+	if mode == "quic" || mode == "dual" {
+		qAddr := in.Listen
+		if boundAddr != "" {
+			qAddr = boundAddr
+		}
+		qLn, err := transport.ListenQUIC(qAddr, cert, []string{"h3"})
+		if err != nil {
+			return "", fmt.Errorf("inbound %q: quic listen %s: %w", in.Tag, qAddr, err)
+		}
+		if boundAddr == "" {
+			boundAddr = qLn.Addr().String()
+		}
+		e.mu.Lock()
+		e.closers = append(e.closers, qLn)
+		e.mu.Unlock()
+		go func() {
+			for {
+				qConn, err := qLn.Accept(context.Background())
+				if err != nil {
+					if e.isClosed() {
+						return
+					}
+					continue
+				}
+				go e.handleQUICClient(qConn, psk, replay)
+			}
+		}()
+	}
+
+	return boundAddr, nil
+}
+
+func (e *Engine) isClosed() bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.closed
+}
+
+func (e *Engine) handleQUICClient(qConn quic.Connection, psk []byte, replay *kpp.ReplayCache) {
+	qs, err := transport.AcceptQUICSession(context.Background(), qConn, psk, replay)
+	if err != nil {
+		return
+	}
+	qs.OnOpenTCP = func(target string, st io.ReadWriteCloser) {
+		e.dialTargetTCP(target, st)
+	}
+	qs.OnOpenUDP = func(u *transport.QUICUDPSession) {
+		defer u.Close()
+		pc, err := net.ListenPacket("udp", ":0")
+		if err != nil {
+			return
+		}
+		defer pc.Close()
+		go func() {
+			buf := make([]byte, 65535)
+			for {
+				n, rAddr, err := pc.ReadFrom(buf)
+				if err != nil {
 					return
 				}
+				if err := u.SendTo(rAddr.String(), buf[:n]); err != nil {
+					return
+				}
+			}
+		}()
+		for {
+			pkt, err := u.RecvFrom()
+			if err != nil {
+				return
+			}
+			ua, err := net.ResolveUDPAddr("udp", pkt.Addr)
+			if err != nil {
 				continue
 			}
-			go e.handleKPPClient(conn, psk, replay, in.Fallback)
+			_, _ = pc.WriteTo(pkt.Data, ua)
 		}
-	}()
-	return ln.Addr().String(), nil
+	}
+	qs.Serve()
+}
+
+func (e *Engine) dialTargetTCP(target string, st io.ReadWriteCloser) {
+	defer st.Close()
+	if e.cfg.Route.Final != "" || len(e.cfg.Route.Rules) > 0 {
+		if e.rt.Match(target) == "block" {
+			return
+		}
+	}
+	up, err := net.DialTimeout("tcp", target, 8*time.Second)
+	if err != nil {
+		return
+	}
+	defer up.Close()
+	pipeBidirectional(st, up)
 }
 
 func (e *Engine) handleKPPClient(conn net.Conn, psk []byte, replay *kpp.ReplayCache, fallback string) {
-	// Ensure TLS handshake finishes before inspecting KPP/1 preface.
 	if tc, ok := conn.(*tls.Conn); ok {
 		_ = tc.SetDeadline(time.Now().Add(8 * time.Second))
 		if err := tc.Handshake(); err != nil {
@@ -170,18 +351,7 @@ func (e *Engine) handleKPPClient(conn net.Conn, psk []byte, replay *kpp.ReplayCa
 
 	ms := kpp.NewMuxSession(peek, keys, false)
 	ms.OnOpenTCP = func(_ uint32, target string, st *kpp.MuxStream) {
-		defer st.Close()
-		if e.cfg.Route.Final != "" || len(e.cfg.Route.Rules) > 0 {
-			if e.rt.Match(target) == "block" {
-				return
-			}
-		}
-		up, err := net.DialTimeout("tcp", target, 8*time.Second)
-		if err != nil {
-			return
-		}
-		defer up.Close()
-		pipeBidirectional(st, up)
+		e.dialTargetTCP(target, st)
 	}
 	ms.OnOpenUDP = func(_ uint32, u *kpp.MuxUDPSession) {
 		defer u.Close()
@@ -190,9 +360,7 @@ func (e *Engine) handleKPPClient(conn net.Conn, psk []byte, replay *kpp.ReplayCa
 			return
 		}
 		defer pc.Close()
-		done := make(chan struct{})
 		go func() {
-			defer close(done)
 			buf := make([]byte, 65535)
 			for {
 				n, rAddr, err := pc.ReadFrom(buf)
@@ -229,7 +397,7 @@ func (e *Engine) findOutbound(tag string) (config.Outbound, bool) {
 	return config.Outbound{}, false
 }
 
-func (e *Engine) getOrDialKPP(out config.Outbound) (*kpp.MuxSession, error) {
+func (e *Engine) getOrDialKPP(out config.Outbound) (tunnelSession, error) {
 	e.mu.Lock()
 	if existing, ok := e.sessions[out.Tag]; ok {
 		select {
@@ -246,40 +414,81 @@ func (e *Engine) getOrDialKPP(out config.Outbound) (*kpp.MuxSession, error) {
 	if err != nil {
 		return nil, err
 	}
-	serverName := out.ServerName
-	if serverName == "" {
-		h, _, err := net.SplitHostPort(out.Server)
-		if err == nil {
-			serverName = h
+	mode := out.Transport
+	if mode == "" {
+		if out.Reality.Enabled {
+			mode = "reality"
+		} else {
+			mode = "tls"
 		}
 	}
-	tlsCfg := &tls.Config{
-		ServerName:         serverName,
-		InsecureSkipVerify: out.Insecure,
-		MinVersion:         tls.VersionTLS13,
-		NextProtos:         []string{"h2", "http/1.1"},
+
+	var sess tunnelSession
+	if mode == "quic" || mode == "auto" {
+		qs, qErr := transport.DialQUICSession(context.Background(), out.Server, psk, transport.QUICOptions{
+			ServerName: out.ServerName,
+			ALPN:       out.ALPN,
+			Insecure:   out.Insecure,
+			Timeout:    2 * time.Second,
+		})
+		if qErr == nil {
+			sess = &quicAdapter{qs: qs}
+		} else if mode == "quic" {
+			return nil, qErr
+		}
+		// mode == "auto" falls through cleanly to uTLS/REALITY TCP!
 	}
-	conn, err := tls.DialWithDialer(&net.Dialer{Timeout: 8 * time.Second}, "tcp", out.Server, tlsCfg)
-	if err != nil {
-		return nil, err
+
+	if sess == nil {
+		sni := out.ServerName
+		if out.Reality.ServerName != "" {
+			sni = out.Reality.ServerName
+		}
+		var conn net.Conn
+		if out.Fingerprint != "" && out.Fingerprint != "go" || out.Reality.Enabled || mode == "reality" {
+			conn, err = transport.DialUTLS(context.Background(), out.Server, transport.UTLSOptions{
+				ServerName:  sni,
+				Fingerprint: out.Fingerprint,
+				ALPN:        out.ALPN,
+				Insecure:    out.Insecure,
+				RealityPub:  out.Reality.PublicKey,
+				ShortID:     out.Reality.ShortID,
+			})
+		} else {
+			if sni == "" {
+				if h, _, serr := net.SplitHostPort(out.Server); serr == nil {
+					sni = h
+				}
+			}
+			conn, err = tls.DialWithDialer(&net.Dialer{Timeout: 8 * time.Second}, "tcp", out.Server, &tls.Config{
+				ServerName:         sni,
+				InsecureSkipVerify: out.Insecure,
+				MinVersion:         tls.VersionTLS13,
+				NextProtos:         []string{"h2", "http/1.1"},
+			})
+		}
+		if err != nil {
+			return nil, err
+		}
+		keys, err := kpp.ClientHandshake(conn, psk)
+		if err != nil {
+			_ = conn.Close()
+			return nil, err
+		}
+		ms := kpp.NewMuxSession(conn, keys, true)
+		ms.Start()
+		sess = &tcpMuxAdapter{ms: ms}
 	}
-	keys, err := kpp.ClientHandshake(conn, psk)
-	if err != nil {
-		_ = conn.Close()
-		return nil, err
-	}
-	ms := kpp.NewMuxSession(conn, keys, true)
-	ms.Start()
 
 	e.mu.Lock()
 	if e.closed {
 		e.mu.Unlock()
-		_ = ms.Close()
+		_ = sess.Close()
 		return nil, errors.New("engine closed")
 	}
-	e.sessions[out.Tag] = ms
+	e.sessions[out.Tag] = sess
 	e.mu.Unlock()
-	return ms, nil
+	return sess, nil
 }
 
 func (e *Engine) startMixedInbound(in config.Inbound) (string, error) {
@@ -298,11 +507,11 @@ func (e *Engine) startMixedInbound(in config.Inbound) (string, error) {
 		case "direct":
 			return net.DialTimeout("tcp", target, 8*time.Second)
 		case "kpp":
-			ms, err := e.getOrDialKPP(out)
+			sess, err := e.getOrDialKPP(out)
 			if err != nil {
 				return nil, err
 			}
-			return ms.OpenTCP(target)
+			return sess.OpenTCP(target)
 		default:
 			return nil, fmt.Errorf("unsupported outbound type %q", out.Type)
 		}
@@ -323,15 +532,11 @@ func (e *Engine) startMixedInbound(in config.Inbound) (string, error) {
 		if !ok {
 			return nil, errors.New("no kpp outbound configured for UDP relay")
 		}
-		ms, err := e.getOrDialKPP(out)
+		sess, err := e.getOrDialKPP(out)
 		if err != nil {
 			return nil, err
 		}
-		u, err := ms.OpenUDP()
-		if err != nil {
-			return nil, err
-		}
-		return &udpBridge{u: u}, nil
+		return sess.OpenUDP()
 	}
 
 	srv := inbound.NewMixedServer(in.Listen, dialTCP, openUDP)
@@ -346,14 +551,9 @@ func (e *Engine) startMixedInbound(in config.Inbound) (string, error) {
 	return addr, nil
 }
 
-type udpBridge struct {
-	u *kpp.MuxUDPSession
-}
+type udpBridge struct{ u *kpp.MuxUDPSession }
 
-func (b *udpBridge) SendTo(addr string, data []byte) error {
-	return b.u.SendTo(addr, data)
-}
-
+func (b *udpBridge) SendTo(addr string, data []byte) error { return b.u.SendTo(addr, data) }
 func (b *udpBridge) RecvFrom() (string, []byte, error) {
 	pkt, err := b.u.RecvFrom()
 	if err != nil {
@@ -361,10 +561,19 @@ func (b *udpBridge) RecvFrom() (string, []byte, error) {
 	}
 	return pkt.Addr, pkt.Data, nil
 }
+func (b *udpBridge) Close() error { return b.u.Close() }
 
-func (b *udpBridge) Close() error {
-	return b.u.Close()
+type quicUDPBridge struct{ u *transport.QUICUDPSession }
+
+func (b *quicUDPBridge) SendTo(addr string, data []byte) error { return b.u.SendTo(addr, data) }
+func (b *quicUDPBridge) RecvFrom() (string, []byte, error) {
+	pkt, err := b.u.RecvFrom()
+	if err != nil {
+		return "", nil, err
+	}
+	return pkt.Addr, pkt.Data, nil
 }
+func (b *quicUDPBridge) Close() error { return b.u.Close() }
 
 func pipeBidirectional(a, b io.ReadWriteCloser) {
 	var wg sync.WaitGroup
@@ -382,33 +591,4 @@ func pipeBidirectional(a, b io.ReadWriteCloser) {
 		_ = a.Close()
 	}()
 	wg.Wait()
-}
-
-func generateSelfSignedCert() (tls.Certificate, error) {
-	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		return tls.Certificate{}, err
-	}
-	serial, _ := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 62))
-	tmpl := &x509.Certificate{
-		SerialNumber: serial,
-		Subject:      pkix.Name{CommonName: "kwik.local"},
-		NotBefore:    time.Now().Add(-time.Hour),
-		NotAfter:     time.Now().Add(365 * 24 * time.Hour),
-		KeyUsage:     x509.KeyUsageKeyEncipherment | x509.KeyUsageDigitalSignature,
-		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
-		DNSNames:     []string{"localhost", "kwik.local"},
-		IPAddresses:  []net.IP{net.ParseIP("127.0.0.1"), net.ParseIP("::1")},
-	}
-	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &priv.PublicKey, priv)
-	if err != nil {
-		return tls.Certificate{}, err
-	}
-	keyDER, err := x509.MarshalECPrivateKey(priv)
-	if err != nil {
-		return tls.Certificate{}, err
-	}
-	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
-	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER})
-	return tls.X509KeyPair(certPEM, keyPEM)
 }

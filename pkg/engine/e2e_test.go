@@ -244,3 +244,156 @@ func TestFullLoopbackE2E(t *testing.T) {
 		}
 	})
 }
+
+func TestDualTransportQUICAndAutoFallback(t *testing.T) {
+	tcpLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tcpLn.Close()
+	go func() {
+		for {
+			c, err := tcpLn.Accept()
+			if err != nil {
+				return
+			}
+			go func(conn net.Conn) {
+				defer conn.Close()
+				_, _ = io.Copy(conn, conn)
+			}(c)
+		}
+	}()
+	tcpTarget := tcpLn.Addr().String()
+	psk, _ := kpp.GeneratePSK()
+
+	// Server binds BOTH TCP TLS and UDP QUIC/H3 on same port ("dual")
+	srv, err := New(&config.Config{
+		Mode: "server",
+		Inbounds: []config.Inbound{{
+			Tag:       "kpp-dual",
+			Type:      "kpp",
+			Transport: "dual",
+			Listen:    "127.0.0.1:0",
+			PSK:       psk,
+			AutoTLS:   true,
+		}},
+		Outbounds: []config.Outbound{{Tag: "direct", Type: "direct"}},
+		Route:     config.Route{Final: "direct"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	sBound, err := srv.Start()
+	if err != nil {
+		t.Fatal(err)
+	}
+	srvAddr := sBound["kpp-dual"]
+
+	// Client in "auto" mode connects over QUIC/H3 first
+	cli, err := New(&config.Config{
+		Mode:     "client",
+		Inbounds: []config.Inbound{{Tag: "m", Type: "mixed", Listen: "127.0.0.1:0"}},
+		Outbounds: []config.Outbound{{
+			Tag: "proxy", Type: "kpp", Transport: "auto", Fingerprint: "chrome",
+			Server: srvAddr, ServerName: "localhost", PSK: psk, Insecure: true,
+		}},
+		Route: config.Route{Final: "proxy"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cli.Close()
+	cBound, err := cli.Start()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	c, err := net.DialTimeout("tcp", cBound["m"], 3*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	_, _ = c.Write([]byte("CONNECT " + tcpTarget + " HTTP/1.1\r\nHost: " + tcpTarget + "\r\n\r\n"))
+	br := bufio.NewReader(c)
+	status, err := br.ReadString('\n')
+	if err != nil || !strings.Contains(status, "200") {
+		t.Fatalf("dual auto CONNECT failed: %q err=%v", status, err)
+	}
+	for {
+		line, _ := br.ReadString('\n')
+		if line == "\r\n" || line == "\n" || line == "" {
+			break
+		}
+	}
+	msg := []byte("dual-quic-auto-ok")
+	_, _ = c.Write(msg)
+	got := make([]byte, len(msg))
+	if _, err := io.ReadFull(br, got); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(msg, got) {
+		t.Fatalf("dual echo mismatch: got %q", got)
+	}
+
+	// Client in "auto" mode against TCP-only server falls back from QUIC -> uTLS TCP cleanly!
+	tcpOnlySrv, err := New(&config.Config{
+		Mode: "server",
+		Inbounds: []config.Inbound{{
+			Tag: "kpp-tls", Type: "kpp", Transport: "tls", Listen: "127.0.0.1:0", PSK: psk, AutoTLS: true,
+		}},
+		Outbounds: []config.Outbound{{Tag: "direct", Type: "direct"}},
+		Route:     config.Route{Final: "direct"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tcpOnlySrv.Close()
+	tsBound, err := tcpOnlySrv.Start()
+	if err != nil {
+		t.Fatal(err)
+	}
+	fbCli, err := New(&config.Config{
+		Mode:     "client",
+		Inbounds: []config.Inbound{{Tag: "m2", Type: "mixed", Listen: "127.0.0.1:0"}},
+		Outbounds: []config.Outbound{{
+			Tag: "proxy", Type: "kpp", Transport: "auto", Fingerprint: "firefox",
+			Server: tsBound["kpp-tls"], ServerName: "localhost", PSK: psk, Insecure: true,
+		}},
+		Route: config.Route{Final: "proxy"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer fbCli.Close()
+	fcBound, err := fbCli.Start()
+	if err != nil {
+		t.Fatal(err)
+	}
+	c2, err := net.DialTimeout("tcp", fcBound["m2"], 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c2.Close()
+	_, _ = c2.Write([]byte("CONNECT " + tcpTarget + " HTTP/1.1\r\nHost: " + tcpTarget + "\r\n\r\n"))
+	br2 := bufio.NewReader(c2)
+	st2, err := br2.ReadString('\n')
+	if err != nil || !strings.Contains(st2, "200") {
+		t.Fatalf("auto fallback to uTLS TCP failed: %q err=%v", st2, err)
+	}
+	for {
+		line, _ := br2.ReadString('\n')
+		if line == "\r\n" || line == "\n" || line == "" {
+			break
+		}
+	}
+	msg2 := []byte("auto-fallback-utls-ok")
+	_, _ = c2.Write(msg2)
+	got2 := make([]byte, len(msg2))
+	if _, err := io.ReadFull(br2, got2); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(msg2, got2) {
+		t.Fatalf("fallback echo mismatch: got %q", got2)
+	}
+}

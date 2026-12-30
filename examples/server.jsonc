@@ -1,6 +1,5 @@
 {
-  // Kwik Server Example (JSONC)
-  // Run: kwik run -c examples/server.jsonc
+  // Kwik Server Example (JSONC) — Dual Transport (TCP uTLS/REALITY + UDP QUIC/H3 on same port)
   "mode": "server",
   "log_level": "info",
 
@@ -8,26 +7,24 @@
     {
       "tag": "kpp-server",
       "type": "kpp",
+      "transport": "dual",      // Listens on TCP (REALITY/TLS) + UDP (QUIC/H3) simultaneously
       "listen": "0.0.0.0:443",
-      // Generate with: kwik keygen (must match client PSK)
       "psk": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
-      "tls_cert": "/etc/kwik/fullchain.pem",
-      "tls_key": "/etc/kwik/privkey.pem",
-      // "auto_tls": true, // Uncomment for local self-signed dev testing
-      // Any invalid/active-probed TLS connection is transparently spliced here:
+      "auto_tls": true,         // Used for QUIC/dev; set tls_cert & tls_key for production cert
       "fallback": "127.0.0.1:8080",
+      "reality": {
+        "enabled": true,
+        "private_key": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        "short_ids": ["0102030405060708"],
+        "dest": "www.apple.com:443",
+        "server_names": ["www.apple.com"],
+      },
     },
   ],
 
   "outbounds": [
-    {
-      "tag": "direct",
-      "type": "direct",
-    },
-    {
-      "tag": "block",
-      "type": "block",
-    },
+    { "tag": "direct", "type": "direct" },
+    { "tag": "block", "type": "block" },
   ],
 
   "route": {

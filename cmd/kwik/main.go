@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"flag"
 	"fmt"
 	"log"
@@ -11,9 +12,11 @@ import (
 	"github.com/psprt/kwik/pkg/config"
 	"github.com/psprt/kwik/pkg/engine"
 	"github.com/psprt/kwik/pkg/kpp"
+	"github.com/psprt/kwik/pkg/sub"
+	"github.com/psprt/kwik/pkg/transport"
 )
 
-const version = "0.1.0-m1 (KPP/1)"
+const version = "0.2.0-m2 (KPP/1 · uTLS/REALITY + QUIC/H3)"
 
 func main() {
 	if len(os.Args) < 2 {
@@ -27,9 +30,26 @@ func main() {
 	case "keygen":
 		psk, err := kpp.GeneratePSK()
 		if err != nil {
-			log.Fatalf("keygen failed: %v", err)
+			log.Fatalf("keygen psk failed: %v", err)
 		}
-		fmt.Println(psk)
+		kp, err := transport.GenerateRealityKeypair()
+		if err != nil {
+			log.Fatalf("keygen reality failed: %v", err)
+		}
+		fmt.Printf("PSK:        %s\n", psk)
+		fmt.Printf("PublicKey:  %s\n", kp.PublicKey)
+		fmt.Printf("PrivateKey: %s\n", kp.PrivateKey)
+		fmt.Printf("ShortID:    %s\n", kp.ShortID)
+	case "parse-uri":
+		if len(os.Args) < 3 {
+			log.Fatal("usage: kwik parse-uri <uri>")
+		}
+		n, err := sub.ParseURI(os.Args[2])
+		if err != nil {
+			log.Fatalf("parse failed: %v", err)
+		}
+		b, _ := json.MarshalIndent(n, "", "  ")
+		fmt.Println(string(b))
 	case "check":
 		fs := flag.NewFlagSet("check", flag.ExitOnError)
 		cfgPath := fs.String("c", "", "path to JSONC config file")
@@ -80,6 +100,7 @@ func printUsage() {
 	fmt.Println("Usage: kwik <command> [options]")
 	fmt.Println("  run -c <config.jsonc>    Start Kwik client or server")
 	fmt.Println("  check -c <config.jsonc>  Validate JSONC configuration")
-	fmt.Println("  keygen                   Generate a 256-bit KPP/1 PSK")
+	fmt.Println("  keygen                   Generate KPP/1 PSK + REALITY X25519 keypair")
+	fmt.Println("  parse-uri <uri>          Parse airport / KPP share URI")
 	fmt.Println("  version                  Print version and protocol info")
 }

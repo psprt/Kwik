@@ -1,6 +1,5 @@
 {
-  // Kwik Client Example (JSONC)
-  // Run: kwik run -c examples/client.jsonc
+  // Kwik Client Example (JSONC) — Dual Outer Transport (QUIC/H3 -> uTLS/REALITY auto fallback)
   "mode": "client",
   "log_level": "info",
 
@@ -16,20 +15,21 @@
     {
       "tag": "kpp-proxy",
       "type": "kpp",
+      "transport": "auto",      // Try QUIC/H3 first; automatically fall back to uTLS/REALITY TCP
+      "fingerprint": "chrome",  // chrome | firefox | safari | ios | random | go
       "server": "YOUR_SERVER_IP:443",
-      "server_name": "your.domain.example",
-      // Generate with: kwik keygen
+      "server_name": "www.apple.com",
       "psk": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
-      "insecure": false,
+      "reality": {
+        "enabled": true,
+        "public_key": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        "short_id": "0102030405060708",
+        "server_name": "www.apple.com",
+      },
+      "alpn": ["h3", "h2", "http/1.1"],
     },
-    {
-      "tag": "direct",
-      "type": "direct",
-    },
-    {
-      "tag": "block",
-      "type": "block",
-    },
+    { "tag": "direct", "type": "direct" },
+    { "tag": "block", "type": "block" },
   ],
 
   "route": {
@@ -39,10 +39,7 @@
         "ip_cidr": ["127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"],
         "outbound": "direct",
       },
-      {
-        "port": [25],
-        "outbound": "block",
-      },
+      { "port": [25], "outbound": "block" },
     ],
     "final": "kpp-proxy",
   },
