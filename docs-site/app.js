@@ -1,307 +1,592 @@
 const GROUPS = [
   {
-    title: 'OVERVIEW',
+    title: 'GETTING STARTED',
     items: [
-      { id: 'overview', title: 'Kwik 概览与架构' },
-      { id: 'ports', title: '自主端口与 Client/Server 一体' },
-      { id: 'install', title: '安装、Releases 与编译' }
+      { id: 'overview', title: '概览与架构' },
+      { id: 'install', title: '安装、构建与服务部署' },
+      { id: 'quickstart', title: '最小配置与校验' }
     ]
   },
   {
-    title: 'AI-NATIVE',
+    title: 'CONFIGURATION',
     items: [
-      { id: 'ai-mcp', title: '原生 MCP 控制面' },
-      { id: 'ai-nlrule', title: '自然语言规则编译' },
-      { id: 'ai-sandbox', title: 'AI Agent 出口沙箱' },
-      { id: 'ai-groups', title: '粘性选优与自动故障转移' }
+      { id: 'config-root', title: 'JSONC 与顶层结构' },
+      { id: 'inbounds', title: 'Inbounds 与 Agent Sandbox' },
+      { id: 'outbounds', title: 'Outbounds 与分组策略' },
+      { id: 'routing', title: 'Route、RuleSet 与嗅探' },
+      { id: 'dns', title: 'DNS 与 Fake-IP' },
+      { id: 'ktp', title: 'Kwikr (KTP/1) 子系统' }
     ]
   },
   {
-    title: 'PROTOCOLS & CORE',
+    title: 'REFERENCE',
     items: [
-      { id: 'proto-kpp', title: 'KPP/1 与 XTLS REALITY' },
-      { id: 'proto-outbounds', title: '主流出站兼容矩阵' },
-      { id: 'core-tun', title: '纯 Go TUN 与 Fake-IP DNS' },
-      { id: 'core-srs', title: '.srs 二进制规则集与嗅探' },
-      { id: 'core-ktp', title: '内置 Kwikr (KTP/1)' }
-    ]
-  },
-  {
-    title: 'GUIDE & ROADMAP',
-    items: [
-      { id: 'linux-test', title: 'Linux 验证与路由器共存' },
-      { id: 'cli', title: 'CLI 与控制 API 参考' },
-      { id: 'roadmap', title: '0.x Alpha → Beta 路线图' }
+      { id: 'cli', title: 'CLI 命令行参考' },
+      { id: 'http-api', title: 'HTTP Control API' },
+      { id: 'mcp', title: 'MCP JSON-RPC 规范' },
+      { id: 'nlrule', title: '规则编译器与预设表' }
     ]
   }
 ];
-
-const HERO_SVG = `
-<svg viewBox="0 0 360 228" fill="none" role="img" aria-label="Kwik dual transport and AI MCP architecture">
-  <rect x="4" y="4" width="352" height="220" rx="12" fill="var(--card)" stroke="var(--line-strong)" stroke-width="1"/>
-  <path d="M16 42h328" stroke="var(--line)" stroke-width="1"/>
-  <circle cx="20" cy="23" r="3" fill="var(--line-strong)"/>
-  <circle cx="31" cy="23" r="3" fill="var(--line-strong)"/>
-  <circle cx="42" cy="23" r="3" fill="var(--line-strong)"/>
-  <text x="56" y="26.5" font-family="ui-monospace,Consolas,monospace" font-size="9.5" fill="var(--muted)">Kwik — v0.5.1-alpha.1</text>
-  <circle cx="336" cy="23" r="3.5" fill="var(--accent-emerald)"/>
-
-  <rect x="18" y="58" width="90" height="32" rx="8" fill="var(--surface)" stroke="var(--line)"/>
-  <text x="63" y="77" text-anchor="middle" font-family="ui-monospace,Consolas,monospace" font-size="8.6" font-weight="600" fill="var(--ink)">mixed :10810</text>
-  <rect x="18" y="100" width="90" height="32" rx="8" fill="var(--surface)" stroke="var(--line)"/>
-  <text x="63" y="119" text-anchor="middle" font-family="ui-monospace,Consolas,monospace" font-size="8.6" font-weight="600" fill="var(--ink)">TUN kwik0</text>
-  <rect x="18" y="142" width="90" height="32" rx="8" fill="var(--emerald-soft)" stroke="var(--accent-emerald)" stroke-width="1"/>
-  <text x="63" y="161" text-anchor="middle" font-family="ui-monospace,Consolas,monospace" font-size="8.4" font-weight="600" fill="var(--accent-emerald)">Sandbox :10815</text>
-
-  <path d="M108 74 L132 116 M108 116 L132 116 M108 158 L132 116" stroke="var(--line-strong)" stroke-width="1.3"/>
-  <rect x="132" y="78" width="96" height="76" rx="11" fill="var(--surface)" stroke="var(--accent)" stroke-width="1.3"/>
-  <text x="180" y="99" text-anchor="middle" font-family="ui-monospace,Consolas,monospace" font-size="8.8" font-weight="700" fill="var(--accent)">KWIK CORE</text>
-  <text x="180" y="117" text-anchor="middle" font-family="ui-monospace,Consolas,monospace" font-size="7.8" fill="var(--ink-2)">.srs Trie · IP B-Search</text>
-  <text x="180" y="131" text-anchor="middle" font-family="ui-monospace,Consolas,monospace" font-size="7.8" fill="var(--ink-2)">SNI · Sticky Groups</text>
-  <text x="180" y="145" text-anchor="middle" font-family="ui-monospace,Consolas,monospace" font-size="7.6" fill="var(--muted)">API / MCP :10811</text>
-
-  <path d="M228 116 L252 74 M228 116 L252 116 M228 116 L252 158" stroke="var(--accent)" stroke-width="1.3"/>
-  <rect x="252" y="58" width="90" height="32" rx="8" fill="var(--accent-soft)" stroke="var(--accent)" stroke-width="1"/>
-  <text x="297" y="77" text-anchor="middle" font-family="ui-monospace,Consolas,monospace" font-size="8.4" font-weight="600" fill="var(--accent)">KPP/1 auto</text>
-  <rect x="252" y="100" width="90" height="32" rx="8" fill="var(--surface)" stroke="var(--line)"/>
-  <text x="297" y="119" text-anchor="middle" font-family="ui-monospace,Consolas,monospace" font-size="8.2" font-weight="600" fill="var(--ink)">SS22 · AnyTLS</text>
-  <rect x="252" y="142" width="90" height="32" rx="8" fill="var(--surface)" stroke="var(--line)"/>
-  <text x="297" y="161" text-anchor="middle" font-family="ui-monospace,Consolas,monospace" font-size="8.2" font-weight="600" fill="var(--ink)">TUIC v5 · Hy2</text>
-
-  <rect x="18" y="186" width="324" height="24" rx="7" fill="var(--surface)" stroke="var(--line)"/>
-  <text x="180" y="201.5" text-anchor="middle" font-family="ui-monospace,Consolas,monospace" font-size="8" fill="var(--muted)">Embedded Kwikr KTP/1 (:8787) · Single Static Binary Client &amp; Server</text>
-</svg>`;
-
-const PAGES = {
-  overview: {
-    isHome: true,
-    title: 'Kwik 概览与架构',
-    lead: '轻量、纯 Go 自研（Route A-Lite，约 12 MB 静态二进制）的多协议代理与 AI 互联内核。',
-    html: `
-      <div class="hero-card">
-        <div>
-          <div class="hero-eyebrow">ROUTE A-LITE · PURE GO · ALPHA</div>
-          <div class="hero-title-row">
-            <img src="icon.svg" alt="Kwik" width="40" height="40" style="border-radius:10px;box-shadow:0 4px 12px rgba(0,0,0,0.18);" />
-            <h1>Kwik</h1>
-          </div>
-          <p class="hero-desc">原生 <code>KPP/1</code> 双外层协议、主流机场协议互通、零 gVisor 纯 Go TUN 与 <code>.srs</code> 二进制规则引擎，并为 AI Agent 时代原生内置 <strong>MCP 控制面</strong>、<strong>自然语言写规则</strong> 与 <strong>出口安全沙箱</strong>。</p>
-          <div class="hero-btns">
-            <a class="btn btn-primary" href="#install">快速开始</a>
-            <a class="btn btn-ghost" href="#ai-mcp">AI 能力总览</a>
-          </div>
-        </div>
-        <div class="hero-diagram">${HERO_SVG}</div>
-      </div>
-
-      <div class="bento-grid">
-        <div class="bento-item"><div class="bento-val">~12 MB</div><div class="bento-lbl">CGO_ENABLED=0 静态包</div></div>
-        <div class="bento-item"><div class="bento-val">13.4 ns</div><div class="bento-lbl">IP 区间二分（0 alloc）</div></div>
-        <div class="bento-item"><div class="bento-val">391 ns</div><div class="bento-lbl">Succinct 域名后缀 Trie</div></div>
-        <div class="bento-item"><div class="bento-val">6 Tools</div><div class="bento-lbl">原生 MCP（stdio + HTTP）</div></div>
-      </div>
-
-      <h2>为什么选择 Route A-Lite</h2>
-      <div class="feat-grid">
-        <div class="feat-card"><div class="feat-tag">SELF-OWNED CORE</div><h3>自研精简数据面</h3><p>KPP/1、纯 Go TUN 用户态 TCP/UDP 栈、Fake-IP DNS、.srs 二进制编解码器、BLAKE3 与 XTLS REALITY 客户端全部自研，零外部重型内核或 gVisor 依赖。</p></div>
-        <div class="feat-card"><div class="feat-tag">MAINSTREAM INTEROP</div><h3>主流机场即开即测</h3><p>优先支持 Shadowsocks（AEAD + SIP022 2022）、AnyTLS v2、TUIC v5 与 Hysteria2，配合订阅导入直接生成带粘性测速组的 JSONC。</p></div>
-        <div class="feat-card"><div class="feat-tag">AI-ERA CONTROL PLANE</div><h3>MCP + 自然语言规则</h3><p>内置零依赖 MCP Server（<code>kwik mcp</code> 与 <code>POST /mcp</code>），支持路由解释、出站探活、节点切换与双语自然语言规则编译。</p></div>
-        <div class="feat-card"><div class="feat-tag">SECURITY ISOLATION</div><h3>AI Agent 出口沙箱</h3><p>独立监听 <code>:10815</code>，在拨号前强制拦截 loopback / RFC1918 / CGNAT / 云元数据 IP，并支持域名白名单与审计日志。</p></div>
-      </div>
-    `
-  },
-  ports: {
-    title: '自主端口与 Client/Server 一体',
-    lead: 'Kwik 采用完全自主的端口体系（彻底移除 7890），并且客户端与服务端共享同一个静态二进制。',
-    html: `
-      <h2>Client 端与 Server 端是否区分？</h2>
-      <div class="callout emerald"><strong>不区分二进制！</strong><code>kwik</code> 只有一个静态可执行文件，仅通过 JSONC 配置中的 <code>"mode": "client"</code> 或 <code>"mode": "server"</code> 切换运行角色：客户端启 <code>mixed</code>/<code>tun</code>/<code>agent_sandbox</code>；服务端启 <code>kpp</code>（支持 <code>tls</code>/<code>reality</code>/<code>quic</code>/<code>dual</code> 双外层）并自动将未授权探测透传给 decoy 站点。</div>
-
-      <h2>默认端口与虚拟网段</h2>
-      <div class="table-card"><table>
-        <thead><tr><th>组件</th><th>默认地址</th><th>用途</th></tr></thead>
-        <tbody>
-          <tr><td><code>mixed</code> 入站</td><td><code>127.0.0.1:10810</code></td><td>SOCKS5 + HTTP 混合代理（替代常见 7890）</td></tr>
-          <tr><td><code>api_listen</code></td><td><code>127.0.0.1:10811</code></td><td>控制、诊断、自然语言规则与 Streamable HTTP <code>/mcp</code></td></tr>
-          <tr><td><code>agent_sandbox</code></td><td><code>127.0.0.1:10815</code></td><td>本地 AI Agent 专用隔离代理（拦截私网/元数据 IP）</td></tr>
-          <tr><td><code>kwikr</code> (<code>KTP/1</code>)</td><td><code>127.0.0.1:8787</code></td><td>沿袭 Kwikr 原生默认端口（<code>/ws</code>、<code>/tcp</code>、<code>/api/wol</code>）</td></tr>
-          <tr><td><code>tun</code> 网卡</td><td><code>kwik0</code> / <code>172.24.0.1/30</code></td><td>纯 Go L3 TUN（Fake-IP 默认 <code>198.18.0.0/15</code>）</td></tr>
-        </tbody>
-      </table></div>
-
-      <h2>最小服务端示例 (<code>examples/server.jsonc</code>)</h2>
-      ${code('jsonc', '{\n  "mode": "server",\n  "inbounds": [\n    {\n      "tag": "kpp-in",\n      "type": "kpp",\n      "transport": "dual", // 同时监听 TCP (TLS/REALITY) + UDP (QUIC/H3)\n      "listen": ":443",\n      "psk": "YOUR_64_HEX_PSK",\n      "auto_tls": true\n    }\n  ]\n}')}
-    `
-  },
-  install: {
-    title: '安装、Releases 与编译',
-    lead: '每次推送 v* Tag 会由 GitHub Actions 自动跑完 -race 测试并发布五平台静态二进制（Alpha 自动标记为 Pre-Release）。',
-    html: `
-      <h2>GitHub Releases 预编译包</h2>
-      <p>前往 <a href="https://github.com/psprt/Kwik/releases" target="_blank" rel="noopener noreferrer">psprt/Kwik Releases</a> 下载：</p>
-      <ul>
-        <li><code>kwik-linux-amd64</code> / <code>kwik-linux-arm64</code>（OpenWrt / Linux 服务器）</li>
-        <li><code>kwik-darwin-amd64</code> / <code>kwik-darwin-arm64</code>（macOS Intel / Apple Silicon）</li>
-        <li><code>kwik-windows-amd64.exe</code> + <code>SHA256SUMS.txt</code></li>
-      </ul>
-      <h2>从源码静态编译</h2>
-      ${code('bash', 'git clone https://github.com/psprt/Kwik.git && cd Kwik\ngo test -race -timeout 60s ./...\nCGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o kwik ./cmd/kwik\n./kwik version')}
-    `
-  },
-  'ai-mcp': {
-    title: '原生 MCP 控制面',
-    lead: '零依赖 JSON-RPC 2.0 MCP Server（protocolVersion: 2024-11-05），同时支持 stdio 与 HTTP POST /mcp。',
-    html: `
-      <h2>内置 6 个强类型工具</h2>
-      <div class="table-card"><table>
-        <thead><tr><th>工具名</th><th>说明</th></tr></thead>
-        <tbody>
-          <tr><td><code>kwik_health</code></td><td>获取版本、模式、入站/出站、粘性组健康度与 TUN 实时计数</td></tr>
-          <tr><td><code>kwik_route_explain</code></td><td>解释某域名/IP/端口/协议命中了第几条规则与哪个 <code>rule_set</code></td></tr>
-          <tr><td><code>kwik_probe</code></td><td>经指定出站实测 HTTP(S) 状态码、RTT 延迟与响应摘要</td></tr>
-          <tr><td><code>kwik_select_outbound</code></td><td>动态切换 <code>selector</code> / <code>fallback</code> / <code>urltest</code> 组成员</td></tr>
-          <tr><td><code>kwik_compile_nl_rule</code></td><td>把中英文意图编译为合法 JSONC 路由规则</td></tr>
-          <tr><td><code>kwik_sandbox_audit</code></td><td>查询 AI Agent 沙箱最近拦截/放行审计记录</td></tr>
-        </tbody>
-      </table></div>
-      <h2>启动 stdio MCP（Claude Desktop / Cursor 等）</h2>
-      ${code('json', '{\n  "mcpServers": {\n    "kwik": {\n      "command": "/usr/local/bin/kwik",\n      "args": ["mcp", "-c", "/path/to/client.jsonc"]\n    }\n  }\n}')}
-      <div class="callout amber">stdio 模式下 Kwik 自动把所有日志重定向到 <code>stderr</code>，确保 <code>stdout</code> 仅输出纯净 JSON-RPC 帧。</div>
-      <h2>HTTP <code>POST /mcp</code> 调用示例</h2>
-      ${code('bash', 'curl -s http://127.0.0.1:10811/mcp \\\n  -H "Content-Type: application/json" \\\n  -d \'{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"kwik_route_explain","arguments":{"host":"api.openai.com","port":443}}}\'')}
-    `
-  },
-  'ai-nlrule': {
-    title: '自然语言规则编译',
-    lead: '用一句中文或英文描述分流意图，立即生成可粘贴进 JSONC 的合法规则。内置 openai、anthropic、gemini、cursor、github、ai、cn、ads、lan、youtube、telegram、bilibili 预设。',
-    html: `
-      <h2>交互式预览</h2>
-      <div class="nl-demo">
-        <div class="nl-input-row">
-          <input id="nlInput" type="text" value="把 OpenAI 和 Claude 都走 us-node" placeholder="输入意图，如：拦截 UDP 443" />
-          <button class="btn btn-primary" id="nlRunBtn" type="button">编译规则</button>
-        </div>
-        <div class="nl-chips">
-          <button class="nl-chip" data-nl="把 OpenAI 和 Claude 都走 us-node">AI 走指定节点</button>
-          <button class="nl-chip" data-nl="拦截 UDP 443">拦截 UDP 443</button>
-          <button class="nl-chip" data-nl="局域网和 .cn 域名直连">LAN 与 .cn 直连</button>
-          <button class="nl-chip" data-nl="route example.com through hk-anytls">英文规则</button>
-        </div>
-        <div id="nlOutput"></div>
-      </div>
-      <h2>CLI 与 API 调用</h2>
-      ${code('bash', './kwik nl-rule "把 OpenAI 和 Claude 都走 us-node"\ncurl -s http://127.0.0.1:10811/nl-rule -d \'{"intent":"拦截 UDP 443"}\'')}
-    `
-  },
-  'ai-sandbox': {
-    title: 'AI Agent 出口沙箱',
-    lead: '为本地 AI Agent（Claude Code、Codex、自定义 MCP 脚本）提供独立代理入口（默认 127.0.0.1:10815），防止提示词注入访问内网或云元数据。',
-    html: `
-      <h2>配置示例</h2>
-      ${code('jsonc', '"agent_sandbox": {\n  "enabled": true,\n  "listen": "127.0.0.1:10815",\n  "block_private": true, // 解析域名后拦截 127/8、10/8、172.16/12、192.168/16、100.64/10、169.254/16 与 100.100.100.200\n  "allowed_presets": ["openai", "anthropic", "github"],\n  "allowed_domains": ["api.example.com"],\n  "outbound": "kpp-auto"\n}')}
-      <h2>查看审计日志</h2>
-      ${code('bash', 'HTTP_PROXY=http://127.0.0.1:10815 HTTPS_PROXY=http://127.0.0.1:10815 your-agent\ncurl -s http://127.0.0.1:10811/sandbox/audit?limit=20')}
-    `
-  },
-  'ai-groups': {
-    title: '粘性选优与自动故障转移',
-    lead: '专为 LLM 流式 SSE / WebSocket 长连接设计的 per-host 粘性 affinity（默认 sticky_ttl_sec: 600），避免中途跳 IP 导致会话断开或风控。',
-    html: `
-      ${code('jsonc', '{\n  "tag": "auto",\n  "type": "urltest", // 可选: "selector" | "fallback" | "urltest"\n  "outbounds": ["hk-anytls", "sg-tuic", "us-hy2"],\n  "url": "http://cp.cloudflare.com/generate_204",\n  "interval_sec": 300,\n  "sticky_ttl_sec": 600\n}')}
-      <p>当某个节点拨号失败时，<code>OutboundGroup</code> 会自动标记冷却（30 秒后可恢复），并立即无缝切换至下一个健康节点；也可以通过 <code>POST /select</code> 或 MCP <code>kwik_select_outbound</code> 手动切换。</p>
-    `
-  },
-  'proto-kpp': {
-    title: 'KPP/1 与 XTLS REALITY',
-    lead: 'KPP/1 支持 TCP（TLS 1.3 / uTLS / REALITY）与 UDP（QUIC/H3）双外层组合与 auto 自动回落。',
-    html: `
-      <p>控制流使用双向 PSK HMAC-SHA256 认证与防重放窗口；未授权探测会被透明回落至 <code>dest</code> decoy 站点。XTLS REALITY 客户端基于 uTLS <code>HelloCustom</code> 与 HKDF-SHA256 自研实现。</p>
-      ${code('bash', './kwik keygen  # 一次生成 KPP/1 PSK 与 X25519 REALITY 密钥对')}
-    `
-  },
-  'proto-outbounds': {
-    title: '主流出站兼容矩阵',
-    lead: '第一优先级覆盖常用机场协议与传输组合。',
-    html: `
-      <div class="table-card"><table>
-        <thead><tr><th>协议</th><th>传输组合</th><th>UDP</th><th>亮点</th></tr></thead>
-        <tbody>
-          <tr><td><strong>KPP/1</strong></td><td><code>tls</code> / <code>reality</code> / <code>quic</code> / <code>auto</code></td><td>Yes</td><td>自研双外层 + 防探测透传</td></tr>
-          <tr><td><strong>Shadowsocks</strong></td><td><code>tcp</code> / <code>tls</code> / <code>utls</code> / <code>reality</code> / <code>ws+*</code></td><td>Yes</td><td>AEAD + SIP022 2022 + EIH + 纯 Go BLAKE3</td></tr>
-          <tr><td><strong>AnyTLS v2</strong></td><td><code>tls</code> / <code>utls</code> / <code>reality</code> / <code>ws+tls</code></td><td>Yes (UoT)</td><td>动态填充方案 + MD5 更新</td></tr>
-          <tr><td><strong>TUIC v5</strong></td><td>QUIC / TLS 1.3</td><td>Yes</td><td>RFC 5705 认证 + 分片/Dissociate</td></tr>
-          <tr><td><strong>Hysteria2</strong></td><td>QUIC / HTTP/3</td><td>Yes</td><td><code>POST /auth</code> + <code>0x401</code> TCP + Datagram UDP</td></tr>
-        </tbody>
-      </table></div>
-    `
-  },
-  'core-tun': {
-    title: '纯 Go TUN 与 Fake-IP DNS',
-    lead: '自研轻量化代理特化纯 Go 用户态协议栈，零 gVisor 依赖，自带半连接/空闲 TCP 回收与实时统计。',
-    html: `
-      ${code('jsonc', '"dns": { "fakeip_enabled": true, "fakeip_cidr": "198.18.0.0/15", "upstream": "223.5.5.5:53" },\n"inbounds": [{\n  "tag": "tun-in", "type": "tun", "interface_name": "kwik0",\n  "inet4_address": "172.24.0.1/30", "mtu": 1500, "auto_route": true, "sniff": true\n}]')}
-      <p><code>pkg/tun</code> 支持 Linux <code>/dev/net/tun</code>（需 <code>CAP_NET_ADMIN</code>）与无特权测试用内存网卡 <code>PipeDevice</code>，内置 <code>Stats()</code> 暴露活跃 TCP/UDP 数、DNS 查询量与 IPv6 丢弃计数。</p>
-    `
-  },
-  'core-srs': {
-    title: '.srs 二进制规则集与嗅探',
-    lead: '原生字节级编解码标准二进制 .srs (v1–v3) 规则集，也支持 .list 与 JSONC source。',
-    html: `
-      <p><code>pkg/sniff</code> 在 TCP 握手或 QUIC Initial 阶段无损提取 TLS SNI、HTTP Host 与 RFC 9001 QUIC v1 Initial SNI，让纯 IP 的 TUN 流量同样精确命中域名规则。</p>
-      ${code('bash', './kwik ruleset-info ./rules/geosite-cn.srs')}
-    `
-  },
-  'core-ktp': {
-    title: '内置 Kwikr (KTP/1)',
-    lead: '把零依赖纯标准库 Go 版 Kwikr 边缘节点内嵌进同一个 Kwik 进程（默认 127.0.0.1:8787）。',
-    html: `
-      <div class="callout">定位说明：Tailscale 是 <strong>L3 层 WireGuard 虚拟网段 VPN</strong>；Kwikr <code>KTP/1</code> 是 <strong>应用层抗代理 E2EE（P-256 + AES-256-GCM）</strong>设备互传、共享盘、WOL 与 <code>/tcp</code> 网关协议，两者互补而非等同。</div>
-    `
-  },
-  'linux-test': {
-    title: 'Linux 验证与路由器共存',
-    lead: '无需把家里路由器整体切到 direct，即可直接验证 Kwik 节点是否生效。',
-    html: `
-      ${code('bash', '# 1. 零网络验证路由规则解释\n./kwik test -c examples/client.jsonc -match www.baidu.cn\n\n# 2. 直接通过指定节点 URI 探测出口 IP 与延迟\n./kwik test -u "anytls://PASS@HOST:443?sni=www.microsoft.com&fp=chrome#node" -ip\n\n# 3. 批量拉取机场订阅并自动生成带粘性 urltest 组的配置\n./kwik sub-import https://example.com/sub > client.jsonc')}
-    `
-  },
-  cli: {
-    title: 'CLI 与控制 API 参考',
-    lead: '所有子命令与 HTTP 控制端点一览。',
-    html: `
-      ${code('bash', 'kwik run -c <config.jsonc>          # 启动客户端或服务端\nkwik test (-c cfg | -u uri) [opts]  # 探测延迟/出口 IP/路由命中\nkwik mcp -c <config.jsonc>          # 启动零依赖 stdio MCP Server\nkwik nl-rule "<intent>"             # 自然语言编译 JSONC 路由规则\nkwik sub-import [-listen :10810] <url> # 拉取订阅生成配置\nkwik quick -u <uri> [-l :10810]     # 单节点一键启动本地代理\nkwik import-uri [-listen :10810] <uri> # 转换单节点 URI 为 JSONC\nkwik ruleset-info <file>            # 查看 .srs / .list / .jsonc 统计\nkwik check -c <config.jsonc>        # 校验配置\nkwik keygen                         # 生成 PSK 与 REALITY 密钥对\nkwik version                        # 查看版本号')}
-      <h2>HTTP 控制端点（默认 <code>127.0.0.1:10811</code>）</h2>
-      <ul>
-        <li><code>GET /health</code> · <code>GET /match</code> · <code>GET /explain</code> · <code>GET /probe</code></li>
-        <li><code>POST /select</code> · <code>POST /nl-rule</code> · <code>GET /sandbox/audit</code> · <code>POST /mcp</code></li>
-      </ul>
-    `
-  },
-  roadmap: {
-    title: '0.x Alpha → Beta 路线图',
-    lead: '内测阶段始终保持 0.x 版本号，稳步推进 Alpha → Beta。',
-    html: `
-      <ul>
-        <li><strong>v0.4.0-alpha.1</strong>：自主端口体系、纯 Go TUN + Fake-IP、<code>.srs</code> 二进制规则集、内嵌 Kwikr <code>KTP/1</code>、<code>kwik test</code>。</li>
-        <li><strong>v0.5.1-alpha.1（当前）</strong>：五平台 GitHub Release 自动化、原生 MCP Server（stdio + HTTP）、双语自然语言规则编译、AI Agent 出口沙箱、粘性 <code>urltest</code>/<code>fallback</code>/<code>selector</code> 组、订阅拉取、TUN 连接回收统计、自研文档站与跨平台快捷键提示。</li>
-        <li><strong>后续 Beta</strong>：完整 IPv6 TUN 数据面、图形化桌面/移动端外壳（Win/macOS/Android + iOS 侧载评估）、规则热重载。</li>
-      </ul>
-    `
-  }
-};
 
 function code(lang, text) {
   const esc = text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
   return `<div class="code-card"><div class="code-bar"><span>${lang}</span><button class="copy-btn" type="button" data-copy>复制</button></div><pre><code>${esc}</code></pre></div>`;
 }
 
-// Client-side preview matching pkg/nlrule presets
+function fieldTable(rows) {
+  return `<div class="table-card"><table><thead><tr><th>字段</th><th>类型</th><th>必填 / 默认</th><th>说明</th></tr></thead><tbody>${rows.map(([k, t, r, d]) =>
+    `<tr><td><code>${k}</code></td><td><span class="type-tag">${t}</span></td><td>${r}</td><td>${d}</td></tr>`
+  ).join('')}</tbody></table></div>`;
+}
+
+const REQ = '<span class="req">required</span>';
+const OPT = (def) => `<span class="opt">${def || 'optional'}</span>`;
+
+const HERO_SVG = `
+<svg viewBox="0 0 360 220" fill="none" role="img" aria-label="Kwik data and control plane architecture">
+  <rect x="4" y="4" width="352" height="212" rx="12" fill="var(--card)" stroke="var(--line-strong)" stroke-width="1"/>
+  <path d="M16 40h328" stroke="var(--line)" stroke-width="1"/>
+  <circle cx="20" cy="22" r="3" fill="var(--line-strong)"/>
+  <circle cx="31" cy="22" r="3" fill="var(--line-strong)"/>
+  <circle cx="42" cy="22" r="3" fill="var(--line-strong)"/>
+  <text x="56" y="25.5" font-family="ui-monospace,Consolas,monospace" font-size="9.5" fill="var(--muted)">kwik v0.5.1-alpha.1 · data / control plane</text>
+
+  <rect x="18" y="56" width="90" height="30" rx="7" fill="var(--surface)" stroke="var(--line)"/>
+  <text x="63" y="74.5" text-anchor="middle" font-family="ui-monospace,Consolas,monospace" font-size="8.4" font-weight="600" fill="var(--ink)">mixed :10810</text>
+  <rect x="18" y="96" width="90" height="30" rx="7" fill="var(--surface)" stroke="var(--line)"/>
+  <text x="63" y="114.5" text-anchor="middle" font-family="ui-monospace,Consolas,monospace" font-size="8.4" font-weight="600" fill="var(--ink)">tun kwik0</text>
+  <rect x="18" y="136" width="90" height="30" rx="7" fill="var(--surface)" stroke="var(--line-strong)"/>
+  <text x="63" y="154.5" text-anchor="middle" font-family="ui-monospace,Consolas,monospace" font-size="8.1" font-weight="600" fill="var(--ink-2)">sandbox :10815</text>
+
+  <path d="M108 71 L132 111 M108 111 L132 111 M108 151 L132 111" stroke="var(--line-strong)" stroke-width="1.2"/>
+  <rect x="132" y="70" width="96" height="82" rx="10" fill="var(--surface)" stroke="var(--accent)" stroke-width="1.2"/>
+  <text x="180" y="91" text-anchor="middle" font-family="ui-monospace,Consolas,monospace" font-size="8.6" font-weight="700" fill="var(--accent)">ROUTER</text>
+  <text x="180" y="109" text-anchor="middle" font-family="ui-monospace,Consolas,monospace" font-size="7.6" fill="var(--ink-2)">.srs Trie / IP</text>
+  <text x="180" y="123" text-anchor="middle" font-family="ui-monospace,Consolas,monospace" font-size="7.6" fill="var(--ink-2)">TLS / HTTP / QUIC</text>
+  <text x="180" y="138" text-anchor="middle" font-family="ui-monospace,Consolas,monospace" font-size="7.4" fill="var(--muted)">API / MCP :10811</text>
+
+  <path d="M228 111 L252 71 M228 111 L252 111 M228 111 L252 151" stroke="var(--accent)" stroke-width="1.2"/>
+  <rect x="252" y="56" width="90" height="30" rx="7" fill="var(--accent-soft)" stroke="var(--accent)" stroke-width="1"/>
+  <text x="297" y="74.5" text-anchor="middle" font-family="ui-monospace,Consolas,monospace" font-size="8.3" font-weight="600" fill="var(--accent)">kpp / auto</text>
+  <rect x="252" y="96" width="90" height="30" rx="7" fill="var(--surface)" stroke="var(--line)"/>
+  <text x="297" y="114.5" text-anchor="middle" font-family="ui-monospace,Consolas,monospace" font-size="8.1" font-weight="600" fill="var(--ink)">ss / anytls</text>
+  <rect x="252" y="136" width="90" height="30" rx="7" fill="var(--surface)" stroke="var(--line)"/>
+  <text x="297" y="154.5" text-anchor="middle" font-family="ui-monospace,Consolas,monospace" font-size="8.1" font-weight="600" fill="var(--ink)">tuic / hy2</text>
+
+  <rect x="18" y="178" width="324" height="24" rx="7" fill="var(--surface)" stroke="var(--line)"/>
+  <text x="180" y="193.5" text-anchor="middle" font-family="ui-monospace,Consolas,monospace" font-size="7.8" fill="var(--muted)">Optional: dns fakeip 198.18.0.0/15 · kwikr KTP/1 :8787</text>
+</svg>`;
+
+const PAGES = {
+  overview: {
+    isHome: true,
+    title: '概览与架构',
+    lead: 'Kwik v0.5.1-alpha.1 技术参考手册：单一静态二进制（CGO_ENABLED=0），通过配置文件 mode 区分 client 与 server 角色。',
+    html: `
+      <div class="hero-card">
+        <div>
+          <div class="hero-eyebrow">REFERENCE MANUAL · V0.5.1-ALPHA.1</div>
+          <div class="hero-title-row">
+            <img src="icon.svg" alt="Kwik logo" width="38" height="38" style="border-radius:10px;display:block;box-shadow:0 2px 8px rgba(0,0,0,0.16);" />
+            <h1>Kwik</h1>
+          </div>
+          <p class="hero-desc">纯 Go 编写的多协议代理与路由内核。支持原生 <code>KPP/1</code> 双外层协议、主流出站协议互操作、用户态 TUN / Fake-IP DNS、二进制 <code>.srs</code> 规则集、进程内 <code>KTP/1</code> 子系统、HTTP 控制 API 与 JSON-RPC 2.0 MCP 接口。</p>
+          <div class="hero-btns">
+            <a class="btn btn-primary" href="#config-root">配置参考</a>
+            <a class="btn btn-ghost" href="#cli">CLI 参考</a>
+            <a class="btn btn-ghost" href="#http-api">HTTP API</a>
+          </div>
+        </div>
+        <div class="hero-diagram">${HERO_SVG}</div>
+      </div>
+
+      <h2>协议与子系统矩阵</h2>
+      <div class="table-card"><table>
+        <thead><tr><th>模块 / 协议</th><th>包路径</th><th>TCP</th><th>UDP</th><th>实现说明</th></tr></thead>
+        <tbody>
+          <tr><td><strong>KPP/1</strong></td><td><code>pkg/kpp</code>, <code>pkg/transport</code></td><td>Yes</td><td>Yes</td><td>TLS 1.3 / uTLS / REALITY 与 QUIC/H3 双外层，服务端 <code>dual</code>，客户端 <code>auto</code> 回落，PSK HMAC 认证与防重放</td></tr>
+          <tr><td><strong>Shadowsocks</strong></td><td><code>pkg/outbound/shadowsocks.go</code></td><td>Yes</td><td>Yes</td><td>Legacy AEAD 与 SIP022 2022（含 SIP023 EIH），纯 Go BLAKE3-256，可组合 <code>tcp</code> / <code>tls</code> / <code>utls</code> / <code>reality</code> / <code>ws+*</code></td></tr>
+          <tr><td><strong>AnyTLS v2</strong></td><td><code>pkg/outbound/anytls.go</code></td><td>Yes</td><td>Yes (UoT v2)</td><td>SHA-256 认证、动态填充方案与 MD5 协商、<code>cmdSYN</code> / <code>cmdPSH</code> 多路复用</td></tr>
+          <tr><td><strong>TUIC v5</strong></td><td><code>pkg/outbound/tuic.go</code></td><td>Yes</td><td>Yes</td><td>RFC 5705 EKM 认证，<code>native</code> (datagram) / <code>quic</code> (uni-stream) 分片 UDP 转发</td></tr>
+          <tr><td><strong>Hysteria2</strong></td><td><code>pkg/outbound/hysteria2.go</code></td><td>Yes</td><td>Yes</td><td>HTTP/3 <code>POST /auth</code> (HTTP 233)，<code>0x401</code> varint TCP 流与分片 QUIC datagram</td></tr>
+          <tr><td><strong>TUN + Fake-IP</strong></td><td><code>pkg/tun</code>, <code>pkg/dns</code></td><td>Yes</td><td>Yes</td><td>纯 Go 用户态 TCP/UDP 状态机（无 gVisor），支持 Linux <code>/dev/net/tun</code> 与 <code>PipeDevice</code>，默认池 <code>198.18.0.0/15</code></td></tr>
+          <tr><td><strong>RuleSet / Sniff</strong></td><td><code>pkg/ruleset</code>, <code>pkg/router</code>, <code>pkg/sniff</code></td><td>—</td><td>—</td><td>二进制 <code>.srs</code> v1–v3 编解码、<code>.list</code>、JSONC source，Succinct 域名后缀 Trie，IPv4/IPv6 合并区间二分检索，TLS / HTTP / QUIC Initial SNI 提取</td></tr>
+          <tr><td><strong>Kwikr (KTP/1)</strong></td><td><code>pkg/ktp</code></td><td>WS / E2EE</td><td>—</td><td>可选进程内 P-256 ECDH + AES-256-GCM 边缘节点，提供 <code>/ws</code>、<code>/tcp</code>、<code>/api/health</code>、<code>/api/wol</code></td></tr>
+          <tr><td><strong>Control / MCP</strong></td><td><code>pkg/engine</code>, <code>pkg/mcp</code>, <code>pkg/nlrule</code></td><td>HTTP / stdio</td><td>—</td><td>控制 API（<code>/health</code>、<code>/explain</code>、<code>/probe</code>、<code>/select</code>、<code>/nl-rule</code>、<code>/sandbox/audit</code>）与 MCP <code>2024-11-05</code></td></tr>
+        </tbody>
+      </table></div>
+
+      <h2>单二进制角色与默认端口</h2>
+      <p>Kwik 不区分客户端与服务端可执行文件。通过顶层字段 <code>"mode": "client"</code> 或 <code>"mode": "server"</code> 切换运行行为。</p>
+      <div class="table-card"><table>
+        <thead><tr><th>组件</th><th>默认地址 / 名称</th><th>配置字段</th><th>用途</th></tr></thead>
+        <tbody>
+          <tr><td><code>mixed</code> inbound</td><td>无（显式填写，推荐 <code>127.0.0.1:10810</code>）</td><td><code>inbounds[].listen</code></td><td>SOCKS5 + HTTP 混合代理监听</td></tr>
+          <tr><td><code>api_listen</code></td><td>可选（推荐 <code>127.0.0.1:10811</code>）</td><td><code>api_listen</code></td><td>HTTP 控制 API 与 <code>POST /mcp</code></td></tr>
+          <tr><td><code>agent_sandbox</code></td><td><code>127.0.0.1:10815</code></td><td><code>agent_sandbox.listen</code></td><td>隔离 mixed 代理，默认拒绝私网/回环/元数据 IP</td></tr>
+          <tr><td><code>kwikr</code> (KTP/1)</td><td><code>127.0.0.1:8787</code></td><td><code>kwikr.listen</code></td><td>内置 KTP/1 Hub 与 <code>EdgePeer</code></td></tr>
+          <tr><td><code>tun</code> interface</td><td><code>kwik0</code> / <code>172.24.0.1/30</code></td><td><code>inbounds[].interface_name</code>, <code>inet4_address</code></td><td>L3 TUN 虚拟网卡，MTU 默认 <code>1500</code></td></tr>
+          <tr><td><code>dns</code> Fake-IP</td><td><code>198.18.0.0/15</code></td><td><code>dns.fakeip_cidr</code></td><td>RFC 2544 虚拟 IP 映射池</td></tr>
+        </tbody>
+      </table></div>
+
+      <div class="callout"><strong>版本策略：</strong>当前处于 <code>0.x</code> 预发布阶段（Alpha → Beta）。配置字段和 HTTP/MCP 响应结构在 <code>1.0.0</code> 前可能随子版本调整，请以对应 Tag 文档为准。</div>
+    `
+  },
+  install: {
+    title: '安装、构建与服务部署',
+    lead: '获取预编译静态二进制、从源码构建，以及在 Linux 上配置最小权限运行环境。',
+    html: `
+      <h2>预编译发布包</h2>
+      <p>从 <a href="https://github.com/psprt/Kwik/releases" target="_blank" rel="noopener noreferrer">GitHub Releases</a> 获取对应平台的 <code>CGO_ENABLED=0</code> 静态二进制，并使用 <code>SHA256SUMS.txt</code> 校验完整性：</p>
+      <div class="table-card"><table>
+        <thead><tr><th>文件名</th><th>GOOS / GOARCH</th><th>适用环境</th></tr></thead>
+        <tbody>
+          <tr><td><code>kwik-linux-amd64</code></td><td><code>linux/amd64</code></td><td>x86_64 Linux 服务器 / 桌面</td></tr>
+          <tr><td><code>kwik-linux-arm64</code></td><td><code>linux/arm64</code></td><td>ARM64 Linux 设备 / 云主机</td></tr>
+          <tr><td><code>kwik-darwin-amd64</code></td><td><code>darwin/amd64</code></td><td>macOS (Intel)</td></tr>
+          <tr><td><code>kwik-darwin-arm64</code></td><td><code>darwin/arm64</code></td><td>macOS (Apple Silicon)</td></tr>
+          <tr><td><code>kwik-windows-amd64.exe</code></td><td><code>windows/amd64</code></td><td>Windows 10/11 x64</td></tr>
+        </tbody>
+      </table></div>
+      ${code('bash', 'sha256sum -c SHA256SUMS.txt --ignore-missing\ninstall -m 0755 kwik-linux-amd64 /usr/local/bin/kwik\nkwik version')}
+
+      <h2>从源码构建</h2>
+      <p>要求 Go <code>1.24+</code>：</p>
+      ${code('bash', 'git clone https://github.com/psprt/Kwik.git\ncd Kwik\ngo test -race -timeout 60s ./...\nCGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o kwik ./cmd/kwik')}
+
+      <h2>Linux TUN 最小权限</h2>
+      <p>仅在启用 <code>"type": "tun"</code> 入站时需要创建虚拟网卡权限，建议授予 <code>CAP_NET_ADMIN</code> 而非以 <code>root</code> 全权运行：</p>
+      ${code('bash', 'sudo setcap cap_net_admin+ep /usr/local/bin/kwik')}
+
+      <h2>systemd Unit 示例</h2>
+      ${code('ini', '[Unit]\nDescription=Kwik Proxy Engine\nAfter=network-online.target\nWants=network-online.target\n\n[Service]\nType=simple\nExecStart=/usr/local/bin/kwik run -c /etc/kwik/config.jsonc\nRestart=on-failure\nRestartSec=3\nAmbientCapabilities=CAP_NET_ADMIN\nCapabilityBoundingSet=CAP_NET_ADMIN\nNoNewPrivileges=true\n\n[Install]\nWantedBy=multi-user.target')}
+    `
+  },
+  quickstart: {
+    title: '最小配置与校验',
+    lead: '客户端与服务端最小可用配置模板，以及启动前的离线校验与探活命令。',
+    html: `
+      <h2>1. 生成密钥（KPP/1 场景）</h2>
+      ${code('bash', 'kwik keygen\n# 输出：\n# PSK:        <64 hex>\n# PublicKey:  <X25519 pub>\n# PrivateKey: <X25519 priv>\n# ShortID:    <16 hex>')}
+
+      <h2>2. 最小客户端配置（client.jsonc）</h2>
+      ${code('jsonc', '{\n  "mode": "client",\n  "log_level": "info",\n  "api_listen": "127.0.0.1:10811",\n\n  "inbounds": [\n    { "tag": "mixed-in", "type": "mixed", "listen": "127.0.0.1:10810" }\n  ],\n\n  "outbounds": [\n    {\n      "tag": "kpp-auto",\n      "type": "kpp",\n      "transport": "auto",\n      "server": "server.example.com:443",\n      "server_name": "www.microsoft.com",\n      "fingerprint": "chrome",\n      "psk": "YOUR_64_HEX_PSK",\n      "reality": {\n        "enabled": true,\n        "public_key": "YOUR_SERVER_PUBLIC_KEY",\n        "short_id": "YOUR_SHORT_ID",\n        "server_name": "www.microsoft.com"\n      }\n    },\n    { "tag": "direct", "type": "direct" },\n    { "tag": "block", "type": "block" }\n  ],\n\n  "route": {\n    "rules": [\n      { "ip_cidr": ["127.0.0.0/8", "10.0.0.0/8", "192.168.0.0/16"], "outbound": "direct" },\n      { "domain_suffix": ["local", "lan"], "outbound": "direct" }\n    ],\n    "final": "kpp-auto"\n  }\n}')}
+
+      <h2>3. 最小服务端配置（server.jsonc）</h2>
+      ${code('jsonc', '{\n  "mode": "server",\n  "log_level": "info",\n\n  "inbounds": [\n    {\n      "tag": "kpp-in",\n      "type": "kpp",\n      "transport": "dual",\n      "listen": ":443",\n      "psk": "YOUR_64_HEX_PSK",\n      "tls_cert": "/etc/kwik/fullchain.pem",\n      "tls_key": "/etc/kwik/privkey.pem",\n      "fallback": "127.0.0.1:8080",\n      "reality": {\n        "enabled": true,\n        "private_key": "YOUR_SERVER_PRIVATE_KEY",\n        "short_ids": ["YOUR_SHORT_ID"],\n        "dest": "www.microsoft.com:443",\n        "server_names": ["www.microsoft.com"]\n      }\n    }\n  ],\n\n  "outbounds": [\n    { "tag": "direct", "type": "direct" },\n    { "tag": "block", "type": "block" }\n  ],\n\n  "route": {\n    "rules": [],\n    "final": "direct"\n  }\n}')}
+
+      <h2>4. 校验、路由匹配与探活</h2>
+      ${code('bash', '# 语法与引用完整性校验\nkwik check -c client.jsonc\n\n# 离线验证路由规则命中（不发起网络请求）\nkwik test -c client.jsonc -match api.example.com:443\n\n# 通过指定出站实测出口 IP 与往返延迟\nkwik test -c client.jsonc -outbound kpp-auto -ip\n\n# 启动服务\nkwik run -c client.jsonc')}
+    `
+  },
+  'config-root': {
+    title: 'JSONC 与顶层结构',
+    lead: '对应源码 pkg/config/jsonc.go 中的 Config 结构体与 StripJSONC / Validate 语义。',
+    html: `
+      <h2>JSONC 语法规则</h2>
+      <p>配置文件使用 UTF-8 编码的 JSONC 格式，解析前由 <code>config.StripJSONC</code> 预处理，支持：</p>
+      <ul>
+        <li>单行注释 <code>// ...</code>（保留字符串字面量内的 <code>//</code>）</li>
+        <li>块注释 <code>/* ... */</code>（必须闭合，否则返回 <code>unterminated block comment in JSONC</code>）</li>
+        <li>对象 <code>}</code> 或数组 <code>]</code> 前的尾随逗号</li>
+      </ul>
+
+      <h2>顶层字段</h2>
+      ${fieldTable([
+        ['mode', 'string', REQ, '运行角色：<code>"client"</code> 或 <code>"server"</code>。'],
+        ['log_level', 'string', OPT('info'), '日志级别：<code>"debug"</code>、<code>"info"</code>、<code>"warn"</code>、<code>"error"</code>。'],
+        ['api_listen', 'string', OPT('disabled'), 'HTTP 控制 API 与 Streamable HTTP <code>/mcp</code> 监听地址，如 <code>"127.0.0.1:10811"</code>。留空则不启动。'],
+        ['agent_sandbox', 'object', OPT('disabled'), '本地进程隔离 mixed 代理配置，见 <a href="#inbounds">Inbounds 与 Agent Sandbox</a>。'],
+        ['dns', 'object', OPT('auto'), 'Fake-IP DNS 解析器配置，见 <a href="#dns">DNS 与 Fake-IP</a>。'],
+        ['kwikr', 'object', OPT('disabled'), '内嵌 Kwikr (<code>KTP/1</code>) 边缘节点配置，见 <a href="#ktp">Kwikr (KTP/1) 子系统</a>。'],
+        ['inbounds', 'Inbound[]', REQ, '入站监听或虚拟网卡列表；每个条目的 <code>tag</code> 必须全局唯一。'],
+        ['outbounds', 'Outbound[]', REQ, '出站协议或分组策略列表；每个条目的 <code>tag</code> 必须全局唯一。'],
+        ['route', 'Route', REQ, '外部规则集、有序匹配规则与兜底出站 <code>final</code>。']
+      ])}
+
+      <h2>Validate() 校验约束</h2>
+      <ul>
+        <li>所有 <code>inbounds[].tag</code>、<code>outbounds[].tag</code>、<code>route.rule_set[].tag</code> 在各自作用域内不可重复。</li>
+        <li>分组出站（<code>selector</code> / <code>fallback</code> / <code>urltest</code>）的 <code>outbounds</code> 列表不可为空，且每个成员与 <code>default</code> 必须引用已存在的 outbound tag。</li>
+        <li><code>route.rules[].outbound</code>、<code>route.final</code> 与 <code>agent_sandbox.outbound</code> 若非空，必须引用已定义的 outbound tag。</li>
+        <li><code>route.rules[].rule_set</code> 引用的每个 tag 必须已在 <code>route.rule_set</code> 中声明。</li>
+        <li><code>ip_cidr</code>、<code>inet4_address</code> 与 <code>dns.fakeip_cidr</code> 必须为合法 CIDR 前缀（<code>netip.ParsePrefix</code>）。</li>
+      </ul>
+    `
+  },
+  inbounds: {
+    title: 'Inbounds 与 Agent Sandbox',
+    lead: '所有支持的入站类型（mixed、tun、kpp）及隔离代理 agent_sandbox 的完整字段规范。',
+    html: `
+      <h2>公共字段</h2>
+      ${fieldTable([
+        ['tag', 'string', REQ, '入站唯一标识符。'],
+        ['type', 'string', REQ, '入站类型：<code>"mixed"</code>、<code>"tun"</code> 或 <code>"kpp"</code>。'],
+        ['listen', 'string', '除 tun 外必填', 'TCP/UDP 监听地址（<code>host:port</code> 或 <code>:port</code>）。']
+      ])}
+
+      <h2>1. mixed — SOCKS5 / HTTP 混合入站</h2>
+      <p>单端口自动识别 SOCKS5（含 UDP ASSOCIATE / CONNECT）与 HTTP/HTTPS <code>CONNECT</code> 请求。</p>
+      ${code('jsonc', '{ "tag": "mixed-in", "type": "mixed", "listen": "127.0.0.1:10810" }')}
+
+      <h2>2. tun — 纯 Go L3 虚拟网卡入站</h2>
+      <div class="spec-section-meta">实现：pkg/tun · 无 gVisor 依赖 · 支持 Linux /dev/net/tun 与 PipeDevice</div>
+      ${fieldTable([
+        ['interface_name', 'string', OPT('"kwik0"'), 'TUN 网卡名称。'],
+        ['inet4_address', 'string', OPT('"172.24.0.1/30"'), '网卡 IPv4 CIDR 地址。'],
+        ['mtu', 'int', OPT('1500'), '最大传输单元，有效范围 <code>0..65535</code>（<code>0</code> 使用默认 1500）。'],
+        ['auto_route', 'bool', OPT('false'), '启用后自动配置默认路由至 TUN 接口（Linux 需 <code>CAP_NET_ADMIN</code>）。'],
+        ['strict_route', 'bool', OPT('false'), '严格路由约束标志，配合系统策略路由防止流量绕过 TUN。'],
+        ['sniff', 'bool', OPT('false'), '启用 TLS ClientHello / HTTP Host / QUIC v1 Initial SNI 嗅探以还原目标域名。']
+      ])}
+      <p>数据面内置用户态 TCP 状态机（握手/ACK/重传/FIN 及半连接空闲回收）、NAT UDP 会话表、UDP <code>:53</code> DNS 劫持与 Fake-IP 反向还原。运行计数（活跃 TCP/UDP 会话、DNS 查询数、IPv6 丢弃数）可通过 <code>GET /health</code> 的 <code>tun_stats</code> 字段查看。</p>
+
+      <h2>3. kpp — KPP/1 服务端入站</h2>
+      ${fieldTable([
+        ['transport', 'string', OPT('"tls"'), '外层传输模式：<code>"tls"</code>、<code>"reality"</code>、<code>"quic"</code> 或 <code>"dual"</code>（同端口同时监听 TCP 与 UDP）。'],
+        ['psk', 'string', REQ, '预共享密钥（由 <code>kwik keygen</code> 生成），用于控制帧 HMAC-SHA256 双向认证与防重放。'],
+        ['tls_cert', 'string', '条件必填', 'TLS 证书文件路径；当 <code>transport != "reality"</code> 且 <code>auto_tls == false</code> 时必填。'],
+        ['tls_key', 'string', '条件必填', 'TLS 私钥文件路径；同上。'],
+        ['auto_tls', 'bool', OPT('false'), '开发/测试模式下自动生成自签名证书（生产环境请勿开启）。'],
+        ['fallback', 'string', OPT('—'), '未通过认证或非 KPP/1 的 TCP 连接透传目标地址（<code>host:port</code>）。'],
+        ['reality', 'RealityConfig', OPT('—'), 'REALITY 握手认证与 decoy 透传配置，见下表。']
+      ])}
+      <h3>reality（服务端字段）</h3>
+      ${fieldTable([
+        ['enabled', 'bool', OPT('false'), '启用 REALITY 模式；当 <code>transport == "reality"</code> 时亦生效。'],
+        ['private_key', 'string', 'REALITY 必填', '服务端 X25519 私钥（hex）。'],
+        ['short_ids', 'string[]', OPT('[]'), '允许的 8 字节 Short ID 列表（hex）。'],
+        ['dest', 'string', 'REALITY 必填', '未授权探测透传目标 <code>host:port</code>（未填时回退至 <code>fallback</code>）。'],
+        ['server_names', 'string[]', OPT('[]'), '允许的 SNI 白名单。']
+      ])}
+
+      <h2>4. agent_sandbox — 隔离混合代理</h2>
+      <div class="spec-section-meta">顶层字段 · 独立 mixed 监听 · 默认拦截私网与云元数据地址 · 200 条环形审计缓冲</div>
+      ${fieldTable([
+        ['enabled', 'bool', OPT('false'), '是否启用沙箱入站。'],
+        ['listen', 'string', OPT('"127.0.0.1:10815"'), '监听地址。'],
+        ['block_private', 'bool', OPT('true'), '在拨号前解析目标 DNS 并拒绝 loopback、RFC1918、CGNAT (<code>100.64.0.0/10</code>)、link-local (<code>169.254.0.0/16</code>) 与云元数据 IP (<code>100.100.100.200</code>)。'],
+        ['allowed_domains', 'string[]', OPT('[]'), '可选域名后缀白名单；若与 <code>allowed_presets</code> 同时为空则仅执行 <code>block_private</code> 策略。'],
+        ['allowed_presets', 'string[]', OPT('[]'), '引用内置预设名（如 <code>["openai", "anthropic", "github"]</code>），详见 <a href="#nlrule">预设表</a>。'],
+        ['outbound', 'string', OPT('route.final'), '放行流量转发的目标出站 tag。']
+      ])}
+      ${code('jsonc', '"agent_sandbox": {\n  "enabled": true,\n  "listen": "127.0.0.1:10815",\n  "block_private": true,\n  "allowed_presets": ["openai", "anthropic", "github"],\n  "allowed_domains": ["api.example.com"],\n  "outbound": "kpp-auto"\n}')}
+    `
+  },
+  outbounds: {
+    title: 'Outbounds 与分组策略',
+    lead: '所有支持的出站协议（kpp、shadowsocks、anytls、tuic、hysteria2）、分组策略（selector、fallback、urltest）及内置出站（direct、block）参数规范。',
+    html: `
+      <h2>公共字段</h2>
+      ${fieldTable([
+        ['tag', 'string', REQ, '出站唯一标识符。'],
+        ['type', 'string', REQ, '<code>"kpp"</code>、<code>"ss"</code> / <code>"shadowsocks"</code>、<code>"anytls"</code>、<code>"tuic"</code>、<code>"hysteria2"</code> / <code>"hy2"</code>、<code>"selector"</code>、<code>"fallback"</code>、<code>"urltest"</code>、<code>"direct"</code> 或 <code>"block"</code>。'],
+        ['server', 'string', '协议出站必填', '远端服务地址（<code>host:port</code>）。'],
+        ['transport', 'string', OPT('依协议'), '外层传输组合，支持值见各协议小节。'],
+        ['server_name', 'string', OPT('—'), 'TLS / QUIC SNI 主机名。'],
+        ['fingerprint', 'string', OPT('—'), 'uTLS ClientHello 指纹：<code>"chrome"</code>、<code>"firefox"</code>、<code>"safari"</code>、<code>"ios"</code>、<code>"random"</code>、<code>"go"</code>。'],
+        ['alpn', 'string[]', OPT('—'), 'ALPN 协议列表（如 <code>["h2", "http/1.1"]</code> 或 <code>["h3"]</code>）。'],
+        ['insecure', 'bool', OPT('false'), '跳过服务端 TLS 证书校验（仅建议调试使用）。']
+      ])}
+
+      <h2>1. kpp</h2>
+      ${fieldTable([
+        ['psk', 'string', REQ, '与服务端一致的预共享密钥。'],
+        ['transport', 'string', OPT('"tls"'), '<code>"tcp"</code>、<code>"tls"</code>、<code>"utls"</code>、<code>"reality"</code>、<code>"quic"</code>、<code>"auto"</code>（先尝试 QUIC，2 秒超时后透明回落 TCP/uTLS/REALITY）。'],
+        ['reality', 'RealityConfig', OPT('—'), '客户端 REALITY 配置：<code>enabled</code>、<code>public_key</code>（Base64URL 或 hex）、<code>short_id</code>（hex）、<code>server_name</code>。']
+      ])}
+
+      <h2>2. shadowsocks / ss</h2>
+      <p>支持的 <code>method</code> 枚举（纯 Go 实现，包含 BLAKE3-256）：</p>
+      <ul>
+        <li>Legacy AEAD：<code>aes-128-gcm</code>、<code>aes-256-gcm</code>、<code>chacha20-ietf-poly1305</code></li>
+        <li>SIP022 2022：<code>2022-blake3-aes-128-gcm</code>、<code>2022-blake3-aes-256-gcm</code>、<code>2022-blake3-chacha20-poly1305</code></li>
+      </ul>
+      ${fieldTable([
+        ['method', 'string', REQ, '上述 6 种加密算法之一。'],
+        ['password', 'string', REQ, 'Legacy 模式下为明文密码；2022 模式下为 Base64 PSK（支持 <code>serverPSK:userPSK</code> 多用户 SIP023 EIH 格式）。'],
+        ['transport', 'string', OPT('"tcp"'), '<code>"tcp"</code>、<code>"tls"</code>、<code>"utls"</code>、<code>"reality"</code>、<code>"ws"</code>、<code>"ws+tls"</code>、<code>"ws+utls"</code>、<code>"ws+reality"</code>。'],
+        ['ws_path', 'string', OPT('"/"'), 'WebSocket 传输路径。'],
+        ['ws_host', 'string', OPT('—'), 'WebSocket HTTP <code>Host</code> 请求头。'],
+        ['reality', 'RealityConfig', OPT('—'), '当 <code>transport</code> 包含 <code>reality</code> 时使用。']
+      ])}
+
+      <h2>3. anytls (v2)</h2>
+      ${fieldTable([
+        ['password', 'string', REQ, '认证密码（握手阶段发送 <code>sha256(password)</code> 与动态填充）。'],
+        ['padding_scheme', 'string', OPT('default'), '自定义填充方案字符串；协商时校验 MD5 并响应 <code>cmdUpdatePaddingScheme</code>。'],
+        ['transport', 'string', OPT('"tls"'), '<code>"tcp"</code>、<code>"tls"</code>、<code>"utls"</code>、<code>"reality"</code>、<code>"ws"</code>、<code>"ws+tls"</code>、<code>"ws+utls"</code>、<code>"ws+reality"</code>。'],
+        ['ws_path', 'string', OPT('"/"'), 'WebSocket 路径。'],
+        ['ws_host', 'string', OPT('—'), 'WebSocket <code>Host</code> 头。']
+      ])}
+
+      <h2>4. tuic (v5)</h2>
+      ${fieldTable([
+        ['uuid', 'string', REQ, 'TUIC v5 用户 UUID。'],
+        ['password', 'string', OPT('""'), 'TUIC v5 密码，与 UUID 共同用于 RFC 5705 <code>ExportKeyingMaterial</code> 认证。'],
+        ['udp_relay_mode', 'string', OPT('"native"'), 'UDP 转发模式：<code>"native"</code>（QUIC datagram）或 <code>"quic"</code>（QUIC uni-stream）。']
+      ])}
+
+      <h2>5. hysteria2 / hy2</h2>
+      ${fieldTable([
+        ['password', 'string', OPT('""'), 'HTTP/3 <code>POST https://hysteria/auth</code> 的 <code>Hysteria-Auth</code> 认证口令（期望状态码 <code>233</code>）。'],
+        ['server_name', 'string', OPT('—'), 'QUIC TLS SNI 主机名。'],
+        ['alpn', 'string[]', OPT('["h3"]'), 'ALPN 协议列表。']
+      ])}
+
+      <h2>6. 出站分组：selector / fallback / urltest</h2>
+      <div class="spec-section-meta">实现：pkg/engine/group.go · 支持 per-host 粘性绑定与失败冷却</div>
+      ${fieldTable([
+        ['outbounds', 'string[]', REQ, '成员出站 tag 列表（不可为空，且每个成员必须存在）。'],
+        ['default', 'string', OPT('outbounds[0]'), '<code>selector</code> / <code>fallback</code> 初始默认成员。'],
+        ['url', 'string', OPT('generate_204'), '<code>urltest</code> / <code>fallback</code> 健康探测 URL。'],
+        ['interval_sec', 'int', OPT('300'), '后台定时探测间隔（秒）。'],
+        ['sticky_ttl_sec', 'int', OPT('600'), '同一目标主机（host）保持在同一健康出站上的粘性时间（秒），用于避免长连接（SSE / WebSocket）中途变更出口 IP。']
+      ])}
+      <p>当成员拨号失败时，分组将其标记为冷却状态（30 秒后允许重新参与选择）并立即回退到下一个健康成员。运行时可通过 <code>POST /select</code> 或 MCP <code>kwik_select_outbound</code> 显式切换。</p>
+      ${code('jsonc', '{\n  "tag": "auto-group",\n  "type": "urltest",\n  "outbounds": ["node-a", "node-b", "direct"],\n  "url": "http://cp.cloudflare.com/generate_204",\n  "interval_sec": 300,\n  "sticky_ttl_sec": 600\n}')}
+
+      <h2>7. 内置出站：direct / block</h2>
+      <p>无需额外参数：<code>direct</code> 直接建立出站连接，<code>block</code> 立即丢弃/拒绝连接。</p>
+    `
+  },
+  routing: {
+    title: 'Route、RuleSet 与嗅探',
+    lead: 'route 字段结构、外部规则集（.srs / .list / JSONC source）、匹配逻辑与协议嗅探行为。',
+    html: `
+      <h2>route 对象</h2>
+      ${fieldTable([
+        ['rule_set', 'RuleSetConfig[]', OPT('[]'), '本地或远程规则集声明列表。'],
+        ['rules', 'Rule[]', OPT('[]'), '按数组顺序从上到下评估，命中第一条后停止。'],
+        ['final', 'string', OPT('—'), '所有规则均未命中时的默认出站 tag。']
+      ])}
+
+      <h2>rule_set[] 字段</h2>
+      ${fieldTable([
+        ['tag', 'string', REQ, '规则集唯一 tag，供规则中 <code>rule_set</code> 数组引用。'],
+        ['type', 'string', OPT('"local"'), '<code>"local"</code> 或 <code>"remote"</code>。'],
+        ['format', 'string', OPT('auto'), '<code>"binary"</code>（<code>.srs</code> v1–v3）、<code>"source"</code>（JSON/JSONC）或 <code>"list"</code>（文本规则列表）。'],
+        ['path', 'string', 'local 必填', '本地文件路径。'],
+        ['url', 'string', 'remote 必填', '远程规则集下载地址。'],
+        ['cache_path', 'string', OPT('—'), '远程规则集本地缓存文件路径。']
+      ])}
+
+      <h2>rules[] 匹配字段</h2>
+      ${fieldTable([
+        ['type', 'string', OPT('""'), '<code>""</code>（默认规则）或 <code>"logical"</code>（组合逻辑规则）。'],
+        ['mode', 'string', 'logical 必填', '<code>"and"</code> 或 <code>"or"</code>。'],
+        ['rules', 'Rule[]', OPT('[]'), '当 <code>type == "logical"</code> 时嵌套的子规则列表（最大深度 100）。'],
+        ['rule_set', 'string[]', OPT('[]'), '引用的规则集 tag 列表。'],
+        ['network', 'string[]', OPT('[]'), '传输层协议：<code>"tcp"</code>、<code>"udp"</code>。'],
+        ['protocol', 'string[]', OPT('[]'), '嗅探得到的应用层协议：<code>"tls"</code>、<code>"http"</code>、<code>"quic"</code>。'],
+        ['domain', 'string[]', OPT('[]'), '精确域名匹配。'],
+        ['domain_suffix', 'string[]', OPT('[]'), '域名后缀匹配（使用 reversed-label succinct Trie）。'],
+        ['domain_keyword', 'string[]', OPT('[]'), '域名子串关键词匹配。'],
+        ['domain_regex', 'string[]', OPT('[]'), 'Go RE2 正则匹配。'],
+        ['ip_cidr', 'string[]', OPT('[]'), 'IPv4 / IPv6 CIDR 区间匹配（合并排序区间二分查找）。'],
+        ['port', 'uint16[]', OPT('[]'), '精确目标端口列表。'],
+        ['port_range', 'string[]', OPT('[]'), '端口范围语法：<code>"start:end"</code>、<code>":end"</code>、<code>"start:"</code> 或单端口。'],
+        ['invert', 'bool', OPT('false'), '对本条规则匹配结果取反。'],
+        ['outbound', 'string', REQ, '命中后路由到的出站 tag。']
+      ])}
+
+      <h2>匹配语义</h2>
+      <ul>
+        <li>同一条默认规则内，<strong>不同类别之间为 AND</strong>（例如同时指定 <code>network</code> 和 <code>port</code> 需同时满足）。</li>
+        <li>域名条件组（<code>domain</code>、<code>domain_suffix</code>、<code>domain_keyword</code>、<code>domain_regex</code> 及规则集内 AdGuard 规则）内部为 <strong>OR</strong>。</li>
+        <li>可通过 <code>kwik test -c cfg -match host:port</code>、<code>GET /explain</code> 或 MCP <code>kwik_route_explain</code> 查看命中的 <code>rule_index</code>、<code>rule_set</code> 与摘要。</li>
+      </ul>
+
+      <h2>协议嗅探（pkg/sniff）</h2>
+      <ul>
+        <li><strong>TLS</strong>：解析 TCP record 中的 ClientHello SNI 扩展，边界检查防止越界读取。</li>
+        <li><strong>HTTP</strong>：提取 HTTP/1.x 请求头的 <code>Host</code> 字段。</li>
+        <li><strong>QUIC</strong>：支持 RFC 9001 QUIC v1 Initial 数据包解密（HKDF-SHA256 + AES-128-ECB header protection + AES-128-GCM），重组 CRYPTO 帧后提取 ClientHello SNI。</li>
+      </ul>
+
+      <h2>配置示例</h2>
+      ${code('jsonc', '"route": {\n  "rule_set": [\n    {\n      "tag": "cn-domains",\n      "type": "local",\n      "format": "binary",\n      "path": "./rules/cn-domains.srs"\n    }\n  ],\n  "rules": [\n    {\n      "type": "logical",\n      "mode": "and",\n      "rules": [\n        { "network": ["udp"] },\n        { "port": [443] }\n      ],\n      "outbound": "block"\n    },\n    { "rule_set": ["cn-domains"], "outbound": "direct" },\n    { "ip_cidr": ["127.0.0.0/8", "10.0.0.0/8", "192.168.0.0/16"], "outbound": "direct" }\n  ],\n  "final": "auto-group"\n}')}
+    `
+  },
+  dns: {
+    title: 'DNS 与 Fake-IP',
+    lead: 'pkg/dns 模块的 Fake-IP 地址池分配、反向还原与直连域名豁免配置。',
+    html: `
+      <h2>dns 对象</h2>
+      ${fieldTable([
+        ['fakeip_enabled', 'bool', OPT('false'), '启用 Fake-IP 应答；使用 TUN 入站时默认自动初始化池。'],
+        ['fakeip_cidr', 'string', OPT('"198.18.0.0/15"'), 'Fake-IP 分配网段（RFC 2544）。'],
+        ['upstream', 'string', OPT('—'), '直连域名或非 Fake-IP 查询的上游 DNS 服务器（<code>ip:port</code>，如 <code>"223.5.5.5:53"</code>）。'],
+        ['direct_domains', 'string[]', OPT('[]'), '永不分配 Fake-IP 的域名后缀列表，直接转发至 <code>upstream</code>。']
+      ])}
+      <h2>工作流程</h2>
+      <ul>
+        <li>当 TUN 拦截到 UDP <code>:53</code> 查询且域名不在 <code>direct_domains</code> 时，为 <code>A</code> 查询合成 TTL 1s 的池内 IPv4 地址，为 <code>AAAA</code> 返回 NODATA。</li>
+        <li>后续 TCP/UDP 连接访问该 Fake-IP 时，Kwik 从双向环形映射表还原原始域名再交由路由规则匹配与远端解析。</li>
+      </ul>
+      ${code('jsonc', '"dns": {\n  "fakeip_enabled": true,\n  "fakeip_cidr": "198.18.0.0/15",\n  "upstream": "223.5.5.5:53",\n  "direct_domains": ["local", "lan"]\n}')}
+    `
+  },
+  ktp: {
+    title: 'Kwikr (KTP/1) 子系统',
+    lead: '可选在 Kwik 进程内嵌入纯标准库 Go 实现的 Kwikr (KTP/1) 边缘节点与 WebSocket 中继。',
+    html: `
+      <div class="callout"><strong>架构区分：</strong>KTP/1 是应用层端到端加密协议（ephemeral P-256 ECDH + HKDF-SHA-256 + AES-256-GCM over WebSocket），用于点对点数据/文件通道、共享盘、收件箱与 WOL，并非 L3 WireGuard 虚拟网卡 VPN。</div>
+      <h2>kwikr 对象</h2>
+      ${fieldTable([
+        ['enabled', 'bool', OPT('false'), '启用内嵌 Kwikr Hub 与 EdgePeer。'],
+        ['listen', 'string', OPT('"127.0.0.1:8787"'), 'HTTP / WebSocket 监听地址。'],
+        ['auth_token', 'string', OPT('""'), '管理与访问鉴权令牌。'],
+        ['name', 'string', OPT('—'), '节点展示名称。'],
+        ['device_id', 'string', OPT('auto'), '唯一设备标识，用于重连去重。'],
+        ['join_lan', 'bool', OPT('false'), '是否加入局域网发现组。'],
+        ['spaces', 'string[]', OPT('[]'), '加入的命名空间 ID 列表。'],
+        ['drive_dir', 'string', OPT('""'), '共享目录路径。'],
+        ['drive_name', 'string', OPT('""'), '共享盘展示名称。'],
+        ['drive_writable', 'bool', OPT('false'), '是否允许对端写入共享目录。'],
+        ['inbox_dir', 'string', OPT('""'), '收件箱投递目录路径。'],
+        ['auto_accept_inbox', 'bool', OPT('false'), '是否自动接收投递文件。'],
+        ['allow_loopback_tcp', 'bool', OPT('false'), '是否允许 <code>/tcp</code> 网关转发至 loopback 目标（默认关闭防 SSRF）。'],
+        ['allowed_tcp_cidrs', 'string[]', OPT('[]'), '<code>/tcp</code> 网关允许的目标 CIDR 白名单。'],
+        ['route_via_kwik', 'bool', OPT('false'), '启用后 <code>/tcp</code> 网关出站流量经过 Kwik 路由引擎分流。'],
+        ['wol_hosts', 'WOLHost[]', OPT('[]'), 'Wake-on-LAN 主机列表（字段：<code>name</code>, <code>mac</code>, <code>broadcast</code>, <code>port</code>, <code>ip</code>）。']
+      ])}
+      <h2>暴露端点</h2>
+      <ul>
+        <li><code>/ws</code> — KTP/1 加密信令与 <code>0x12</code> 二进制中继帧。</li>
+        <li><code>/tcp</code> — 受 SSRF 策略约束的 WebSocket-to-TCP 网关。</li>
+        <li><code>/api/health</code> · <code>/api/wol</code> — 健康状态与 WOL 触发接口。</li>
+      </ul>
+    `
+  },
+  cli: {
+    title: 'CLI 命令行参考',
+    lead: 'kwik 可执行文件支持的所有子命令与参数说明（来源：cmd/kwik/main.go）。',
+    html: `
+      <h2>子命令一览</h2>
+      <div class="table-card"><table>
+        <thead><tr><th>命令</th><th>参数与默认值</th><th>说明</th></tr></thead>
+        <tbody>
+          <tr><td><code>run</code></td><td><code>-c &lt;config.jsonc&gt;</code></td><td>启动客户端或服务端引擎，捕获 <code>SIGINT</code> / <code>SIGTERM</code> 优雅退出。</td></tr>
+          <tr><td><code>check</code></td><td><code>-c &lt;config.jsonc&gt;</code></td><td>解析并校验 JSONC 配置，输出 <code>mode</code>、各组件计数与 <code>final</code>。</td></tr>
+          <tr><td><code>test</code></td><td><code>(-c cfg | -u uri) [-outbound tag] [-url http://...] [-ip] [-match host[:port]]</code></td><td>离线验证路由匹配（<code>-match</code>），或实测出站 HTTP 连通性与出口 IP（<code>-ip</code> 等价于 <code>-url http://api.ipify.org</code>）。</td></tr>
+          <tr><td><code>quick</code></td><td><code>-u &lt;uri&gt; [-l 127.0.0.1:10810]</code></td><td>不写配置文件，直接从单节点 URI 启动本地 mixed 代理。</td></tr>
+          <tr><td><code>import-uri</code></td><td><code>[-listen 127.0.0.1:10810] &lt;uri&gt;</code></td><td>将单节点分享 URI 转换为完整 JSONC 客户端配置输出到 stdout。</td></tr>
+          <tr><td><code>sub-import</code></td><td><code>[-listen 127.0.0.1:10810] &lt;url&gt;</code></td><td>拉取远程订阅（20s 超时，上限 4 MB），生成含粘性 <code>urltest</code> 分组的 JSONC。</td></tr>
+          <tr><td><code>parse-uri</code></td><td><code>&lt;uri&gt;</code></td><td>将任意支持的协议分享 URI 解析为 JSON 结构。</td></tr>
+          <tr><td><code>ruleset-info</code></td><td><code>&lt;path.srs|.list|.jsonc&gt;</code></td><td>输出规则集格式、版本、规则数、域名/IP 区间/关键词/正则计数。</td></tr>
+          <tr><td><code>keygen</code></td><td>无参数</td><td>生成 KPP/1 <code>PSK</code> 与 REALITY X25519 公私钥对及 <code>ShortID</code>。</td></tr>
+          <tr><td><code>nl-rule</code></td><td><code>"&lt;intent&gt;"</code></td><td>将中英文意图编译为单条合法 JSONC <code>Rule</code>。</td></tr>
+          <tr><td><code>mcp</code></td><td><code>-c &lt;config.jsonc&gt;</code></td><td>以 stdio 模式启动 JSON-RPC 2.0 MCP 服务（日志强制重定向至 stderr）。</td></tr>
+          <tr><td><code>version</code></td><td>别名 <code>-v</code> / <code>--version</code></td><td>打印版本号与构建特性摘要。</td></tr>
+        </tbody>
+      </table></div>
+      <h2>常用示例</h2>
+      ${code('bash', 'kwik check -c config.jsonc\nkwik test -c config.jsonc -match api.example.com:443\nkwik test -u "anytls://PASS@host:443?sni=www.microsoft.com&fp=chrome#node" -ip\nkwik ruleset-info ./rules/cn-domains.srs\nkwik sub-import -listen 127.0.0.1:10810 https://example.com/sub > config.jsonc')}
+    `
+  },
+  'http-api': {
+    title: 'HTTP Control API',
+    lead: '当顶层配置设置 api_listen（如 "127.0.0.1:10811"）时启用的本地控制接口（来源：pkg/engine/engine.go）。所有 JSON 响应附带 Cache-Control: no-store。',
+    html: `
+      <h2>端点列表</h2>
+      <div class="table-card"><table>
+        <thead><tr><th>方法</th><th>路径</th><th>参数 / 请求体</th><th>响应说明</th></tr></thead>
+        <tbody>
+          <tr><td><span class="method-badge">GET</span></td><td><code>/health</code></td><td>无</td><td>返回 <code>ok</code>、<code>version</code>、<code>mode</code>、<code>inbounds</code>、<code>outbounds</code>、<code>groups</code>、<code>tun_stats</code>、<code>sandbox_active</code>。</td></tr>
+          <tr><td><span class="method-badge">GET</span></td><td><code>/match</code></td><td><code>host</code>, <code>port</code>, <code>net</code> (<code>tcp</code>), <code>proto</code></td><td><code>/explain</code> 同义端点，返回规则命中详情。</td></tr>
+          <tr><td><span class="method-badge">GET</span></td><td><code>/explain</code></td><td><code>host</code>, <code>port</code>, <code>net</code> (<code>tcp</code>), <code>proto</code></td><td>返回 <code>outbound</code>、<code>rule_index</code>、<code>rule_set</code> 及匹配依据。</td></tr>
+          <tr><td><span class="method-badge">GET</span></td><td><code>/probe</code></td><td><code>outbound</code>, <code>url</code></td><td>10s 超时探活。成功返回 HTTP <code>200</code>，失败返回 <code>502</code> 与错误详情 JSON。</td></tr>
+          <tr><td><span class="method-badge post">POST</span></td><td><code>/select</code></td><td><code>{"group":"...","outbound":"..."}</code></td><td>切换 <code>selector</code> / <code>fallback</code> / <code>urltest</code> 当前激活成员。</td></tr>
+          <tr><td><span class="method-badge post">POST</span></td><td><code>/nl-rule</code></td><td><code>{"intent":"..."}</code></td><td>返回规则编译结果（含 <code>summary</code> 与 <code>jsonc</code>）。</td></tr>
+          <tr><td><span class="method-badge">GET</span></td><td><code>/sandbox/audit</code></td><td><code>limit</code> (默认 <code>50</code>)</td><td>返回最近沙箱拦截/放行事件数组（最大保留 200 条）。</td></tr>
+          <tr><td><span class="method-badge post">POST</span></td><td><code>/mcp</code></td><td>JSON-RPC 2.0 报文</td><td>Streamable HTTP 模式 MCP 服务，请求体上限 4 MB。</td></tr>
+        </tbody>
+      </table></div>
+
+      <h2>调用示例</h2>
+      ${code('bash', '# 健康状态\ncurl -s http://127.0.0.1:10811/health\n\n# 解释路由命中\ncurl -s "http://127.0.0.1:10811/explain?host=api.openai.com&port=443&net=tcp&proto=tls"\n\n# 切换分组节点\ncurl -s -X POST http://127.0.0.1:10811/select \\\n  -H "Content-Type: application/json" \\\n  -d \'{"group":"auto-group","outbound":"node-b"}\'\n\n# 查看沙箱审计日志\ncurl -s "http://127.0.0.1:10811/sandbox/audit?limit=20"')}
+    `
+  },
+  mcp: {
+    title: 'MCP JSON-RPC 规范',
+    lead: '零依赖 JSON-RPC 2.0 MCP Server（protocolVersion: 2024-11-05），来源：pkg/mcp/mcp.go。',
+    html: `
+      <h2>传输方式</h2>
+      <ul>
+        <li><strong>stdio</strong>：<code>kwik mcp -c &lt;config.jsonc&gt;</code>，按行读取 JSON-RPC 报文并写回 stdout；所有日志自动重定向至 <code>stderr</code>。</li>
+        <li><strong>Streamable HTTP</strong>：<code>POST http://&lt;api_listen&gt;/mcp</code>，非 <code>POST</code> 返回 <code>405</code>，通知（<code>notifications/*</code>）返回 <code>202 Accepted</code>。</li>
+      </ul>
+
+      <h2>支持方法</h2>
+      <p><code>initialize</code>、<code>ping</code>、<code>tools/list</code>、<code>tools/call</code>（不支持的方法返回错误码 <code>-32601</code>，JSON 解析错误 <code>-32700</code>，参数错误 <code>-32602</code>）。</p>
+
+      <h2>工具定义（6 个）</h2>
+      <div class="table-card"><table>
+        <thead><tr><th>工具名</th><th>输入参数</th><th>说明</th></tr></thead>
+        <tbody>
+          <tr><td><code>kwik_health</code></td><td><code>{}</code></td><td>返回运行状态、版本、入/出站、分组统计与 TUN 计数。</td></tr>
+          <tr><td><code>kwik_route_explain</code></td><td><code>host</code> (req), <code>port</code>, <code>network</code> (<code>"tcp"</code>), <code>protocol</code></td><td>解释目标命中的规则索引、<code>rule_set</code> 与出站 tag。</td></tr>
+          <tr><td><code>kwik_probe</code></td><td><code>outbound</code>, <code>url</code></td><td>经指定出站发起 HTTP(S) 探活并返回状态码与 <code>latency_ms</code>。</td></tr>
+          <tr><td><code>kwik_select_outbound</code></td><td><code>group</code> (req), <code>outbound</code> (req)</td><td>切换分组当前激活成员。</td></tr>
+          <tr><td><code>kwik_compile_nl_rule</code></td><td><code>intent</code> (req)</td><td>将中英文意图编译为合法 JSONC 路由规则。</td></tr>
+          <tr><td><code>kwik_sandbox_audit</code></td><td><code>limit</code> (默认 <code>50</code>)</td><td>返回最近沙箱允许/拒绝决策记录。</td></tr>
+        </tbody>
+      </table></div>
+
+      <h2>客户端配置示例（stdio）</h2>
+      ${code('json', '{\n  "mcpServers": {\n    "kwik": {\n      "command": "/usr/local/bin/kwik",\n      "args": ["mcp", "-c", "/etc/kwik/config.jsonc"]\n    }\n  }\n}')}
+    `
+  },
+  nlrule: {
+    title: '规则编译器与预设表',
+    lead: 'pkg/nlrule 模块将中英文自然语言意图解析为标准 JSONC config.Rule，并维护 12 个内置预设字典。',
+    html: `
+      <h2>内置预设字典</h2>
+      <div class="table-card"><table>
+        <thead><tr><th>预设名</th><th>展开内容（domains / ip_cidr）</th></tr></thead>
+        <tbody>
+          <tr><td><code>openai</code></td><td><code>openai.com</code>, <code>chatgpt.com</code>, <code>oaistatic.com</code>, <code>oaiusercontent.com</code></td></tr>
+          <tr><td><code>anthropic</code></td><td><code>anthropic.com</code>, <code>claude.ai</code>, <code>claude.com</code>（别名 <code>claude</code>）</td></tr>
+          <tr><td><code>gemini</code></td><td><code>generativelanguage.googleapis.com</code>, <code>aistudio.google.com</code>, <code>gemini.google.com</code>, <code>deepmind.google</code>（别名 <code>google-ai</code>）</td></tr>
+          <tr><td><code>cursor</code></td><td><code>cursor.sh</code>, <code>cursor.com</code>, <code>api2.cursor.sh</code></td></tr>
+          <tr><td><code>github</code></td><td><code>github.com</code>, <code>githubusercontent.com</code>, <code>githubassets.com</code>, <code>copilot.github.com</code></td></tr>
+          <tr><td><code>ai</code></td><td>上述 AI 服务并集 + <code>perplexity.ai</code>, <code>groq.com</code>, <code>mistral.ai</code>, <code>x.ai</code></td></tr>
+          <tr><td><code>cn</code></td><td><code>cn</code>, <code>baidu.com</code>, <code>qq.com</code>, <code>taobao.com</code>, <code>jd.com</code>, <code>bilibili.com</code>, <code>zhihu.com</code>, <code>aliyun.com</code></td></tr>
+          <tr><td><code>ads</code></td><td><code>doubleclick.net</code>, <code>googlesyndication.com</code>, <code>googleadservices.com</code>, <code>adservice.google.com</code>, <code>analytics.google.com</code></td></tr>
+          <tr><td><code>lan</code></td><td><code>127.0.0.0/8</code>, <code>10.0.0.0/8</code>, <code>172.16.0.0/12</code>, <code>192.168.0.0/16</code>, <code>100.64.0.0/10</code></td></tr>
+          <tr><td><code>youtube</code></td><td><code>youtube.com</code>, <code>youtu.be</code>, <code>ytimg.com</code>, <code>googlevideo.com</code></td></tr>
+          <tr><td><code>telegram</code></td><td><code>telegram.org</code>, <code>t.me</code>, <code>telegram.me</code>, <code>tdesktop.com</code></td></tr>
+          <tr><td><code>bilibili</code></td><td><code>bilibili.com</code>, <code>hdslb.com</code>, <code>b23.tv</code></td></tr>
+        </tbody>
+      </table></div>
+
+      <h2>交互式规则预览</h2>
+      <div class="nl-demo">
+        <div class="nl-input-row">
+          <input id="nlInput" type="text" value="把 OpenAI 和 Claude 都走 node-us" placeholder="输入意图，例如：拦截 UDP 443" />
+          <button class="btn btn-primary" id="nlRunBtn" type="button">生成 JSONC</button>
+        </div>
+        <div class="nl-chips">
+          <button class="nl-chip" data-nl="把 OpenAI 和 Claude 都走 node-us">AI 预设指定出站</button>
+          <button class="nl-chip" data-nl="拦截 UDP 443">拦截 UDP 443</button>
+          <button class="nl-chip" data-nl="局域网和 .cn 域名直连">LAN 与 .cn 直连</button>
+          <button class="nl-chip" data-nl="route example.com through node-hk">英文示例</button>
+        </div>
+        <div id="nlOutput"></div>
+      </div>
+    `
+  }
+};
+
 const NL_PRESETS = {
   openai: ['openai.com', 'chatgpt.com', 'oaistatic.com', 'oaiusercontent.com'],
   anthropic: ['anthropic.com', 'claude.ai', 'claude.com'],
-  gemini: ['generativelanguage.googleapis.com', 'aistudio.google.com', 'gemini.google.com'],
+  gemini: ['generativelanguage.googleapis.com', 'aistudio.google.com', 'gemini.google.com', 'deepmind.google'],
   cursor: ['cursor.sh', 'cursor.com', 'api2.cursor.sh'],
-  github: ['github.com', 'githubusercontent.com', 'copilot.github.com'],
+  github: ['github.com', 'githubusercontent.com', 'githubassets.com', 'copilot.github.com'],
   lan: ['127.0.0.0/8', '10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', '100.64.0.0/10']
 };
 
@@ -311,16 +596,16 @@ function compileNLPreview(raw) {
   let outbound = 'proxy';
   if (/拦截|屏蔽|阻止|block|reject/.test(low)) outbound = 'block';
   else if (/直连|bypass|direct/.test(low)) outbound = 'direct';
-  const exp = s.match(/(?:走|用|via|through|using)\s+([a-zA-Z0-9_.-]+)/i);
+  const exp = s.match(/(?:走|用|切换到|指向|via|through|using|route\s+to)\s+([a-zA-Z0-9][a-zA-Z0-9_.-]{1,39})/i);
   if (exp && !/^(tcp|udp|tls|http|quic)$/i.test(exp[1])) outbound = exp[1];
   const doms = new Set();
   const cidrs = new Set();
   if (/openai|chatgpt|gpt/.test(low)) NL_PRESETS.openai.forEach(d => doms.add(d));
   if (/claude|anthropic/.test(low)) NL_PRESETS.anthropic.forEach(d => doms.add(d));
-  if (/gemini|aistudio/.test(low)) NL_PRESETS.gemini.forEach(d => doms.add(d));
+  if (/gemini|aistudio|google[-\s]?ai/.test(low)) NL_PRESETS.gemini.forEach(d => doms.add(d));
   if (/cursor/.test(low)) NL_PRESETS.cursor.forEach(d => doms.add(d));
   if (/github|copilot/.test(low)) NL_PRESETS.github.forEach(d => doms.add(d));
-  if (/lan|局域网|内网/.test(low)) NL_PRESETS.lan.forEach(c => cidrs.add(c));
+  if (/lan|局域网|内网|本地网段/.test(low)) NL_PRESETS.lan.forEach(c => cidrs.add(c));
   if (/\.cn/.test(low)) doms.add('cn');
   const dm = s.match(/\b[a-z0-9-]+\.[a-z]{2,}\b/gi) || [];
   dm.forEach(d => { if (d.toLowerCase() !== outbound.toLowerCase()) doms.add(d.toLowerCase()); });
@@ -329,7 +614,7 @@ function compileNLPreview(raw) {
   if (/tcp/.test(low)) rule.network = [...(rule.network || []), 'tcp'];
   if (doms.size) rule.domain_suffix = [...doms].sort();
   if (cidrs.size) rule.ip_cidr = [...cidrs].sort();
-  const pm = s.match(/(?:端口|port|udp|tcp)\s*(\d{1,5})/i);
+  const pm = s.match(/(?:端口|port|\b(?:udp|tcp)\s+)[:\s]*(\d{1,5})\b/i);
   if (pm) rule.port = [Number(pm[1])];
   rule.outbound = outbound;
   return JSON.stringify(rule, null, 2);
@@ -369,14 +654,14 @@ function renderPage(id) {
   const key = PAGES[id] ? id : 'overview';
   const page = PAGES[key];
   document.title = key === 'overview'
-    ? 'Kwik — 轻量纯 Go 多协议代理与 AI 互联内核文档'
+    ? 'Kwik Reference Documentation'
     : `${page.title} · Kwik`;
   docView.innerHTML = page.isHome
     ? page.html
     : `<h1 class="page-title">${page.title}</h1><p class="lead">${page.lead}</p>${page.html}`;
   bindCopy(docView);
 
-  if (key === 'ai-nlrule') {
+  if (key === 'nlrule') {
     const inp = document.getElementById('nlInput');
     const out = document.getElementById('nlOutput');
     const run = () => {
@@ -418,29 +703,11 @@ function renderPalette(q) {
   });
   paletteResults.innerHTML = hits.length
     ? hits.map(([id, p]) => `<a class="pal-item" href="#${id}" data-pal-id="${id}"><div class="pal-item-title">${p.title}</div><div class="pal-item-sub">${p.lead}</div></a>`).join('')
-    : '<div class="pal-item"><div class="pal-item-sub">没有匹配的文档页面</div></div>';
+    : '<div class="pal-item"><div class="pal-item-sub">无匹配条目</div></div>';
   paletteResults.querySelectorAll('[data-pal-id]').forEach(a => {
     a.onclick = () => closePalette();
   });
 }
-
-document.getElementById('searchTrigger').onclick = openPalette;
-document.getElementById('paletteClose').onclick = closePalette;
-palette.onclick = e => { if (e.target === palette) closePalette(); };
-paletteInput.oninput = () => renderPalette(paletteInput.value);
-window.addEventListener('keydown', e => {
-  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); openPalette(); }
-  if (e.key === 'Escape' && !palette.hidden) closePalette();
-});
-document.getElementById('menuBtn').onclick = () => rail.classList.toggle('open');
-document.getElementById('themeBtn').onclick = () => {
-  const next = document.documentElement.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
-  document.documentElement.setAttribute('data-theme', next);
-  const m = document.getElementById('metaTheme');
-  if (m) m.setAttribute('content', next === 'dark' ? '#0B0D12' : '#F7F6F2');
-  try { localStorage.setItem('kwik_docs_theme', next); } catch (_) {}
-};
-window.addEventListener('hashchange', () => renderPage(location.hash.slice(1)));
 
 function initSearchShortcutHint() {
   const kbd = document.getElementById('searchKbd');
@@ -460,10 +727,28 @@ function initSearchShortcutHint() {
   const isCrOS = /CrOS/i.test(ua) || /Chrome\s*OS/i.test(platform);
   const isMac = !isCrOS && (/Mac/i.test(platform) || /Macintosh|Mac OS X/i.test(ua));
   kbd.innerHTML = isMac
-    ? '<span>⌘</span><span>K</span>'
-    : '<span>Ctrl</span><span class="kbd-sep">+</span><span>K</span>';
+    ? '<span class="kbd-key">⌘</span><span class="kbd-key">K</span>'
+    : '<span class="kbd-key">Ctrl</span><span class="kbd-sep">+</span><span class="kbd-key">K</span>';
   kbd.hidden = false;
 }
+
+document.getElementById('searchTrigger').onclick = openPalette;
+document.getElementById('paletteClose').onclick = closePalette;
+palette.onclick = e => { if (e.target === palette) closePalette(); };
+paletteInput.oninput = () => renderPalette(paletteInput.value);
+window.addEventListener('keydown', e => {
+  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); openPalette(); }
+  if (e.key === 'Escape' && !palette.hidden) closePalette();
+});
+document.getElementById('menuBtn').onclick = () => rail.classList.toggle('open');
+document.getElementById('themeBtn').onclick = () => {
+  const next = document.documentElement.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
+  document.documentElement.setAttribute('data-theme', next);
+  const m = document.getElementById('metaTheme');
+  if (m) m.setAttribute('content', next === 'dark' ? '#0B0D12' : '#F7F6F2');
+  try { localStorage.setItem('kwik_docs_theme', next); } catch (_) {}
+};
+window.addEventListener('hashchange', () => renderPage(location.hash.slice(1)));
 
 initSearchShortcutHint();
 renderRail();

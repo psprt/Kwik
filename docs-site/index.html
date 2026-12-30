@@ -3,10 +3,10 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <title>Kwik — 轻量纯 Go 多协议代理与 AI 互联内核文档</title>
-  <meta name="description" content="Kwik (v0.5.1-alpha.1) 官方文档：Route A-Lite 纯 Go 内核，原生 KPP/1 双外层协议、TUN + Fake-IP、.srs 二进制规则集、内嵌 Kwikr KTP/1、MCP 控制面、自然语言规则编译与 AI Agent 沙箱。" />
-  <meta property="og:title" content="Kwik — Pure-Go Proxy & AI Connectivity Kernel" />
-  <meta property="og:description" content="KPP/1 · Shadowsocks 2022 · AnyTLS v2 · TUIC v5 · Hysteria2 · TUN · .srs · KTP/1 · MCP · Agent Sandbox" />
+  <title>Kwik Reference Documentation</title>
+  <meta name="description" content="Kwik v0.5.1-alpha.1 reference documentation: JSONC configuration schema, inbounds, outbounds, routing, DNS, embedded KTP/1, CLI, HTTP control API, and MCP specification." />
+  <meta property="og:title" content="Kwik — Reference Documentation" />
+  <meta property="og:description" content="Configuration schema, CLI, HTTP Control API, and MCP JSON-RPC 2.0 specification for Kwik v0.5.1-alpha.1." />
   <meta name="theme-color" id="metaTheme" content="#F7F6F2" />
   <link rel="icon" type="image/svg+xml" href="favicon.svg" />
   <script>
@@ -40,7 +40,7 @@
 
       <button class="search-trigger" id="searchTrigger" type="button" aria-label="搜索文档">
         <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
-        <span>搜索文档、端口、协议或 CLI…</span>
+        <span class="search-label">搜索配置字段、协议、API 或 CLI…</span>
         <kbd id="searchKbd" class="search-kbd" hidden aria-hidden="true"></kbd>
       </button>
 
@@ -62,8 +62,8 @@
       <div class="article-shell">
         <article class="doc" id="docView"></article>
         <footer class="doc-foot">
-          <span><strong>Kwik</strong> · Route A-Lite Pure Go · 单二进制 Client / Server 一体</span>
-          <span>内测阶段持续迭代于 0.x（Alpha → Beta）</span>
+          <span><strong>Kwik</strong> · v0.5.1-alpha.1 · Pure-Go Static Binary (client / server)</span>
+          <span>Reference Manual · Pre-release 0.x</span>
         </footer>
       </div>
     </main>
@@ -79,7 +79,7 @@
     <div class="palette-box" role="dialog" aria-modal="true" aria-label="搜索 Kwik 文档">
       <div class="palette-input-row">
         <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
-        <input id="paletteInput" type="search" placeholder="输入关键词，例如：10810、MCP、沙箱、nl-rule、REALITY…" autocomplete="off" />
+        <input id="paletteInput" type="search" placeholder="输入字段名、命令、端点或协议，如：sticky_ttl_sec、/explain、anytls…" autocomplete="off" />
         <button class="kbd-close" id="paletteClose" type="button">ESC</button>
       </div>
       <div class="palette-results" id="paletteResults"></div>
