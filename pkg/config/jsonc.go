@@ -11,11 +11,50 @@ import (
 
 // Config represents the top-level JSONC configuration for Kwik.
 type Config struct {
-	Mode      string     `json:"mode"`      // "client" or "server"
-	LogLevel  string     `json:"log_level"` // "debug", "info", "warn", "error"
-	Inbounds  []Inbound  `json:"inbounds"`
-	Outbounds []Outbound `json:"outbounds"`
-	Route     Route      `json:"route"`
+	Mode      string       `json:"mode"`      // "client" or "server"
+	LogLevel  string       `json:"log_level"` // "debug", "info", "warn", "error"
+	DNS       *DNSConfig   `json:"dns,omitempty"`
+	Kwikr     *KwikrConfig `json:"kwikr,omitempty"`
+	Inbounds  []Inbound    `json:"inbounds"`
+	Outbounds []Outbound   `json:"outbounds"`
+	Route     Route        `json:"route"`
+}
+
+// DNSConfig configures the pure-Go Fake-IP DNS resolver used by TUN and routing.
+type DNSConfig struct {
+	FakeIPEnabled bool     `json:"fakeip_enabled"`
+	FakeIPCIDR    string   `json:"fakeip_cidr,omitempty"`    // defaults to "198.18.0.0/15"
+	Upstream      string   `json:"upstream,omitempty"`       // e.g. "223.5.5.5:53"
+	DirectDomains []string `json:"direct_domains,omitempty"` // never Fake-IP these suffixes
+}
+
+// WOLHost configures a Wake-on-LAN target on the embedded Kwikr edge node.
+type WOLHost struct {
+	Name      string `json:"name"`
+	MAC       string `json:"mac"`
+	Broadcast string `json:"broadcast,omitempty"`
+	Port      int    `json:"port,omitempty"`
+	IP        string `json:"ip,omitempty"`
+}
+
+// KwikrConfig embeds a zero-dependency Kwikr (KTP/1) Hub + headless EdgePeer inside Kwik.
+type KwikrConfig struct {
+	Enabled          bool      `json:"enabled"`
+	Listen           string    `json:"listen,omitempty"` // defaults to "127.0.0.1:8787"
+	AuthToken        string    `json:"auth_token,omitempty"`
+	Name             string    `json:"name,omitempty"`
+	DeviceID         string    `json:"device_id,omitempty"`
+	JoinLAN          bool      `json:"join_lan"`
+	Spaces           []string  `json:"spaces,omitempty"`
+	DriveDir         string    `json:"drive_dir,omitempty"`
+	DriveName        string    `json:"drive_name,omitempty"`
+	DriveWritable    bool      `json:"drive_writable"`
+	InboxDir         string    `json:"inbox_dir,omitempty"`
+	AutoAcceptInbox  bool      `json:"auto_accept_inbox"`
+	AllowLoopbackTCP bool      `json:"allow_loopback_tcp,omitempty"`
+	AllowedTCPCIDRs  []string  `json:"allowed_tcp_cidrs,omitempty"`
+	RouteViaKwik     bool      `json:"route_via_kwik,omitempty"` // dial /tcp gateway targets via Kwik router
+	WOLHosts         []WOLHost `json:"wol_hosts,omitempty"`
 }
 
 // RealityConfig configures REALITY-style raw-TLS authentication and decoy passthrough.
@@ -30,18 +69,26 @@ type RealityConfig struct {
 	ServerName  string   `json:"server_name,omitempty"`  // client decoy SNI
 }
 
-// Inbound configures a listening socket on client ("mixed") or server ("kpp").
+// Inbound configures a listening socket on client ("mixed", "tun") or server ("kpp").
 type Inbound struct {
 	Tag       string        `json:"tag"`
-	Type      string        `json:"type"`                // "mixed" or "kpp"
+	Type      string        `json:"type"`                // "mixed", "tun", or "kpp"
 	Transport string        `json:"transport,omitempty"` // "tls", "reality", "quic", "dual"
-	Listen    string        `json:"listen"`
+	Listen    string        `json:"listen,omitempty"`
 	PSK       string        `json:"psk,omitempty"`
 	TLSCert   string        `json:"tls_cert,omitempty"`
 	TLSKey    string        `json:"tls_key,omitempty"`
 	AutoTLS   bool          `json:"auto_tls,omitempty"` // dev self-signed cert when cert/key omitted
 	Fallback  string        `json:"fallback,omitempty"`
 	Reality   RealityConfig `json:"reality,omitempty"`
+
+	// TUN-specific options (type == "tun")
+	InterfaceName string `json:"interface_name,omitempty"` // defaults to "kwik0"
+	Inet4Address  string `json:"inet4_address,omitempty"`  // defaults to "172.19.0.1/30"
+	MTU           int    `json:"mtu,omitempty"`            // defaults to 1500
+	AutoRoute     bool   `json:"auto_route,omitempty"`
+	StrictRoute   bool   `json:"strict_route,omitempty"`
+	Sniff         bool   `json:"sniff,omitempty"`
 }
 
 // Outbound configures an upstream dialer:
@@ -66,20 +113,40 @@ type Outbound struct {
 	Reality       RealityConfig `json:"reality,omitempty"`
 }
 
-// Route configures rule-based traffic dispatch.
+// Route configures rule-based traffic dispatch and optional external rule-sets.
 type Route struct {
-	Rules []Rule `json:"rules"`
-	Final string `json:"final"`
+	RuleSets []RuleSetConfig `json:"rule_set,omitempty"`
+	Rules    []Rule          `json:"rules"`
+	Final    string          `json:"final"`
 }
 
-// Rule matches target addresses/ports and selects an outbound tag.
+// RuleSetConfig declares a local or remote rule-set (transparent proxy .srs binary, .list, or JSONC source).
+type RuleSetConfig struct {
+	Tag       string `json:"tag"`
+	Type      string `json:"type"`             // "local" or "remote"
+	Format    string `json:"format,omitempty"` // "binary" (.srs), "source" (json/jsonc), "list"
+	Path      string `json:"path,omitempty"`
+	URL       string `json:"url,omitempty"`
+	CachePath string `json:"cache_path,omitempty"`
+}
+
+// Rule matches target addresses/ports/metadata and selects an outbound tag.
 type Rule struct {
+	Type          string   `json:"type,omitempty"` // "" (default) or "logical"
+	Mode          string   `json:"mode,omitempty"` // "and" or "or" (for logical rules)
+	Rules         []Rule   `json:"rules,omitempty"`
+	RuleSet       []string `json:"rule_set,omitempty"`
+	Network       []string `json:"network,omitempty"`  // "tcp", "udp"
+	Protocol      []string `json:"protocol,omitempty"` // "tls", "http", "quic"
 	Domain        []string `json:"domain,omitempty"`
 	DomainSuffix  []string `json:"domain_suffix,omitempty"`
 	DomainKeyword []string `json:"domain_keyword,omitempty"`
+	DomainRegex   []string `json:"domain_regex,omitempty"`
 	IPCIDR        []string `json:"ip_cidr,omitempty"`
 	Port          []uint16 `json:"port,omitempty"`
-	Outbound      string   `json:"outbound"`
+	PortRange     []string `json:"port_range,omitempty"`
+	Invert        bool     `json:"invert,omitempty"`
+	Outbound      string   `json:"outbound,omitempty"`
 }
 
 // StripJSONC removes // line comments, /* ... */ block comments, and trailing
@@ -195,11 +262,24 @@ func Parse(data []byte) (*Config, error) {
 	}
 	cfg.Mode = strings.ToLower(strings.TrimSpace(cfg.Mode))
 	for i := range cfg.Inbounds {
-		if cfg.Inbounds[i].Type == "kpp" && cfg.Inbounds[i].Transport == "" {
-			if cfg.Inbounds[i].Reality.Enabled {
-				cfg.Inbounds[i].Transport = "reality"
-			} else {
-				cfg.Inbounds[i].Transport = "tls"
+		switch cfg.Inbounds[i].Type {
+		case "kpp":
+			if cfg.Inbounds[i].Transport == "" {
+				if cfg.Inbounds[i].Reality.Enabled {
+					cfg.Inbounds[i].Transport = "reality"
+				} else {
+					cfg.Inbounds[i].Transport = "tls"
+				}
+			}
+		case "tun":
+			if cfg.Inbounds[i].InterfaceName == "" {
+				cfg.Inbounds[i].InterfaceName = "kwik0"
+			}
+			if cfg.Inbounds[i].Inet4Address == "" {
+				cfg.Inbounds[i].Inet4Address = "172.19.0.1/30"
+			}
+			if cfg.Inbounds[i].MTU <= 0 {
+				cfg.Inbounds[i].MTU = 1500
 			}
 		}
 		cfg.Inbounds[i].Transport = strings.ToLower(cfg.Inbounds[i].Transport)
@@ -234,8 +314,13 @@ func (c *Config) Validate() error {
 	if c.Mode != "client" && c.Mode != "server" {
 		return fmt.Errorf("mode must be \"client\" or \"server\", got %q", c.Mode)
 	}
-	if len(c.Inbounds) == 0 {
-		return errors.New("at least one inbound is required")
+	if len(c.Inbounds) == 0 && (c.Kwikr == nil || !c.Kwikr.Enabled) {
+		return errors.New("at least one inbound (or enabled kwikr section) is required")
+	}
+	if c.DNS != nil && c.DNS.FakeIPCIDR != "" {
+		if _, err := netip.ParsePrefix(c.DNS.FakeIPCIDR); err != nil {
+			return fmt.Errorf("dns.fakeip_cidr invalid %q: %w", c.DNS.FakeIPCIDR, err)
+		}
 	}
 
 	outTags := make(map[string]bool)
@@ -319,11 +404,20 @@ func (c *Config) Validate() error {
 			return fmt.Errorf("duplicate inbound tag %q", in.Tag)
 		}
 		inTags[in.Tag] = true
-		if in.Listen == "" {
+		if in.Type != "tun" && in.Listen == "" {
 			return fmt.Errorf("inbound %q: listen address is required", in.Tag)
 		}
 		switch in.Type {
 		case "mixed":
+		case "tun":
+			if in.Inet4Address != "" {
+				if _, err := netip.ParsePrefix(in.Inet4Address); err != nil {
+					return fmt.Errorf("inbound %q (tun): invalid inet4_address %q: %w", in.Tag, in.Inet4Address, err)
+				}
+			}
+			if in.MTU < 0 || in.MTU > 65535 {
+				return fmt.Errorf("inbound %q (tun): invalid mtu %d", in.Tag, in.MTU)
+			}
 		case "kpp":
 			if in.PSK == "" {
 				return fmt.Errorf("inbound %q (kpp): psk is required", in.Tag)
@@ -349,6 +443,29 @@ func (c *Config) Validate() error {
 		}
 	}
 
+	rsTags := make(map[string]bool, len(c.Route.RuleSets))
+	for i, rs := range c.Route.RuleSets {
+		if rs.Tag == "" {
+			return fmt.Errorf("route.rule_set[%d].tag is required", i)
+		}
+		if rsTags[rs.Tag] {
+			return fmt.Errorf("duplicate rule_set tag %q", rs.Tag)
+		}
+		rsTags[rs.Tag] = true
+		switch strings.ToLower(rs.Type) {
+		case "local", "":
+			if rs.Path == "" {
+				return fmt.Errorf("rule_set %q: path is required for local type", rs.Tag)
+			}
+		case "remote":
+			if rs.URL == "" {
+				return fmt.Errorf("rule_set %q: url is required for remote type", rs.Tag)
+			}
+		default:
+			return fmt.Errorf("rule_set %q: unsupported type %q", rs.Tag, rs.Type)
+		}
+	}
+
 	for i, r := range c.Route.Rules {
 		if r.Outbound == "" {
 			return fmt.Errorf("route.rules[%d].outbound is required", i)
@@ -356,14 +473,37 @@ func (c *Config) Validate() error {
 		if len(outTags) > 0 && !outTags[r.Outbound] {
 			return fmt.Errorf("route.rules[%d].outbound %q not found", i, r.Outbound)
 		}
-		for _, cidr := range r.IPCIDR {
-			if _, err := netip.ParsePrefix(cidr); err != nil {
-				return fmt.Errorf("route.rules[%d]: invalid ip_cidr %q: %w", i, cidr, err)
-			}
+		if err := validateRuleTree(r, rsTags, fmt.Sprintf("route.rules[%d]", i)); err != nil {
+			return err
 		}
 	}
 	if c.Route.Final != "" && len(outTags) > 0 && !outTags[c.Route.Final] {
 		return fmt.Errorf("route.final outbound %q not found", c.Route.Final)
+	}
+	return nil
+}
+
+func validateRuleTree(r Rule, rsTags map[string]bool, path string) error {
+	for _, tag := range r.RuleSet {
+		if !rsTags[tag] {
+			return fmt.Errorf("%s: unknown rule_set %q", path, tag)
+		}
+	}
+	for _, cidr := range r.IPCIDR {
+		if _, err := netip.ParsePrefix(cidr); err != nil {
+			return fmt.Errorf("%s: invalid ip_cidr %q: %w", path, cidr, err)
+		}
+	}
+	if strings.EqualFold(r.Type, "logical") {
+		mode := strings.ToLower(r.Mode)
+		if mode != "and" && mode != "or" {
+			return fmt.Errorf("%s: logical rule mode must be \"and\" or \"or\", got %q", path, r.Mode)
+		}
+		for i, child := range r.Rules {
+			if err := validateRuleTree(child, rsTags, fmt.Sprintf("%s.rules[%d]", path, i)); err != nil {
+				return err
+			}
+		}
 	}
 	return nil
 }

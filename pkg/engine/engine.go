@@ -9,15 +9,20 @@ import (
 	"io"
 	"log"
 	"net"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/psprt/kwik/pkg/config"
+	"github.com/psprt/kwik/pkg/dns"
 	"github.com/psprt/kwik/pkg/inbound"
 	"github.com/psprt/kwik/pkg/kpp"
+	"github.com/psprt/kwik/pkg/ktp"
 	"github.com/psprt/kwik/pkg/outbound"
 	"github.com/psprt/kwik/pkg/router"
+	"github.com/psprt/kwik/pkg/ruleset"
 	"github.com/psprt/kwik/pkg/transport"
+	"github.com/psprt/kwik/pkg/tun"
 	"github.com/quic-go/quic-go"
 )
 
@@ -67,10 +72,13 @@ func (a *quicAdapter) Done() <-chan struct{} { return a.qs.Done() }
 func (a *quicAdapter) Close() error          { return a.qs.Close() }
 
 // Engine runs a Kwik client or server instance with dual-transport support
-// (TLS 1.3 / uTLS / REALITY over TCP + QUIC/H3 over UDP with auto fallback).
+// (TLS 1.3 / uTLS / REALITY over TCP + QUIC/H3 over UDP with auto fallback),
+// pure-Go TUN + Fake-IP DNS, binary .srs rule-sets, and embedded Kwikr (KTP/1).
 type Engine struct {
 	cfg       *config.Config
 	rt        *router.Router
+	fakeIP    *dns.FakeIPPool
+	dnsSrv    *dns.Server
 	mu        sync.Mutex
 	closers   []io.Closer
 	sessions  map[string]tunnelSession
@@ -78,11 +86,84 @@ type Engine struct {
 	closed    bool
 }
 
+func loadRuleSets(rcs []config.RuleSetConfig) (map[string]*ruleset.RuleSet, error) {
+	if len(rcs) == 0 {
+		return nil, nil
+	}
+	sets := make(map[string]*ruleset.RuleSet, len(rcs))
+	for _, rc := range rcs {
+		var rs *ruleset.RuleSet
+		var err error
+		switch strings.ToLower(rc.Type) {
+		case "remote":
+			rs, err = ruleset.LoadRemote(rc.URL, rc.Format, rc.CachePath, 15*time.Second)
+		default:
+			rs, err = ruleset.LoadFile(rc.Path, rc.Format)
+		}
+		if err != nil {
+			return nil, fmt.Errorf("load rule_set %q: %w", rc.Tag, err)
+		}
+		sets[rc.Tag] = rs
+	}
+	return sets, nil
+}
+
 func New(cfg *config.Config) (*Engine, error) {
-	rt, err := router.New(cfg.Route)
+	sets, err := loadRuleSets(cfg.Route.RuleSets)
 	if err != nil {
 		return nil, err
 	}
+	rt, err := router.NewWithRuleSets(cfg.Route, sets)
+	if err != nil {
+		return nil, err
+	}
+
+	hasTUN := false
+	for _, in := range cfg.Inbounds {
+		if in.Type == "tun" {
+			hasTUN = true
+			break
+		}
+	}
+	var fakePool *dns.FakeIPPool
+	var dnsSrv *dns.Server
+	if (cfg.DNS != nil && cfg.DNS.FakeIPEnabled) || hasTUN {
+		cidr := "198.18.0.0/15"
+		upstream := "223.5.5.5:53"
+		var directDomains []string
+		if cfg.DNS != nil {
+			if cfg.DNS.FakeIPCIDR != "" {
+				cidr = cfg.DNS.FakeIPCIDR
+			}
+			if cfg.DNS.Upstream != "" {
+				upstream = cfg.DNS.Upstream
+			}
+			directDomains = cfg.DNS.DirectDomains
+		}
+		fakePool, err = dns.NewFakeIPPool(cidr)
+		if err != nil {
+			return nil, err
+		}
+		dnsSrv, err = dns.NewServer(dns.Options{
+			FakeIP:   fakePool,
+			Upstream: upstream,
+			ShouldFake: func(domain string) bool {
+				d := strings.ToLower(strings.TrimSuffix(domain, "."))
+				for _, suf := range directDomains {
+					bare := strings.TrimPrefix(strings.ToLower(strings.TrimSuffix(suf, ".")), ".")
+					if d == bare || strings.HasSuffix(d, "."+bare) {
+						return false
+					}
+				}
+				tag := rt.MatchMeta(ruleset.MatchMeta{Host: d})
+				return tag != "direct" && tag != "block"
+			},
+		})
+		if err != nil {
+			return nil, err
+		}
+	}
+
 	outs := make(map[string]outbound.Outbound)
 	for _, o := range cfg.Outbounds {
 		outer := transport.OuterOptions{
@@ -157,12 +238,14 @@ func New(cfg *config.Config) (*Engine, error) {
 	return &Engine{
 		cfg:       cfg,
 		rt:        rt,
+		fakeIP:    fakePool,
+		dnsSrv:    dnsSrv,
 		sessions:  make(map[string]tunnelSession),
 		outbounds: outs,
 	}, nil
 }
 
-// Start launches all configured inbounds and returns their bound listen addresses by tag.
+// Start launches all configured inbounds and optional embedded Kwikr (KTP/1) server.
 func (e *Engine) Start() (map[string]string, error) {
 	bound := make(map[string]string)
 	for _, in := range e.cfg.Inbounds {
@@ -181,12 +264,137 @@ func (e *Engine) Start() (map[string]string, error) {
 				return nil, err
 			}
 			bound[in.Tag] = addr
+		case "tun":
+			dev, err := tun.OpenLinuxTUN(in.InterfaceName, in.MTU)
+			if err != nil {
+				_ = e.Close()
+				return nil, err
+			}
+			if in.Inet4Address != "" {
+				if err := tun.ConfigureLinuxInterface(dev.Name(), in.Inet4Address, in.MTU, in.AutoRoute); err != nil {
+					_ = dev.Close()
+					_ = e.Close()
+					return nil, err
+				}
+			}
+			addr, err := e.StartTUNWithDevice(in, dev)
+			if err != nil {
+				_ = dev.Close()
+				_ = e.Close()
+				return nil, err
+			}
+			bound[in.Tag] = addr
 		default:
 			_ = e.Close()
 			return nil, fmt.Errorf("unsupported inbound type %q", in.Type)
 		}
 	}
+	if e.cfg.Kwikr != nil && e.cfg.Kwikr.Enabled {
+		addr, err := e.startKwikr(e.cfg.Kwikr)
+		if err != nil {
+			_ = e.Close()
+			return nil, err
+		}
+		bound["kwikr"] = addr
+	}
 	return bound, nil
+}
+
+// FakeIP returns the Engine's Fake-IP pool (if enabled or TUN is configured).
+func (e *Engine) FakeIP() *dns.FakeIPPool { return e.fakeIP }
+
+// StartTUNWithDevice attaches a pure-Go userspace TUN stack to dev (real or PipeDevice).
+func (e *Engine) StartTUNWithDevice(in config.Inbound, dev tun.PacketDevice) (string, error) {
+	if e.fakeIP == nil {
+		pool, err := dns.NewFakeIPPool("198.18.0.0/15")
+		if err != nil {
+			return "", err
+		}
+		srv, err := dns.NewServer(dns.Options{
+			FakeIP: pool,
+			ShouldFake: func(d string) bool {
+				tag := e.rt.MatchMeta(ruleset.MatchMeta{Host: d})
+				return tag != "direct" && tag != "block"
+			},
+		})
+		if err != nil {
+			return "", err
+		}
+		e.fakeIP = pool
+		e.dnsSrv = srv
+	}
+	st := tun.NewStack(tun.StackOptions{
+		Device:  dev,
+		DNS:     e.dnsSrv,
+		FakeIP:  e.fakeIP,
+		Sniff:   in.Sniff,
+		DialTCP: e.dialTCPMeta,
+		OpenUDP: e.openUDP,
+	})
+	st.Start()
+	e.mu.Lock()
+	e.closers = append(e.closers, st)
+	e.mu.Unlock()
+	log.Printf("[kwik] tun inbound %q attached to %s (mtu=%d sniff=%v)", in.Tag, dev.Name(), dev.MTU(), in.Sniff)
+	return "tun://" + dev.Name(), nil
+}
+
+func (e *Engine) startKwikr(kc *config.KwikrConfig) (string, error) {
+	kcfg := ktp.DefaultConfig()
+	if kc.Listen != "" {
+		kcfg.Listen = kc.Listen
+	}
+	kcfg.AuthToken = kc.AuthToken
+	kcfg.AllowLoopbackTCP = kc.AllowLoopbackTCP
+	kcfg.RouteViaKwik = kc.RouteViaKwik
+	if len(kc.AllowedTCPCIDRs) > 0 {
+		kcfg.AllowedTCPCIDRs = kc.AllowedTCPCIDRs
+	}
+	kcfg.EdgePeer.Enabled = true
+	if kc.Name != "" {
+		kcfg.EdgePeer.Name = kc.Name
+	}
+	if kc.DeviceID != "" {
+		kcfg.EdgePeer.DeviceID = kc.DeviceID
+	}
+	kcfg.EdgePeer.JoinLAN = kc.JoinLAN
+	kcfg.EdgePeer.Spaces = kc.Spaces
+	kcfg.EdgePeer.DriveDir = kc.DriveDir
+	if kc.DriveName != "" {
+		kcfg.EdgePeer.DriveName = kc.DriveName
+	}
+	kcfg.EdgePeer.DriveWritable = kc.DriveWritable
+	kcfg.EdgePeer.InboxDir = kc.InboxDir
+	kcfg.EdgePeer.AutoAcceptInbox = kc.AutoAcceptInbox
+	for _, wh := range kc.WOLHosts {
+		kcfg.WOLHosts = append(kcfg.WOLHosts, ktp.WOLHost{
+			Name:      wh.Name,
+			MAC:       wh.MAC,
+			Broadcast: wh.Broadcast,
+			Port:      wh.Port,
+			IP:        wh.IP,
+		})
+	}
+	var opts []ktp.Option
+	if kc.RouteViaKwik {
+		opts = append(opts, ktp.WithDialTCP(func(_ context.Context, addr string) (io.ReadWriteCloser, error) {
+			return e.dialTCPTarget(addr)
+		}))
+	}
+	srv, err := ktp.NewServer(kcfg, opts...)
+	if err != nil {
+		return "", fmt.Errorf("kwikr init: %w", err)
+	}
+	addr, err := srv.Start()
+	if err != nil {
+		_ = srv.Close()
+		return "", fmt.Errorf("kwikr listen: %w", err)
+	}
+	e.mu.Lock()
+	e.closers = append(e.closers, srv)
+	e.mu.Unlock()
+	log.Printf("[kwik] embedded kwikr (KTP/1) listening on http://%s (node=%q)", addr, kcfg.EdgePeer.Name)
+	return "http://" + addr, nil
 }
 
 func (e *Engine) Close() error {
@@ -573,68 +781,87 @@ func (e *Engine) getOrDialKPP(out config.Outbound) (tunnelSession, error) {
 	return sess, nil
 }
 
-func (e *Engine) startMixedInbound(in config.Inbound) (string, error) {
-	dialTCP := func(target string) (io.ReadWriteCloser, error) {
-		tag := e.rt.Match(target)
-		out, ok := e.findOutbound(tag)
-		if !ok {
-			if tag == "block" {
-				return nil, fmt.Errorf("blocked by rule: %s", target)
-			}
-			return net.DialTimeout("tcp", target, 8*time.Second)
-		}
-		switch out.Type {
-		case "block":
-			return nil, fmt.Errorf("blocked by outbound %q: %s", out.Tag, target)
-		case "direct":
-			return net.DialTimeout("tcp", target, 8*time.Second)
-		case "kpp":
-			sess, err := e.getOrDialKPP(out)
-			if err != nil {
-				return nil, err
-			}
-			return sess.OpenTCP(target)
-		case "ss", "shadowsocks", "anytls", "tuic", "hysteria2", "hy2":
-			ob, ok := e.outbounds[out.Tag]
-			if !ok {
-				return nil, fmt.Errorf("outbound %q not initialized", out.Tag)
-			}
-			return ob.DialTCP(context.Background(), target)
-		default:
-			return nil, fmt.Errorf("unsupported outbound type %q", out.Type)
-		}
+func (e *Engine) dialTCPTarget(target string) (io.ReadWriteCloser, error) {
+	host, portStr, err := net.SplitHostPort(target)
+	if err != nil {
+		host = target
 	}
+	var port uint16
+	if portStr != "" {
+		_, _ = fmt.Sscanf(portStr, "%d", &port)
+	}
+	return e.dialTCPMeta(ruleset.MatchMeta{Host: host, Port: port, Network: "tcp"})
+}
 
-	openUDP := func() (inbound.UDPHandler, error) {
-		tag := e.cfg.Route.Final
-		out, ok := e.findOutbound(tag)
-		if !ok || out.Type == "direct" || out.Type == "block" {
-			for _, cand := range e.cfg.Outbounds {
-				if cand.Type != "direct" && cand.Type != "block" {
-					out = cand
-					ok = true
-					break
-				}
-			}
+func (e *Engine) dialTCPMeta(meta ruleset.MatchMeta) (io.ReadWriteCloser, error) {
+	if meta.Network == "" {
+		meta.Network = "tcp"
+	}
+	target := meta.Host
+	if meta.Port > 0 {
+		target = net.JoinHostPort(meta.Host, fmt.Sprintf("%d", meta.Port))
+	}
+	tag := e.rt.MatchMeta(meta)
+	out, ok := e.findOutbound(tag)
+	if !ok {
+		if tag == "block" {
+			return nil, fmt.Errorf("blocked by rule: %s", target)
 		}
-		if !ok {
-			return nil, errors.New("no proxy outbound configured for UDP relay")
+		return net.DialTimeout("tcp", target, 8*time.Second)
+	}
+	switch out.Type {
+	case "block":
+		return nil, fmt.Errorf("blocked by outbound %q: %s", out.Tag, target)
+	case "direct":
+		return net.DialTimeout("tcp", target, 8*time.Second)
+	case "kpp":
+		sess, err := e.getOrDialKPP(out)
+		if err != nil {
+			return nil, err
 		}
-		if out.Type == "kpp" {
-			sess, err := e.getOrDialKPP(out)
-			if err != nil {
-				return nil, err
-			}
-			return sess.OpenUDP()
-		}
+		return sess.OpenTCP(target)
+	case "ss", "shadowsocks", "anytls", "tuic", "hysteria2", "hy2":
 		ob, ok := e.outbounds[out.Tag]
 		if !ok {
-			return nil, fmt.Errorf("outbound %q not initialized for UDP", out.Tag)
+			return nil, fmt.Errorf("outbound %q not initialized", out.Tag)
 		}
-		return ob.OpenUDP(context.Background())
+		return ob.DialTCP(context.Background(), target)
+	default:
+		return nil, fmt.Errorf("unsupported outbound type %q", out.Type)
 	}
+}
 
-	srv := inbound.NewMixedServer(in.Listen, dialTCP, openUDP)
+func (e *Engine) openUDP() (inbound.UDPHandler, error) {
+	tag := e.cfg.Route.Final
+	out, ok := e.findOutbound(tag)
+	if !ok || out.Type == "direct" || out.Type == "block" {
+		for _, cand := range e.cfg.Outbounds {
+			if cand.Type != "direct" && cand.Type != "block" {
+				out = cand
+				ok = true
+				break
+			}
+		}
+	}
+	if !ok {
+		return nil, errors.New("no proxy outbound configured for UDP relay")
+	}
+	if out.Type == "kpp" {
+		sess, err := e.getOrDialKPP(out)
+		if err != nil {
+			return nil, err
+		}
+		return sess.OpenUDP()
+	}
+	ob, ok := e.outbounds[out.Tag]
+	if !ok {
+		return nil, fmt.Errorf("outbound %q not initialized for UDP", out.Tag)
+	}
+	return ob.OpenUDP(context.Background())
+}
+
+func (e *Engine) startMixedInbound(in config.Inbound) (string, error) {
+	srv := inbound.NewMixedServer(in.Listen, e.dialTCPTarget, e.openUDP)
 	addr, err := srv.Listen()
 	if err != nil {
 		return "", err

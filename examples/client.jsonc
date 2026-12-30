@@ -1,9 +1,33 @@
-// Kwik Client Configuration (JSONC) — Route A-Lite Multi-Protocol
+// Kwik Client Configuration (JSONC) — Route A-Lite Multi-Protocol + TUN + SRS + KTP/1
 // Supports: KPP/1 (TLS/uTLS/REALITY + QUIC/H3 auto), Shadowsocks (AEAD & 2022),
-//           AnyTLS v2 (TLS/uTLS/REALITY), TUIC v5 (QUIC), and Hysteria2 (QUIC/H3).
+//           AnyTLS v2 (TLS/uTLS/REALITY), TUIC v5 (QUIC), Hysteria2 (QUIC/H3),
+//           pure-Go TUN + Fake-IP DNS, binary .srs rule-sets, and embedded Kwikr (KTP/1).
 {
   "mode": "client",
   "log_level": "info",
+
+  // Optional pure-Go Fake-IP DNS (auto-enabled whenever a "tun" inbound is configured)
+  "dns": {
+    "fakeip_enabled": false,
+    "fakeip_cidr": "198.18.0.0/15",
+    "upstream": "223.5.5.5:53",
+    "direct_domains": ["local", "lan"]
+  },
+
+  // Optional embedded Kwikr (KTP/1) Hub + always-on headless EdgePeer (LAN Drive / Inbox / WOL / /tcp)
+  "kwikr": {
+    "enabled": false,
+    "listen": "127.0.0.1:8787",
+    "name": "Kwik Edge Node",
+    "join_lan": true,
+    "spaces": [],
+    "drive_dir": "",
+    "drive_writable": false,
+    "inbox_dir": "",
+    "auto_accept_inbox": false,
+    "route_via_kwik": false,
+    "wol_hosts": []
+  },
 
   "inbounds": [
     {
@@ -11,6 +35,19 @@
       "type": "mixed",
       "listen": "127.0.0.1:7890"
     }
+    // Pure-Go Linux TUN inbound (requires CAP_NET_ADMIN / root)
+    /*
+    ,
+    {
+      "tag": "tun-in",
+      "type": "tun",
+      "interface_name": "kwik0",
+      "inet4_address": "172.19.0.1/30",
+      "mtu": 1500,
+      "auto_route": true,
+      "sniff": true
+    }
+    */
   ],
 
   "outbounds": [
@@ -96,6 +133,24 @@
   ],
 
   "route": {
+    // External rule-sets: transparent proxy binary .srs (v1-v3), Clash/Surge .list, or JSONC source
+    "rule_set": [
+      /*
+      {
+        "tag": "geosite-cn",
+        "type": "local",
+        "format": "binary",
+        "path": "./rules/geosite-cn.srs"
+      },
+      {
+        "tag": "geoip-cn",
+        "type": "remote",
+        "format": "binary",
+        "url": "https://example.com/rules/geoip-cn.srs",
+        "cache_path": "./rules/geoip-cn.srs"
+      }
+      */
+    ],
     "rules": [
       { "ip_cidr": ["127.0.0.0/8", "10.0.0.0/8", "192.168.0.0/16"], "outbound": "direct" },
       { "domain_suffix": ["local", "lan"], "outbound": "direct" },

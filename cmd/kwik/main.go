@@ -12,11 +12,12 @@ import (
 	"github.com/psprt/kwik/pkg/config"
 	"github.com/psprt/kwik/pkg/engine"
 	"github.com/psprt/kwik/pkg/kpp"
+	"github.com/psprt/kwik/pkg/ruleset"
 	"github.com/psprt/kwik/pkg/sub"
 	"github.com/psprt/kwik/pkg/transport"
 )
 
-const version = "0.3.0-m3 (Route A-Lite · KPP/1 + SS/2022 + AnyTLS + TUIC v5 + Hysteria2)"
+const version = "0.4.0-m4 (Route A-Lite · KPP/1 + SS/2022 + AnyTLS + TUIC v5 + Hysteria2 + TUN + SRS + KTP/1)"
 
 func main() {
 	if len(os.Args) < 2 {
@@ -76,6 +77,17 @@ func main() {
 			log.Fatalf("quick URI error: %v", err)
 		}
 		runEngine(cfg)
+	case "ruleset-info":
+		if len(os.Args) < 3 {
+			log.Fatal("usage: kwik ruleset-info <path.srs|.list|.jsonc>")
+		}
+		rs, err := ruleset.LoadFile(os.Args[2], "")
+		if err != nil {
+			log.Fatalf("load rule-set failed: %v", err)
+		}
+		st := rs.Stats()
+		fmt.Printf("format=%s version=%d rules=%d domains=%d ip_ranges=%d keywords=%d regexes=%d\n",
+			st.Format, st.Version, st.Rules, st.Domains, st.IPRanges, st.Keywords, st.Regexes)
 	case "check":
 		fs := flag.NewFlagSet("check", flag.ExitOnError)
 		cfgPath := fs.String("c", "", "path to JSONC config file")
@@ -87,8 +99,9 @@ func main() {
 		if err != nil {
 			log.Fatalf("config invalid: %v", err)
 		}
-		fmt.Printf("OK: mode=%s inbounds=%d outbounds=%d rules=%d final=%s\n",
-			cfg.Mode, len(cfg.Inbounds), len(cfg.Outbounds), len(cfg.Route.Rules), cfg.Route.Final)
+		fmt.Printf("OK: mode=%s inbounds=%d outbounds=%d rule_sets=%d rules=%d final=%s kwikr=%v\n",
+			cfg.Mode, len(cfg.Inbounds), len(cfg.Outbounds), len(cfg.Route.RuleSets), len(cfg.Route.Rules), cfg.Route.Final,
+			cfg.Kwikr != nil && cfg.Kwikr.Enabled)
 	case "run":
 		fs := flag.NewFlagSet("run", flag.ExitOnError)
 		cfgPath := fs.String("c", "", "path to JSONC config file")
@@ -164,6 +177,7 @@ func printUsage() {
 	fmt.Println("  run -c <config.jsonc>          Start Kwik client or server")
 	fmt.Println("  quick -u <uri> [-l addr]       Start local mixed proxy straight from a node URI")
 	fmt.Println("  import-uri [-listen addr] <uri> Convert an airport URI into JSONC client config")
+	fmt.Println("  ruleset-info <file>            Inspect transparent proxy .srs / .list / .jsonc rule-set")
 	fmt.Println("  check -c <config.jsonc>        Validate JSONC configuration")
 	fmt.Println("  keygen                         Generate KPP/1 PSK + REALITY X25519 keypair")
 	fmt.Println("  parse-uri <uri>                Parse airport / KPP share URI")

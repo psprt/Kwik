@@ -23,3 +23,18 @@ For interoperating with existing Xray / transparent proxy / mihomo airport serve
 - **AnyTLS v2 (`anytls.go`)**: `sha256(password) || uint16BE(pad0Len) || pad0`, `cmdSettings(4)` with MD5 of padding scheme, `cmdSYN(1)` (`dataLen=0`) immediately followed by `SocksAddr` in first `cmdPSH(2)`, handles `cmdSYNACK(7)`, `cmdWaste(0)`, `cmdAlert(5)`, `cmdUpdatePaddingScheme(6)`, `cmdHeartRequest(8)`/`cmdHeartResponse(9)`, `cmdServerSettings(10)`, plus UoT v2 UDP relay.
 - **TUIC v5 (`tuic.go`)**: `Authenticate(0x00)` with RFC 5705 `ExportKeyingMaterial(string(uuid[16]), []byte(password), 32)`, `Connect(0x01)` with TUIC address encoding (`0x00` FQDN / `0x01` IPv4 / `0x02` IPv6 / `0xff` None), `Packet(0x02)` in `native` (datagram) or `quic` (uni-stream) modes with fragmentation, `Dissociate(0x03)`, and periodic `Heartbeat(0x04)`.
 - **Hysteria2 (`hysteria2.go`)**: HTTP/3 `POST https://hysteria/auth` (`Hysteria-Auth`, expects HTTP `233`), QUIC varint `0x401` TCP request stream, and fragmented QUIC datagram UDP relay.
+
+## 4. Pure-Go TUN, Fake-IP DNS, Sniffing & Rule-Sets (Milestone 4)
+
+- **Sniffer (`pkg/sniff`)**: Bounds-checked TLS ClientHello SNI parser (TCP record + raw QUIC CRYPTO frame), HTTP/1.x `Host` extractor, and RFC 9001 QUIC v1 Initial packet decryptor (HKDF-SHA256 + AES-128-ECB header protection + AES-128-GCM).
+- **Rule-Sets (`pkg/ruleset`)**: Byte-accurate pure-Go decoder/encoder for `transparent proxy` binary `.srs` v1–v3 (zlib + `uvarint` rules + succinct reversed-label domain trie + merged sorted IPv4/IPv6 interval tables with big-endian `uint64` count + AdGuard matcher + logical AND/OR/invert), plus Clash/Surge `.list` and JSONC source formats.
+- **Fake-IP DNS (`pkg/dns`)**: RFC 2544 pool (`198.18.0.0/15`) with bidirectional domain↔IPv4 ring mapping; synthesizes `A` (TTL 1s) and `AAAA` NODATA for proxied domains while forwarding direct domains upstream.
+- **TUN Stack (`pkg/tun`)**: `lean userspace TUN`-inspired lean pure-Go L3→stream engine (no gVisor). Handles Linux `/dev/net/tun` (`IFF_TUN | IFF_NO_PI`) and in-memory `PipeDevice` for unprivileged tests, with userspace TCP handshake/ACK/retransmission/FIN, NAT UDP session table, UDP `:53` DNS hijack, Fake-IP restoration, and SNI sniffing.
+
+## 5. Embedded Kwikr (`KTP/1`) Subsystem (`pkg/ktp`)
+
+Pure stdlib Go embedding of Kwikr's `KTP/1` edge daemon (distinct from a Layer-3 WireGuard mesh VPN like Tailscale):
+- Ephemeral P-256 ECDH + HKDF-SHA-256 + AES-256-GCM encrypted `KTP/1` signaling & `0x12` binary relay frames over `/ws`.
+- In-process headless `EdgePeer` (`/status`, `/wol`, LAN Drive, Drop-to-Home Inbox).
+- Optional SSRF-hardened `/tcp` WebSocket bridge that can route through Kwik's router when `route_via_kwik: true`.
+- `/api/health` and `/api/wol` HTTP endpoints in the same slim static binary.
