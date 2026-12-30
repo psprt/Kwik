@@ -19,6 +19,7 @@ type compiledRule struct {
 	invert    bool
 
 	ruleSets      []*ruleset.RuleSet
+	ruleSetTags   []string
 	networks      map[string]bool
 	protocols     map[string]bool
 	domainMatcher *ruleset.SuccinctDomainMatcher
@@ -28,6 +29,16 @@ type compiledRule struct {
 	ports         map[uint16]bool
 	portRanges    []ruleset.PortRange
 	outbound      string
+	summary       string
+}
+
+// ExplainResult describes which rule matched a target connection/packet.
+type ExplainResult struct {
+	Outbound    string `json:"outbound"`
+	Matched     bool   `json:"matched"`
+	RuleIndex   int    `json:"rule_index"` // -1 when falling through to final
+	RuleSummary string `json:"rule_summary"`
+	RuleSet     string `json:"rule_set,omitempty"`
 }
 
 // Router dispatches connections and packets to outbound tags using succinct domain tries,
@@ -87,6 +98,7 @@ func compileRule(r config.Rule, sets map[string]*ruleset.RuleSet) (compiledRule,
 			return compiledRule{}, fmt.Errorf("unknown rule_set %q", tag)
 		}
 		cr.ruleSets = append(cr.ruleSets, rs)
+		cr.ruleSetTags = append(cr.ruleSetTags, tag)
 	}
 	if len(r.Network) > 0 {
 		cr.networks = make(map[string]bool, len(r.Network))
@@ -138,66 +150,130 @@ func compileRule(r config.Rule, sets map[string]*ruleset.RuleSet) (compiledRule,
 		}
 		cr.portRanges = append(cr.portRanges, pr)
 	}
+	cr.summary = buildRuleSummary(r)
 	return cr, nil
 }
 
-func (cr *compiledRule) match(meta ruleset.MatchMeta) bool {
+func buildRuleSummary(r config.Rule) string {
+	var parts []string
+	if strings.EqualFold(r.Type, "logical") {
+		parts = append(parts, "logical:"+strings.ToLower(r.Mode))
+	}
+	if len(r.RuleSet) > 0 {
+		parts = append(parts, "rule_set="+strings.Join(r.RuleSet, ","))
+	}
+	if len(r.Domain) > 0 {
+		parts = append(parts, fmt.Sprintf("domain(%d)", len(r.Domain)))
+	}
+	if len(r.DomainSuffix) > 0 {
+		parts = append(parts, fmt.Sprintf("domain_suffix(%s)", strings.Join(limitStrings(r.DomainSuffix, 3), ",")))
+	}
+	if len(r.DomainKeyword) > 0 {
+		parts = append(parts, fmt.Sprintf("keyword(%s)", strings.Join(limitStrings(r.DomainKeyword, 3), ",")))
+	}
+	if len(r.DomainRegex) > 0 {
+		parts = append(parts, fmt.Sprintf("regex(%d)", len(r.DomainRegex)))
+	}
+	if len(r.IPCIDR) > 0 {
+		parts = append(parts, fmt.Sprintf("ip_cidr(%d)", len(r.IPCIDR)))
+	}
+	if len(r.Network) > 0 {
+		parts = append(parts, "net="+strings.Join(r.Network, ","))
+	}
+	if len(r.Protocol) > 0 {
+		parts = append(parts, "proto="+strings.Join(r.Protocol, ","))
+	}
+	if len(r.Port) > 0 {
+		parts = append(parts, fmt.Sprintf("port(%d)", len(r.Port)))
+	}
+	if len(r.PortRange) > 0 {
+		parts = append(parts, "port_range="+strings.Join(r.PortRange, ","))
+	}
+	if r.Invert {
+		parts = append(parts, "invert=true")
+	}
+	if len(parts) == 0 {
+		return "rule"
+	}
+	return strings.Join(parts, " ")
+}
+
+func limitStrings(xs []string, max int) []string {
+	if len(xs) <= max {
+		return xs
+	}
+	return append(append([]string(nil), xs[:max]...), "...")
+}
+
+func (cr *compiledRule) matchWithDetail(meta ruleset.MatchMeta) (bool, string) {
 	var ok bool
+	var hitRS string
 	if cr.isLogical {
 		if len(cr.children) == 0 {
 			ok = false
 		} else if cr.modeOr {
 			for i := range cr.children {
-				if cr.children[i].match(meta) {
+				m, rsTag := cr.children[i].matchWithDetail(meta)
+				if m {
 					ok = true
+					hitRS = rsTag
 					break
 				}
 			}
 		} else {
 			ok = true
 			for i := range cr.children {
-				if !cr.children[i].match(meta) {
+				m, rsTag := cr.children[i].matchWithDetail(meta)
+				if !m {
 					ok = false
+					hitRS = ""
 					break
+				}
+				if hitRS == "" && rsTag != "" {
+					hitRS = rsTag
 				}
 			}
 		}
 	} else {
-		ok = cr.matchDefault(meta)
+		ok, hitRS = cr.matchDefaultDetail(meta)
 	}
 	if cr.invert {
-		return !ok
+		return !ok, hitRS
 	}
-	return ok
+	return ok, hitRS
 }
 
-func (cr *compiledRule) matchDefault(meta ruleset.MatchMeta) bool {
+func (cr *compiledRule) matchDefaultDetail(meta ruleset.MatchMeta) (bool, string) {
 	hasAny := false
+	var hitRS string
 
 	if len(cr.networks) > 0 {
 		hasAny = true
 		if meta.Network == "" || !cr.networks[meta.Network] {
-			return false
+			return false, ""
 		}
 	}
 	if len(cr.protocols) > 0 {
 		hasAny = true
 		if meta.Protocol == "" || !cr.protocols[meta.Protocol] {
-			return false
+			return false, ""
 		}
 	}
 
 	if len(cr.ruleSets) > 0 {
 		hasAny = true
 		rsOK := false
-		for _, rs := range cr.ruleSets {
+		for i, rs := range cr.ruleSets {
 			if rs.Match(meta) {
 				rsOK = true
+				if i < len(cr.ruleSetTags) {
+					hitRS = cr.ruleSetTags[i]
+				}
 				break
 			}
 		}
 		if !rsOK {
-			return false
+			return false, ""
 		}
 	}
 
@@ -227,14 +303,14 @@ func (cr *compiledRule) matchDefault(meta ruleset.MatchMeta) bool {
 			}
 		}
 		if !domOK {
-			return false
+			return false, ""
 		}
 	}
 
 	if cr.ipSet != nil {
 		hasAny = true
 		if !meta.IP.IsValid() || !cr.ipSet.Contains(meta.IP) {
-			return false
+			return false, ""
 		}
 	}
 
@@ -255,11 +331,11 @@ func (cr *compiledRule) matchDefault(meta ruleset.MatchMeta) bool {
 			}
 		}
 		if !portOK {
-			return false
+			return false, ""
 		}
 	}
 
-	return hasAny
+	return hasAny, hitRS
 }
 
 // Match returns the selected outbound tag for target ("host:port").
@@ -286,6 +362,11 @@ func (rt *Router) Match(target string) string {
 
 // MatchMeta evaluates rules against full flow metadata (host, IP, port, network, protocol).
 func (rt *Router) MatchMeta(meta ruleset.MatchMeta) string {
+	return rt.ExplainMeta(meta).Outbound
+}
+
+// ExplainMeta evaluates rules and returns the exact matched rule index, rule-set tag, and summary.
+func (rt *Router) ExplainMeta(meta ruleset.MatchMeta) ExplainResult {
 	meta.Host = strings.ToLower(strings.TrimSuffix(meta.Host, "."))
 	meta.Network = strings.ToLower(meta.Network)
 	meta.Protocol = strings.ToLower(meta.Protocol)
@@ -295,9 +376,21 @@ func (rt *Router) MatchMeta(meta ruleset.MatchMeta) string {
 		}
 	}
 	for i := range rt.rules {
-		if rt.rules[i].match(meta) {
-			return rt.rules[i].outbound
+		ok, rsTag := rt.rules[i].matchWithDetail(meta)
+		if ok {
+			return ExplainResult{
+				Outbound:    rt.rules[i].outbound,
+				Matched:     true,
+				RuleIndex:   i,
+				RuleSummary: rt.rules[i].summary,
+				RuleSet:     rsTag,
+			}
 		}
 	}
-	return rt.final
+	return ExplainResult{
+		Outbound:    rt.final,
+		Matched:     false,
+		RuleIndex:   -1,
+		RuleSummary: "final fallback",
+	}
 }

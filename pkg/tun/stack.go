@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/psprt/kwik/pkg/dns"
@@ -23,7 +24,17 @@ const (
 	tcpRTO            = 200 * time.Millisecond
 	tcpMaxRetries     = 5
 	udpIdleTimeout    = 60 * time.Second
+	tcpHalfOpenTTL    = 15 * time.Second
+	tcpIdleTimeout    = 120 * time.Second
 )
+
+// TUNStats reports live counters from Kwik's pure-Go TUN stack.
+type TUNStats struct {
+	ActiveTCP   int    `json:"active_tcp"`
+	ActiveUDP   int    `json:"active_udp"`
+	DNSQueries  uint64 `json:"dns_queries"`
+	DroppedIPv6 uint64 `json:"dropped_ipv6"`
+}
 
 // StackOptions configures Kwik's lean pure-Go L3 TUN TCP/UDP stack (zero gVisor dependency).
 type StackOptions struct {
@@ -58,6 +69,21 @@ type Stack struct {
 	closed   bool
 	done     chan struct{}
 	wg       sync.WaitGroup
+
+	dnsQueries  atomic.Uint64
+	droppedIPv6 atomic.Uint64
+}
+
+// Stats returns live flow counts and packet counters.
+func (s *Stack) Stats() TUNStats {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return TUNStats{
+		ActiveTCP:   len(s.tcpFlows),
+		ActiveUDP:   len(s.udpNAT),
+		DNSQueries:  s.dnsQueries.Load(),
+		DroppedIPv6: s.droppedIPv6.Load(),
+	}
 }
 
 // NewStack creates a new TUN userspace TCP/UDP stack.
@@ -132,8 +158,9 @@ func (s *Stack) readLoop() {
 		}
 		ipPkt, ver, err := ParseIPv4(buf[:n])
 		if err != nil {
-			// Gracefully ignore IPv6 or malformed packets for now.
-			_ = ver
+			if ver == 6 {
+				s.droppedIPv6.Add(1)
+			}
 			continue
 		}
 		switch ipPkt.Proto {
@@ -171,7 +198,8 @@ func (s *Stack) reapLoop() {
 		case <-s.done:
 			return
 		case now := <-tk.C:
-			var stale []*udpSession
+			var staleUDP []*udpSession
+			var staleTCP []*tcpFlow
 			s.mu.Lock()
 			for k, u := range s.udpNAT {
 				u.mu.Lock()
@@ -179,12 +207,25 @@ func (s *Stack) reapLoop() {
 				u.mu.Unlock()
 				if idle {
 					delete(s.udpNAT, k)
-					stale = append(stale, u)
+					staleUDP = append(staleUDP, u)
+				}
+			}
+			for k, f := range s.tcpFlows {
+				f.mu.Lock()
+				age := now.Sub(f.lastActivity)
+				isStale := (!f.established && age > tcpHalfOpenTTL) || age > tcpIdleTimeout
+				f.mu.Unlock()
+				if isStale {
+					delete(s.tcpFlows, k)
+					staleTCP = append(staleTCP, f)
 				}
 			}
 			s.mu.Unlock()
-			for _, u := range stale {
+			for _, u := range staleUDP {
 				u.close()
+			}
+			for _, f := range staleTCP {
+				f.abort()
 			}
 		}
 	}
@@ -193,6 +234,7 @@ func (s *Stack) reapLoop() {
 func (s *Stack) handleUDP(srcIP, dstIP [4]byte, srcPort, dstPort uint16, payload []byte) {
 	// Intercept DNS port 53 directly into Kwik's pure-Go Fake-IP DNS server.
 	if dstPort == 53 && s.opts.DNS != nil {
+		s.dnsQueries.Add(1)
 		go func() {
 			resp, err := s.opts.DNS.HandlePacket(payload)
 			if err != nil || len(resp) == 0 {
@@ -355,11 +397,12 @@ type tcpFlow struct {
 	sndNxt    uint32
 	sndUna    uint32
 	peerMSS   int
-	established bool
-	peerFIN   bool
-	localFIN  bool
-	aborted   bool
-	closed    bool
+	established  bool
+	peerFIN      bool
+	localFIN     bool
+	aborted      bool
+	closed       bool
+	lastActivity time.Time
 
 	rxBuf     bytes.Buffer
 	rxCond    *sync.Cond
@@ -409,14 +452,15 @@ func (s *Stack) handleTCP(srcIP, dstIP [4]byte, hdr TCPHeader) {
 			mss = 536
 		}
 		f = &tcpFlow{
-			stack:     s,
-			key:       key,
-			rcvNxt:    hdr.Seq + 1,
-			sndUna:    iss,
-			sndNxt:    iss + 1,
-			peerMSS:   mss,
-			ackNotify: make(chan struct{}, 1),
-			retxStop:  make(chan struct{}),
+			stack:        s,
+			key:          key,
+			rcvNxt:       hdr.Seq + 1,
+			sndUna:       iss,
+			sndNxt:       iss + 1,
+			peerMSS:      mss,
+			lastActivity: time.Now(),
+			ackNotify:    make(chan struct{}, 1),
+			retxStop:     make(chan struct{}),
 		}
 		f.rxCond = sync.NewCond(&f.mu)
 		s.tcpFlows[key] = f
@@ -444,6 +488,7 @@ func (f *tcpFlow) onSegment(hdr TCPHeader) {
 		f.mu.Unlock()
 		return
 	}
+	f.lastActivity = time.Now()
 
 	// Process ACK advances
 	if hdr.Flags&TCPACK != 0 {
@@ -563,6 +608,7 @@ func (f *tcpFlow) Write(p []byte) (int, error) {
 			f.mu.Unlock()
 			return total, errors.New("tcp flow closed")
 		}
+		f.lastActivity = time.Now()
 		mss := f.peerMSS
 		chunkLen := len(p)
 		if chunkLen > mss {

@@ -16,12 +16,14 @@ import (
 	"github.com/psprt/kwik/pkg/config"
 	"github.com/psprt/kwik/pkg/engine"
 	"github.com/psprt/kwik/pkg/kpp"
+	"github.com/psprt/kwik/pkg/mcp"
+	"github.com/psprt/kwik/pkg/nlrule"
 	"github.com/psprt/kwik/pkg/ruleset"
 	"github.com/psprt/kwik/pkg/sub"
 	"github.com/psprt/kwik/pkg/transport"
 )
 
-const version = "0.4.0-alpha.1 (Route A-Lite · KPP/1 + SS/2022 + AnyTLS + TUIC v5 + Hysteria2 + TUN + SRS + KTP/1)"
+const version = "0.5.0-alpha.1 (Route A-Lite · KPP/1 + Multi-Protocol + TUN + SRS + KTP/1 + MCP + Sandbox)"
 
 func main() {
 	if len(os.Args) < 2 {
@@ -132,6 +134,58 @@ func main() {
 		if !res.OK {
 			os.Exit(1)
 		}
+	case "nl-rule":
+		if len(os.Args) < 3 {
+			log.Fatal(`usage: kwik nl-rule "<intent>"`)
+		}
+		res, err := nlrule.Compile(os.Args[2])
+		if err != nil {
+			log.Fatalf("nl-rule failed: %v", err)
+		}
+		fmt.Printf("// %s\n%s\n", res.Summary, res.JSONC)
+	case "sub-import":
+		fs := flag.NewFlagSet("sub-import", flag.ExitOnError)
+		listen := fs.String("listen", "127.0.0.1:10810", "local mixed inbound listen address")
+		_ = fs.Parse(os.Args[2:])
+		if fs.NArg() < 1 {
+			log.Fatal("usage: kwik sub-import [-listen 127.0.0.1:10810] <subscription-url>")
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		nodes, err := sub.FetchSubscription(ctx, fs.Arg(0), 15*time.Second)
+		if err != nil {
+			log.Fatalf("fetch subscription failed: %v", err)
+		}
+		cfg, err := sub.BuildClientConfigFromNodes(nodes, *listen)
+		if err != nil {
+			log.Fatalf("build config failed: %v", err)
+		}
+		b, _ := json.MarshalIndent(cfg, "", "  ")
+		fmt.Println(string(b))
+	case "mcp":
+		fs := flag.NewFlagSet("mcp", flag.ExitOnError)
+		cfgPath := fs.String("c", "", "path to JSONC config file")
+		_ = fs.Parse(os.Args[2:])
+		if *cfgPath == "" {
+			log.Fatal("usage: kwik mcp -c <config.jsonc>")
+		}
+		// Never write logs to stdout in stdio MCP mode.
+		log.SetOutput(os.Stderr)
+		cfg, err := config.LoadFile(*cfgPath)
+		if err != nil {
+			log.Fatalf("load config: %v", err)
+		}
+		eng, err := engine.New(cfg)
+		if err != nil {
+			log.Fatalf("init engine: %v", err)
+		}
+		defer eng.Close()
+		srv := mcp.NewServer(eng)
+		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer cancel()
+		if err := srv.ServeStdio(ctx, os.Stdin, os.Stdout); err != nil && ctx.Err() == nil {
+			log.Fatalf("mcp server error: %v", err)
+		}
 	case "ruleset-info":
 		if len(os.Args) < 3 {
 			log.Fatal("usage: kwik ruleset-info <path.srs|.list|.jsonc>")
@@ -233,6 +287,9 @@ func printUsage() {
 	fmt.Println("  test (-c cfg | -u uri) [opts]  Probe outbound latency/IP or test route match")
 	fmt.Println("  quick -u <uri> [-l addr]       Start local mixed proxy straight from a node URI (default :10810)")
 	fmt.Println("  import-uri [-listen addr] <uri> Convert an airport URI into JSONC client config")
+	fmt.Println("  mcp -c <config.jsonc>          Run zero-dependency stdio MCP control server")
+	fmt.Println("  nl-rule \"<intent>\"             Compile natural-language intent into a JSONC route rule")
+	fmt.Println("  sub-import [-listen addr] <url> Fetch subscription URL and emit JSONC with sticky urltest")
 	fmt.Println("  ruleset-info <file>            Inspect transparent proxy .srs / .list / .jsonc rule-set")
 	fmt.Println("  check -c <config.jsonc>        Validate JSONC configuration")
 	fmt.Println("  keygen                         Generate KPP/1 PSK + REALITY X25519 keypair")

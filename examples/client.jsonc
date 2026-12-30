@@ -6,8 +6,18 @@
   "mode": "client",
   "log_level": "info",
 
-  // Optional local HTTP control & test API (/health, /match, /probe)
+  // Optional local HTTP control, test & MCP API (/health, /explain, /probe, /select, /nl-rule, /sandbox/audit, /mcp)
   "api_listen": "127.0.0.1:10811",
+
+  // Optional isolated proxy inbound for local AI agents (blocks private/RFC1918/metadata IPs)
+  "agent_sandbox": {
+    "enabled": false,
+    "listen": "127.0.0.1:10815",
+    "block_private": true,
+    "allowed_presets": ["openai", "anthropic", "github"],
+    "allowed_domains": [],
+    "outbound": "kpp-auto"
+  },
 
   // Optional pure-Go Fake-IP DNS (auto-enabled whenever a "tun" inbound is configured)
   "dns": {
@@ -132,7 +142,19 @@
     */
 
     { "tag": "direct", "type": "direct" },
-    { "tag": "block",  "type": "block"  }
+    { "tag": "block",  "type": "block"  },
+
+    // Optional sticky outbound group (keeps AI API/SSE sessions pinned to one healthy exit IP)
+    /*
+    {
+      "tag": "auto",
+      "type": "urltest",
+      "outbounds": ["kpp-auto", "direct"],
+      "url": "http://cp.cloudflare.com/generate_204",
+      "interval_sec": 300,
+      "sticky_ttl_sec": 600
+    }
+    */
   ],
 
   "route": {

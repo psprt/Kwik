@@ -1,8 +1,12 @@
 package sub
 
 import (
+	"context"
 	"encoding/base64"
+	"net/http"
+	"net/http/httptest"
 	"testing"
+	"time"
 )
 
 func TestParseURIsAndSubscription(t *testing.T) {
@@ -60,5 +64,30 @@ func TestParseURIsAndSubscription(t *testing.T) {
 	list, err := ParseSubscription(b64)
 	if err != nil || len(list) != 5 {
 		t.Fatalf("expected 5 nodes from base64 sub, got %d err=%v", len(list), err)
+	}
+}
+
+func TestFetchSubscriptionAndBuildConfig(t *testing.T) {
+	lines := "anytls://pw@any.example.com:443?sni=www.microsoft.com&fp=chrome#HK-AnyTLS\n" +
+		"tuic://123e4567-e89b-12d3-a456-426614174000:tpw@tuic.example.com:443?sni=tuic.example.com#SG-TUIC\n"
+	blob := base64.StdEncoding.EncodeToString([]byte(lines))
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(blob))
+	}))
+	defer srv.Close()
+
+	nodes, err := FetchSubscription(context.Background(), srv.URL, 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(nodes) != 2 {
+		t.Fatalf("expected 2 nodes, got %d", len(nodes))
+	}
+	cfg, err := BuildClientConfigFromNodes(nodes, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Inbounds[0].Listen != "127.0.0.1:10810" || cfg.APIListen != "127.0.0.1:10811" || cfg.Route.Final != "auto" {
+		t.Fatalf("unexpected built config: %+v", cfg)
 	}
 }

@@ -1,51 +1,89 @@
 <!DOCTYPE html>
-<html lang="zh-CN" data-theme="dark">
+<html lang="zh-CN" data-theme="light">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Kwik 文档 · v0.4.0-alpha.1</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>Kwik — 轻量纯 Go 多协议代理与 AI 互联内核文档</title>
+  <meta name="description" content="Kwik (v0.5.0-alpha.1) 官方文档：Route A-Lite 纯 Go 内核，原生 KPP/1 双外层协议、TUN + Fake-IP、.srs 二进制规则集、内嵌 Kwikr KTP/1、MCP 控制面、自然语言规则编译与 AI Agent 沙箱。" />
+  <meta property="og:title" content="Kwik — Pure-Go Proxy & AI Connectivity Kernel" />
+  <meta property="og:description" content="KPP/1 · Shadowsocks 2022 · AnyTLS v2 · TUIC v5 · Hysteria2 · TUN · .srs · KTP/1 · MCP · Agent Sandbox" />
+  <meta name="theme-color" id="metaTheme" content="#F7F6F2" />
+  <link rel="icon" type="image/svg+xml" href="favicon.svg" />
+  <script>
+    (function () {
+      try {
+        var s = localStorage.getItem('kwik_docs_theme');
+        var d = s ? s === 'dark' : window.matchMedia('(prefers-color-scheme: dark)').matches;
+        document.documentElement.setAttribute('data-theme', d ? 'dark' : 'light');
+        var m = document.getElementById('metaTheme');
+        if (m) m.setAttribute('content', d ? '#0B0D12' : '#F7F6F2');
+      } catch (_) {}
+    })();
+  </script>
   <link rel="stylesheet" href="style.css" />
 </head>
 <body>
+  <div class="bg-grid" aria-hidden="true"></div>
+
   <header class="topbar">
-    <div class="topbar-left">
-      <button class="icon-btn mobile-only" id="menuToggle" aria-label="菜单">
-        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
-      </button>
-      <a class="brand" href="#overview-intro">
-        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round">
-          <path d="M13 2L4 14h7l-1 8 10-12h-7l0-8z"/>
-        </svg>
-        <span>kwik</span>
-      </a>
-      <span class="ver-badge">v0.4.0-alpha.1</span>
-    </div>
-    <div class="topbar-center">
-      <div class="search-wrap">
-        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
-        <input id="searchInput" type="search" placeholder="搜索文档（如 10810、srs、tun、ktp）…" autocomplete="off" />
+    <div class="top-inner">
+      <div class="top-left">
+        <button class="icon-btn mobile-only" id="menuBtn" type="button" aria-label="展开导航">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+        </button>
+        <a class="brand" href="#overview">
+          <img src="icon.svg" alt="Kwik logo" class="brand-logo" width="26" height="26" />
+          <span class="brand-name">Kwik</span>
+        </a>
+        <span class="pill-ver">v0.5.0-alpha.1</span>
       </div>
-    </div>
-    <div class="topbar-right">
-      <button class="icon-btn" id="themeToggle" title="切换深/浅色主题">
-        <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>
+
+      <button class="search-trigger" id="searchTrigger" type="button" aria-label="搜索文档">
+        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+        <span>搜索文档、端口、协议或 CLI…</span>
+        <kbd>⌘K</kbd>
       </button>
+
+      <div class="top-right">
+        <a class="nav-pill" href="https://github.com/psprt/Kwik" target="_blank" rel="noopener noreferrer">GitHub</a>
+        <a class="nav-pill subtle" href="https://github.com/psprt/Kwik/releases" target="_blank" rel="noopener noreferrer">Releases</a>
+        <button class="icon-btn" id="themeBtn" type="button" title="切换深/浅色主题" aria-label="切换主题">
+          <svg class="ico-moon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+          <svg class="ico-sun" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/></svg>
+        </button>
+      </div>
     </div>
   </header>
 
-  <div class="layout">
-    <aside class="sidebar" id="sidebar"></aside>
-    <main class="content-wrap">
-      <article class="doc" id="docContent"></article>
-      <footer class="doc-footer">
-        <span>Kwik Route A-Lite · Pure Go · 本地文档草稿（未推送）</span>
-        <span>版本号保持 0.x 内测迭代</span>
-      </footer>
+  <div class="shell">
+    <aside class="rail" id="rail" aria-label="文档目录"></aside>
+
+    <main class="stage">
+      <div class="article-shell">
+        <article class="doc" id="docView"></article>
+        <footer class="doc-foot">
+          <span><strong>Kwik</strong> · Route A-Lite Pure Go · 单二进制 Client / Server 一体</span>
+          <span>内测阶段持续迭代于 0.x（Alpha → Beta）</span>
+        </footer>
+      </div>
     </main>
-    <aside class="toc" id="tocNav">
-      <div class="toc-title">本页目录</div>
+
+    <aside class="toc" aria-label="本页目录">
+      <div class="toc-head">ON THIS PAGE</div>
       <ul id="tocList"></ul>
     </aside>
+  </div>
+
+  <!-- Cmd/Ctrl+K Search Palette -->
+  <div class="palette-backdrop" id="palette" hidden>
+    <div class="palette-box" role="dialog" aria-modal="true" aria-label="搜索 Kwik 文档">
+      <div class="palette-input-row">
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+        <input id="paletteInput" type="search" placeholder="输入关键词，例如：10810、MCP、沙箱、nl-rule、REALITY…" autocomplete="off" />
+        <button class="kbd-close" id="paletteClose" type="button">ESC</button>
+      </div>
+      <div class="palette-results" id="paletteResults"></div>
+    </div>
   </div>
 
   <script src="app.js"></script>

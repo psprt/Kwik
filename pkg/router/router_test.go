@@ -73,4 +73,13 @@ func TestRouterWithSRSRuleSetAndLogicalRules(t *testing.T) {
 	if got := rt.Match("sub.doubleclick.net:443"); got != "block" {
 		t.Fatalf("Match doubleclick = %q, want block", got)
 	}
+
+	expRS := rt.ExplainMeta(ruleset.MatchMeta{Host: "www.qq.cn", Port: 443, Network: "tcp"})
+	if !expRS.Matched || expRS.RuleIndex != 0 || expRS.RuleSet != "cn" || expRS.Outbound != "direct" {
+		t.Fatalf("unexpected ExplainMeta for rule_set: %+v", expRS)
+	}
+	expFinal := rt.ExplainMeta(ruleset.MatchMeta{Host: "example.org", Port: 443})
+	if expFinal.Matched || expFinal.RuleIndex != -1 || expFinal.Outbound != "proxy" {
+		t.Fatalf("unexpected ExplainMeta for final: %+v", expFinal)
+	}
 }

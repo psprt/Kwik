@@ -11,14 +11,33 @@ import (
 
 // Config represents the top-level JSONC configuration for Kwik.
 type Config struct {
-	Mode      string       `json:"mode"`                 // "client" or "server"
-	LogLevel  string       `json:"log_level"`            // "debug", "info", "warn", "error"
-	APIListen string       `json:"api_listen,omitempty"` // optional control/test HTTP API (e.g. "127.0.0.1:10811")
-	DNS       *DNSConfig   `json:"dns,omitempty"`
-	Kwikr     *KwikrConfig `json:"kwikr,omitempty"`
-	Inbounds  []Inbound    `json:"inbounds"`
-	Outbounds []Outbound   `json:"outbounds"`
-	Route     Route        `json:"route"`
+	Mode         string              `json:"mode"`                    // "client" or "server"
+	LogLevel     string              `json:"log_level"`               // "debug", "info", "warn", "error"
+	APIListen    string              `json:"api_listen,omitempty"`    // optional control/test/MCP HTTP API (e.g. "127.0.0.1:10811")
+	AgentSandbox *AgentSandboxConfig `json:"agent_sandbox,omitempty"` // isolated proxy inbound for local AI agents
+	DNS          *DNSConfig          `json:"dns,omitempty"`
+	Kwikr        *KwikrConfig        `json:"kwikr,omitempty"`
+	Inbounds     []Inbound           `json:"inbounds"`
+	Outbounds    []Outbound          `json:"outbounds"`
+	Route        Route               `json:"route"`
+}
+
+// AgentSandboxConfig runs an isolated mixed proxy inbound for local AI agents (e.g. Claude Code / MCP).
+type AgentSandboxConfig struct {
+	Enabled        bool     `json:"enabled"`
+	Listen         string   `json:"listen,omitempty"`          // defaults to "127.0.0.1:10815"
+	BlockPrivate   *bool    `json:"block_private,omitempty"`   // defaults to true when enabled
+	AllowedDomains []string `json:"allowed_domains,omitempty"` // optional suffix allowlist
+	AllowedPresets []string `json:"allowed_presets,omitempty"` // e.g. ["openai", "anthropic", "github"]
+	Outbound       string   `json:"outbound,omitempty"`        // defaults to route.final
+}
+
+// ShouldBlockPrivate returns whether private/loopback/metadata IPs are blocked (defaults true).
+func (a *AgentSandboxConfig) ShouldBlockPrivate() bool {
+	if a == nil || a.BlockPrivate == nil {
+		return true
+	}
+	return *a.BlockPrivate
 }
 
 // DNSConfig configures the pure-Go Fake-IP DNS resolver used by TUN and routing.
@@ -92,8 +111,9 @@ type Inbound struct {
 	Sniff         bool   `json:"sniff,omitempty"`
 }
 
-// Outbound configures an upstream dialer:
-// "kpp", "ss"/"shadowsocks", "anytls", "tuic", "hysteria2"/"hy2", "direct", or "block".
+// Outbound configures an upstream dialer or routing group:
+// "kpp", "ss"/"shadowsocks", "anytls", "tuic", "hysteria2"/"hy2",
+// "selector", "fallback", "urltest", "direct", or "block".
 type Outbound struct {
 	Tag           string        `json:"tag"`
 	Type          string        `json:"type"`
@@ -112,6 +132,13 @@ type Outbound struct {
 	WSHost        string        `json:"ws_host,omitempty"`
 	Insecure      bool          `json:"insecure,omitempty"`
 	Reality       RealityConfig `json:"reality,omitempty"`
+
+	// Group fields (type == "selector" | "fallback" | "urltest")
+	Outbounds    []string `json:"outbounds,omitempty"`
+	Default      string   `json:"default,omitempty"`
+	URL          string   `json:"url,omitempty"`
+	IntervalSec  int      `json:"interval_sec,omitempty"`
+	StickyTTLSec int      `json:"sticky_ttl_sec,omitempty"`
 }
 
 // Route configures rule-based traffic dispatch and optional external rule-sets.
@@ -315,8 +342,8 @@ func (c *Config) Validate() error {
 	if c.Mode != "client" && c.Mode != "server" {
 		return fmt.Errorf("mode must be \"client\" or \"server\", got %q", c.Mode)
 	}
-	if len(c.Inbounds) == 0 && (c.Kwikr == nil || !c.Kwikr.Enabled) {
-		return errors.New("at least one inbound (or enabled kwikr section) is required")
+	if len(c.Inbounds) == 0 && (c.Kwikr == nil || !c.Kwikr.Enabled) && (c.AgentSandbox == nil || !c.AgentSandbox.Enabled) {
+		return errors.New("at least one inbound (or enabled kwikr / agent_sandbox section) is required")
 	}
 	if c.DNS != nil && c.DNS.FakeIPCIDR != "" {
 		if _, err := netip.ParsePrefix(c.DNS.FakeIPCIDR); err != nil {
@@ -390,10 +417,32 @@ func (c *Config) Validate() error {
 			if o.Server == "" {
 				return fmt.Errorf("outbound %q (hysteria2): server is required", o.Tag)
 			}
+		case "selector", "fallback", "urltest":
+			if len(o.Outbounds) == 0 {
+				return fmt.Errorf("outbound %q (%s): outbounds list cannot be empty", o.Tag, oType)
+			}
 		case "direct", "block":
 		default:
 			return fmt.Errorf("outbound %q: unsupported type %q", o.Tag, o.Type)
 		}
+	}
+
+	// Validate outbound group member references after all tags are collected.
+	for _, o := range c.Outbounds {
+		switch strings.ToLower(o.Type) {
+		case "selector", "fallback", "urltest":
+			for _, m := range o.Outbounds {
+				if !outTags[m] {
+					return fmt.Errorf("outbound %q (%s): member %q not found", o.Tag, o.Type, m)
+				}
+			}
+			if o.Default != "" && !outTags[o.Default] {
+				return fmt.Errorf("outbound %q (%s): default %q not found", o.Tag, o.Type, o.Default)
+			}
+		}
+	}
+	if c.AgentSandbox != nil && c.AgentSandbox.Enabled && c.AgentSandbox.Outbound != "" && len(outTags) > 0 && !outTags[c.AgentSandbox.Outbound] {
+		return fmt.Errorf("agent_sandbox.outbound %q not found", c.AgentSandbox.Outbound)
 	}
 
 	inTags := make(map[string]bool)

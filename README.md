@@ -2,7 +2,7 @@
 
 Lightweight, self-owned multi-protocol proxy engine in pure Go (`CGO_ENABLED=0`), designed around **KPP/1** (Kwik Proxy Protocol v1) with **Route A-Lite** compatibility for mainstream airport protocols.
 
-## Supported Protocols & Subsystems (v0.4.0-alpha.1)
+## Supported Protocols & Subsystems (v0.5.0-alpha.1)
 
 | Protocol | Transport Composition | TCP | UDP | Notes |
 | :--- | :--- | :---: | :---: | :--- |
@@ -14,6 +14,7 @@ Lightweight, self-owned multi-protocol proxy engine in pure Go (`CGO_ENABLED=0`)
 | **TUN + Fake-IP DNS** | Pure-Go L3 (`pkg/tun`, `pkg/dns`) | Yes | Yes | Lean `lean userspace TUN`-inspired userspace TCP/UDP engine, zero gVisor bloat, Linux `/dev/net/tun` + Fake-IP `198.18.0.0/15` |
 | **Rule Engine + `.srs`** | `pkg/ruleset`, `pkg/router`, `pkg/sniff` | — | — | Native `transparent proxy` `.srs` (v1–v3) binary reader, `.list`/JSONC, succinct domain trie, binary-search IP intervals, TLS/HTTP/QUIC SNI sniffing |
 | **Embedded Kwikr (`KTP/1`)** | `pkg/ktp` (stdlib-only) | WS/E2EE | — | Optional in-process `KTP/1` Hub, headless `EdgePeer` (Drive/Inbox/WOL), and `/tcp` gateway (note: app-layer E2EE, not L3 WireGuard VPN) |
+| **MCP + NL Rules + Sandbox** | `pkg/mcp`, `pkg/nlrule`, `pkg/engine` | HTTP/stdio | — | Zero-dep MCP server (`kwik mcp` & `POST /mcp`), bilingual NL rule compiler (`kwik nl-rule`), AI Agent Sandbox (`:10815`), sticky `urltest`/`fallback`/`selector` groups |
 
 ## Outer Transport Credits
 
@@ -26,7 +27,8 @@ Lightweight, self-owned multi-protocol proxy engine in pure Go (`CGO_ENABLED=0`)
 | Component | Default | Description |
 | :--- | :--- | :--- |
 | `mixed` inbound | `127.0.0.1:10810` | SOCKS5 + HTTP mixed local proxy (replaces generic `7890`) |
-| `api_listen` | `127.0.0.1:10811` | Local HTTP test/control API (`/health`, `/match`, `/probe`) |
+| `api_listen` | `127.0.0.1:10811` | Local HTTP test/control/MCP API (`/health`, `/explain`, `/probe`, `/select`, `/nl-rule`, `/sandbox/audit`, `/mcp`) |
+| `agent_sandbox` | `127.0.0.1:10815` | Isolated mixed proxy for local AI agents (blocks private/loopback/metadata IPs) |
 | `kwikr` (`KTP/1`) | `127.0.0.1:8787` | Embedded Kwikr Hub + EdgePeer + `/tcp` gateway (retains Kwikr native port) |
 | `tun` interface | `kwik0` / `172.24.0.1/30` | Pure-Go L3 TUN + Fake-IP `198.18.0.0/15` |
 
@@ -49,6 +51,11 @@ CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o kwik ./cmd/kwik
 
 # Convert an airport URI into JSONC client config
 ./kwik import-uri 'tuic://uuid:pass@host:443?sni=example.com&alpn=h3#node'
+
+# AI-era tools: compile NL rules, import subscription, start stdio MCP server
+./kwik nl-rule "把 OpenAI 和 Claude 都走 us-node"
+./kwik sub-import https://example.com/sub
+./kwik mcp -c examples/client.jsonc
 
 # Parse any share URI / inspect .srs rule-set / generate KPP/1 + REALITY keys
 ./kwik parse-uri 'ss://...'

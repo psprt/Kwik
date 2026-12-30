@@ -38,3 +38,11 @@ Pure stdlib Go embedding of Kwikr's `KTP/1` edge daemon (distinct from a Layer-3
 - In-process headless `EdgePeer` (`/status`, `/wol`, LAN Drive, Drop-to-Home Inbox).
 - Optional SSRF-hardened `/tcp` WebSocket bridge that can route through Kwik's router when `route_via_kwik: true`.
 - `/api/health` and `/api/wol` HTTP endpoints in the same slim static binary.
+
+## 6. AI-Era Control Plane, Sticky Groups & Sandbox (v0.5.0-alpha.1)
+
+- **Single Binary Client/Server**: `kwik` uses one static binary for both `"mode": "client"` and `"mode": "server"` (no separate server binary).
+- **Sticky Outbound Groups (`pkg/engine/group.go`)**: `"selector"`, `"fallback"`, and `"urltest"` with per-host sticky affinity (`sticky_ttl_sec`, default 600s) so long-lived LLM SSE/WebSocket sessions stay pinned to a stable healthy exit IP with automatic failover on dial errors.
+- **Natural-Language Rule Compiler (`pkg/nlrule`)**: Bilingual (ZH/EN) intent parser expanding presets (`openai`, `anthropic`, `gemini`, `cursor`, `github`, `ai`, `cn`, `ads`, `lan`, `youtube`, `telegram`, `bilibili`), explicit domains, CIDRs, ports, networks, and protocols into valid JSONC `config.Rule`.
+- **AI Agent Sandbox (`pkg/engine/sandbox.go`)**: Dedicated isolated mixed proxy (`127.0.0.1:10815`) enforcing DNS-resolved private/loopback/CGNAT/metadata IP denial, optional domain/preset allowlists, and a 200-entry audit ring buffer (`/sandbox/audit`).
+- **Native MCP Server (`pkg/mcp`)**: Zero-dependency JSON-RPC 2.0 server (`protocolVersion: 2024-11-05`) exposed over both stdio (`kwik mcp -c <cfg>`) and HTTP (`POST /mcp`) with 6 tools (`kwik_health`, `kwik_route_explain`, `kwik_probe`, `kwik_select_outbound`, `kwik_compile_nl_rule`, `kwik_sandbox_audit`).

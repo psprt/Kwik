@@ -22,6 +22,8 @@ import (
 	"github.com/psprt/kwik/pkg/inbound"
 	"github.com/psprt/kwik/pkg/kpp"
 	"github.com/psprt/kwik/pkg/ktp"
+	"github.com/psprt/kwik/pkg/mcp"
+	"github.com/psprt/kwik/pkg/nlrule"
 	"github.com/psprt/kwik/pkg/outbound"
 	"github.com/psprt/kwik/pkg/router"
 	"github.com/psprt/kwik/pkg/ruleset"
@@ -77,7 +79,8 @@ func (a *quicAdapter) Close() error          { return a.qs.Close() }
 
 // Engine runs a Kwik client or server instance with dual-transport support
 // (TLS 1.3 / uTLS / REALITY over TCP + QUIC/H3 over UDP with auto fallback),
-// pure-Go TUN + Fake-IP DNS, binary .srs rule-sets, and embedded Kwikr (KTP/1).
+// pure-Go TUN + Fake-IP DNS, binary .srs rule-sets, embedded Kwikr (KTP/1),
+// sticky outbound groups, AI Agent Sandbox, and native MCP control plane.
 type Engine struct {
 	cfg       *config.Config
 	rt        *router.Router
@@ -87,6 +90,9 @@ type Engine struct {
 	closers   []io.Closer
 	sessions  map[string]tunnelSession
 	outbounds map[string]outbound.Outbound
+	groups    map[string]*OutboundGroup
+	tunStacks []*tun.Stack
+	sandbox   *AgentSandbox
 	closed    bool
 }
 
@@ -169,7 +175,13 @@ func New(cfg *config.Config) (*Engine, error) {
 	}
 
 	outs := make(map[string]outbound.Outbound)
+	groups := make(map[string]*OutboundGroup)
 	for _, o := range cfg.Outbounds {
+		switch strings.ToLower(o.Type) {
+		case "selector", "fallback", "urltest":
+			groups[o.Tag] = newOutboundGroup(o)
+			continue
+		}
 		outer := transport.OuterOptions{
 			Transport:   o.Transport,
 			ServerName:  o.ServerName,
@@ -246,6 +258,7 @@ func New(cfg *config.Config) (*Engine, error) {
 		dnsSrv:    dnsSrv,
 		sessions:  make(map[string]tunnelSession),
 		outbounds: outs,
+		groups:    groups,
 	}, nil
 }
 
@@ -293,6 +306,20 @@ func (e *Engine) Start() (map[string]string, error) {
 			return nil, fmt.Errorf("unsupported inbound type %q", in.Type)
 		}
 	}
+	if e.cfg.AgentSandbox != nil && e.cfg.AgentSandbox.Enabled {
+		sb := newAgentSandbox(e.cfg.AgentSandbox, e)
+		addr, err := sb.Start()
+		if err != nil {
+			_ = e.Close()
+			return nil, fmt.Errorf("agent_sandbox: %w", err)
+		}
+		e.mu.Lock()
+		e.sandbox = sb
+		e.closers = append(e.closers, sb)
+		e.mu.Unlock()
+		log.Printf("[kwik] AI agent sandbox listening on %s (block_private=%v)", addr, e.cfg.AgentSandbox.ShouldBlockPrivate())
+		bound["sandbox"] = addr
+	}
 	if e.cfg.Kwikr != nil && e.cfg.Kwikr.Enabled {
 		addr, err := e.startKwikr(e.cfg.Kwikr)
 		if err != nil {
@@ -333,7 +360,125 @@ func (e *Engine) MatchRoute(host string, port uint16, network, protocol string) 
 	})
 }
 
+// ExplainRoute implements mcp.Backend and returns structured routing match details.
+func (e *Engine) ExplainRoute(host string, port uint16, network, protocol string) any {
+	exp := e.rt.ExplainMeta(ruleset.MatchMeta{
+		Host:     host,
+		Port:     port,
+		Network:  network,
+		Protocol: protocol,
+	})
+	return map[string]any{
+		"host":         host,
+		"port":         port,
+		"network":      network,
+		"protocol":     protocol,
+		"outbound":     exp.Outbound,
+		"matched":      exp.Matched,
+		"rule_index":   exp.RuleIndex,
+		"rule_summary": exp.RuleSummary,
+		"rule_set":     exp.RuleSet,
+	}
+}
+
+// HealthJSON implements mcp.Backend and returns runtime status, groups, sandbox, and TUN stats.
+func (e *Engine) HealthJSON() any {
+	ins := make([]string, 0, len(e.cfg.Inbounds))
+	for _, in := range e.cfg.Inbounds {
+		ins = append(ins, in.Tag)
+	}
+	outs := make([]string, 0, len(e.cfg.Outbounds))
+	for _, o := range e.cfg.Outbounds {
+		outs = append(outs, o.Tag)
+	}
+	groupStats := make([]GroupStatus, 0, len(e.groups))
+	for _, g := range e.groups {
+		groupStats = append(groupStats, g.Snapshot())
+	}
+	e.mu.Lock()
+	var tunStats []tun.TUNStats
+	for _, st := range e.tunStacks {
+		tunStats = append(tunStats, st.Stats())
+	}
+	sbActive := e.sandbox != nil
+	e.mu.Unlock()
+	return map[string]any{
+		"ok":             true,
+		"version":        "0.5.0-alpha.1",
+		"mode":           e.cfg.Mode,
+		"inbounds":       ins,
+		"outbounds":      outs,
+		"groups":         groupStats,
+		"tun_stats":      tunStats,
+		"sandbox_active": sbActive,
+	}
+}
+
+// ProbeJSON implements mcp.Backend.
+func (e *Engine) ProbeJSON(ctx context.Context, outbound, probeURL string) any {
+	return e.ProbeOutbound(ctx, outbound, probeURL)
+}
+
+// SelectOutbound switches the active member of an outbound group.
+func (e *Engine) SelectOutbound(groupTag, member string) error {
+	g, ok := e.groups[groupTag]
+	if !ok {
+		return fmt.Errorf("outbound group %q not found", groupTag)
+	}
+	return g.Select(member)
+}
+
+// CompileNLRule implements mcp.Backend.
+func (e *Engine) CompileNLRule(intent string) (any, error) {
+	return nlrule.Compile(intent)
+}
+
+// SandboxAuditJSON implements mcp.Backend.
+func (e *Engine) SandboxAuditJSON(limit int) any {
+	e.mu.Lock()
+	sb := e.sandbox
+	e.mu.Unlock()
+	if sb == nil {
+		return []SandboxAuditEvent{}
+	}
+	res := sb.Audit(limit)
+	if res == nil {
+		return []SandboxAuditEvent{}
+	}
+	return res
+}
+
 func (e *Engine) dialOutboundTag(ctx context.Context, tag, target string) (io.ReadWriteCloser, error) {
+	return e.dialOutboundTagDepth(ctx, tag, target, 0)
+}
+
+func (e *Engine) dialOutboundTagDepth(ctx context.Context, tag, target string, depth int) (io.ReadWriteCloser, error) {
+	if depth > 4 {
+		return nil, fmt.Errorf("outbound group recursion limit exceeded at %q", tag)
+	}
+	if g, ok := e.groups[tag]; ok {
+		host := target
+		if h, _, err := net.SplitHostPort(target); err == nil {
+			host = h
+		}
+		cands := g.Candidates(host)
+		var lastErr error
+		for _, member := range cands {
+			start := time.Now()
+			conn, err := e.dialOutboundTagDepth(ctx, member, target, depth+1)
+			if err == nil {
+				g.RecordProbe(member, true, time.Since(start).Milliseconds())
+				g.PinHost(host, member)
+				return conn, nil
+			}
+			g.MarkFailed(member)
+			lastErr = err
+		}
+		if lastErr == nil {
+			lastErr = fmt.Errorf("group %q has no healthy members", tag)
+		}
+		return nil, lastErr
+	}
 	out, ok := e.findOutbound(tag)
 	if !ok {
 		if tag == "block" {
@@ -487,21 +632,7 @@ func (e *Engine) startControlAPI(listen string) (string, error) {
 		_ = json.NewEncoder(w).Encode(v)
 	}
 	mux.HandleFunc("/health", func(w http.ResponseWriter, _ *http.Request) {
-		ins := make([]string, 0, len(e.cfg.Inbounds))
-		for _, in := range e.cfg.Inbounds {
-			ins = append(ins, in.Tag)
-		}
-		outs := make([]string, 0, len(e.cfg.Outbounds))
-		for _, o := range e.cfg.Outbounds {
-			outs = append(outs, o.Tag)
-		}
-		writeJSON(w, http.StatusOK, map[string]any{
-			"ok":        true,
-			"version":   "0.4.0-alpha.1",
-			"mode":      e.cfg.Mode,
-			"inbounds":  ins,
-			"outbounds": outs,
-		})
+		writeJSON(w, http.StatusOK, e.HealthJSON())
 	})
 	mux.HandleFunc("/match", func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
@@ -515,15 +646,70 @@ func (e *Engine) startControlAPI(listen string) (string, error) {
 			netw = "tcp"
 		}
 		proto := q.Get("proto")
-		tag := e.MatchRoute(host, port, netw, proto)
-		writeJSON(w, http.StatusOK, map[string]any{
-			"host":     host,
-			"port":     port,
-			"network":  netw,
-			"protocol": proto,
-			"outbound": tag,
-		})
+		writeJSON(w, http.StatusOK, e.ExplainRoute(host, port, netw, proto))
 	})
+	mux.HandleFunc("/explain", func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		host := strings.TrimSpace(q.Get("host"))
+		var port uint16
+		if p, perr := strconv.Atoi(q.Get("port")); perr == nil && p > 0 && p <= 65535 {
+			port = uint16(p)
+		}
+		netw := q.Get("net")
+		if netw == "" {
+			netw = "tcp"
+		}
+		proto := q.Get("proto")
+		writeJSON(w, http.StatusOK, e.ExplainRoute(host, port, netw, proto))
+	})
+	mux.HandleFunc("/select", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "POST required"})
+			return
+		}
+		var req struct {
+			Group    string `json:"group"`
+			Outbound string `json:"outbound"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid json"})
+			return
+		}
+		if err := e.SelectOutbound(req.Group, req.Outbound); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "group": req.Group, "outbound": req.Outbound})
+	})
+	mux.HandleFunc("/nl-rule", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "POST required"})
+			return
+		}
+		var req struct {
+			Intent string `json:"intent"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid json"})
+			return
+		}
+		res, err := nlrule.Compile(req.Intent)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, res)
+	})
+	mux.HandleFunc("/sandbox/audit", func(w http.ResponseWriter, r *http.Request) {
+		limit := 50
+		if lStr := r.URL.Query().Get("limit"); lStr != "" {
+			if v, err := strconv.Atoi(lStr); err == nil && v > 0 {
+				limit = v
+			}
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "events": e.SandboxAuditJSON(limit)})
+	})
+	mux.HandleFunc("/mcp", mcp.NewServer(e).ServeHTTP)
 	mux.HandleFunc("/probe", func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
 		ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
@@ -582,6 +768,7 @@ func (e *Engine) StartTUNWithDevice(in config.Inbound, dev tun.PacketDevice) (st
 	})
 	st.Start()
 	e.mu.Lock()
+	e.tunStacks = append(e.tunStacks, st)
 	e.closers = append(e.closers, st)
 	e.mu.Unlock()
 	log.Printf("[kwik] tun inbound %q attached to %s (mtu=%d sniff=%v)", in.Tag, dev.Name(), dev.MTU(), in.Sniff)
@@ -1058,8 +1245,19 @@ func (e *Engine) openUDP() (inbound.UDPHandler, error) {
 	tag := e.cfg.Route.Final
 	out, ok := e.findOutbound(tag)
 	if !ok || out.Type == "direct" || out.Type == "block" {
+		if g, gok := e.groups[tag]; gok {
+			for _, m := range g.Candidates("") {
+				if cand, cok := e.findOutbound(m); cok && cand.Type != "direct" && cand.Type != "block" && cand.Type != "selector" && cand.Type != "fallback" && cand.Type != "urltest" {
+					out = cand
+					ok = true
+					break
+				}
+			}
+		}
+	}
+	if !ok || out.Type == "direct" || out.Type == "block" {
 		for _, cand := range e.cfg.Outbounds {
-			if cand.Type != "direct" && cand.Type != "block" {
+			if cand.Type != "direct" && cand.Type != "block" && cand.Type != "selector" && cand.Type != "fallback" && cand.Type != "urltest" {
 				out = cand
 				ok = true
 				break
