@@ -1,0 +1,37 @@
+{
+  // Kwik Server Example (JSONC)
+  // Run: kwik run -c examples/server.jsonc
+  "mode": "server",
+  "log_level": "info",
+
+  "inbounds": [
+    {
+      "tag": "kpp-server",
+      "type": "kpp",
+      "listen": "0.0.0.0:443",
+      // Generate with: kwik keygen (must match client PSK)
+      "psk": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "tls_cert": "/etc/kwik/fullchain.pem",
+      "tls_key": "/etc/kwik/privkey.pem",
+      // "auto_tls": true, // Uncomment for local self-signed dev testing
+      // Any invalid/active-probed TLS connection is transparently spliced here:
+      "fallback": "127.0.0.1:8080",
+    },
+  ],
+
+  "outbounds": [
+    {
+      "tag": "direct",
+      "type": "direct",
+    },
+    {
+      "tag": "block",
+      "type": "block",
+    },
+  ],
+
+  "route": {
+    "rules": [],
+    "final": "direct",
+  },
+}

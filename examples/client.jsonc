@@ -1,0 +1,49 @@
+{
+  // Kwik Client Example (JSONC)
+  // Run: kwik run -c examples/client.jsonc
+  "mode": "client",
+  "log_level": "info",
+
+  "inbounds": [
+    {
+      "tag": "local-mixed",
+      "type": "mixed",          // Single-port SOCKS5 (TCP+UDP) + HTTP CONNECT
+      "listen": "127.0.0.1:1080",
+    },
+  ],
+
+  "outbounds": [
+    {
+      "tag": "kpp-proxy",
+      "type": "kpp",
+      "server": "YOUR_SERVER_IP:443",
+      "server_name": "your.domain.example",
+      // Generate with: kwik keygen
+      "psk": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "insecure": false,
+    },
+    {
+      "tag": "direct",
+      "type": "direct",
+    },
+    {
+      "tag": "block",
+      "type": "block",
+    },
+  ],
+
+  "route": {
+    "rules": [
+      {
+        "domain_suffix": [".local", ".lan"],
+        "ip_cidr": ["127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"],
+        "outbound": "direct",
+      },
+      {
+        "port": [25],
+        "outbound": "block",
+      },
+    ],
+    "final": "kpp-proxy",
+  },
+}
