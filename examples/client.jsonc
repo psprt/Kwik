@@ -1,46 +1,106 @@
+// Kwik Client Configuration (JSONC) — Route A-Lite Multi-Protocol
+// Supports: KPP/1 (TLS/uTLS/REALITY + QUIC/H3 auto), Shadowsocks (AEAD & 2022),
+//           AnyTLS v2 (TLS/uTLS/REALITY), TUIC v5 (QUIC), and Hysteria2 (QUIC/H3).
 {
-  // Kwik Client Example (JSONC) — Dual Outer Transport (QUIC/H3 -> uTLS/REALITY auto fallback)
   "mode": "client",
   "log_level": "info",
 
   "inbounds": [
     {
-      "tag": "local-mixed",
-      "type": "mixed",          // Single-port SOCKS5 (TCP+UDP) + HTTP CONNECT
-      "listen": "127.0.0.1:1080",
-    },
+      "tag": "mixed-in",
+      "type": "mixed",
+      "listen": "127.0.0.1:7890"
+    }
   ],
 
   "outbounds": [
+    // 1. Primary self-owned KPP/1 outbound (tries QUIC/H3 first, auto falls back to uTLS/REALITY)
     {
-      "tag": "kpp-proxy",
+      "tag": "kpp-auto",
       "type": "kpp",
-      "transport": "auto",      // Try QUIC/H3 first; automatically fall back to uTLS/REALITY TCP
-      "fingerprint": "chrome",  // chrome | firefox | safari | ios | random | go
-      "server": "YOUR_SERVER_IP:443",
-      "server_name": "www.apple.com",
-      "psk": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "transport": "auto",
+      "fingerprint": "chrome",
+      "alpn": ["h3", "h2"],
+      "server": "example.com:443",
+      "server_name": "www.cloudflare.com",
+      "psk": "0000000000000000000000000000000000000000000000000000000000000000",
+      "insecure": false,
       "reality": {
         "enabled": true,
-        "public_key": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
-        "short_id": "0102030405060708",
-        "server_name": "www.apple.com",
-      },
-      "alpn": ["h3", "h2", "http/1.1"],
+        "public_key": "0000000000000000000000000000000000000000000000000000000000000000",
+        "short_id": "0000000000000000",
+        "server_name": "www.cloudflare.com"
+      }
     },
+
+    // 2. Shadowsocks 2022 (SIP022) — composable over tcp / tls / utls / reality / ws+tls
+    /*
+    {
+      "tag": "ss-2022",
+      "type": "ss",
+      "server": "ss.example.com:8443",
+      "method": "2022-blake3-aes-128-gcm",
+      "password": "BASE64_16BYTE_PSK_OR_SERVER_PSK:USER_PSK",
+      "transport": "utls",
+      "fingerprint": "chrome",
+      "server_name": "ss.example.com"
+    },
+    */
+
+    // 3. AnyTLS v2 over uTLS / XTLS REALITY
+    /*
+    {
+      "tag": "anytls-reality",
+      "type": "anytls",
+      "server": "any.example.com:443",
+      "password": "your-anytls-password",
+      "transport": "reality",
+      "fingerprint": "chrome",
+      "server_name": "www.microsoft.com",
+      "reality": {
+        "enabled": true,
+        "public_key": "BASE64URL_OR_HEX_X25519_PUBKEY",
+        "short_id": "0123abcd"
+      }
+    },
+    */
+
+    // 4. TUIC v5 ("QUIC v5")
+    /*
+    {
+      "tag": "tuic-v5",
+      "type": "tuic",
+      "server": "tuic.example.com:443",
+      "uuid": "00000000-0000-0000-0000-000000000000",
+      "password": "your-tuic-password",
+      "server_name": "tuic.example.com",
+      "alpn": ["h3"],
+      "udp_relay_mode": "native"
+    },
+    */
+
+    // 5. Hysteria2 (QUIC/H3)
+    /*
+    {
+      "tag": "hy2-node",
+      "type": "hysteria2",
+      "server": "hy2.example.com:443",
+      "password": "your-hy2-password",
+      "server_name": "hy2.example.com",
+      "alpn": ["h3"]
+    },
+    */
+
     { "tag": "direct", "type": "direct" },
-    { "tag": "block", "type": "block" },
+    { "tag": "block",  "type": "block"  }
   ],
 
   "route": {
     "rules": [
-      {
-        "domain_suffix": [".local", ".lan"],
-        "ip_cidr": ["127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"],
-        "outbound": "direct",
-      },
-      { "port": [25], "outbound": "block" },
+      { "ip_cidr": ["127.0.0.0/8", "10.0.0.0/8", "192.168.0.0/16"], "outbound": "direct" },
+      { "domain_suffix": ["local", "lan"], "outbound": "direct" },
+      { "domain_suffix": ["doubleclick.net"], "outbound": "block" }
     ],
-    "final": "kpp-proxy",
-  },
+    "final": "kpp-auto"
+  }
 }

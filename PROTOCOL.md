@@ -1,76 +1,25 @@
-# Kwik Proxy Protocol (KPP/1)
+# KPP/1 & Route A-Lite Protocol Architecture
 
-KPP/1 is a lightweight, zero-dependency, anti-active-probing encrypted proxy protocol built in pure Go. Unlike KTP/1 (which targets P2P/WebRTC file & media sharing in Kwikr), KPP/1 is engineered specifically for proxy transport: standard outer TLS 1.3 encapsulation, X25519 forward secrecy, active-probe fallback splicing, random length padding, Full-Cone UDP multiplexing, and 3-tier QoS scheduling.
+## 1. KPP/1 Native Protocol
 
-## 1. Transport Layer
+KPP/1 (Kwik Proxy Protocol v1) supports **dual composable outer transports**:
 
-- **Outer Transport**: Standard **TLS 1.3** (ALPN `h2`, `http/1.1`).
-- **Active-Probe Fallback**: The server wraps accepted TLS streams in a `PeekConn`. If the client's first bytes fail magic/version check, fail HMAC-SHA256 PSK authentication, carry a timestamp outside `±90s`, or replay a previously observed handshake token, the server transparently splices the buffered bytes + live bidirectional stream to a configured `fallback` HTTP/HTTPS decoy backend without leaking any protocol signature or abrupt RST.
+- **TCP Path (`tls` / `reality`)**: TLS 1.3 or uTLS browser-fingerprinted handshake with REALITY-style 32-byte `SessionID` HMAC authentication (`[shortID(8B) || timestamp(8B BE) || hmac(16B)]`). Unauthorized TCP probes are transparently spliced untouched to the configured `dest` / `fallback` decoy host.
+- **UDP Path (`quic`)**: QUIC / HTTP/3 (`quic-go v0.51.0`). Control stream `0` performs the KPP/1 mutual PSK handshake; each proxied TCP connection maps to an independent bidirectional QUIC stream (zero head-of-line blocking), and UDP relays over native RFC 9221 unreliable datagrams.
+- **Combined Modes**: Server `"dual"` binds TCP and UDP on the same port; client `"auto"` races/attempts QUIC first (2s timeout) and transparently falls back to uTLS/REALITY TCP.
 
-## 2. Client → Server Handshake Preface
+## 2. Standard XTLS REALITY Client (`pkg/transport/xtls_reality.go`)
 
-Unencrypted inside TLS 1.3, fixed header + variable random padding:
+For interoperating with existing Xray / transparent proxy / mihomo airport servers:
+- Accepts Base64URL or hex 32-byte X25519 `public_key` (`pbk`) and hex `short_id` (`sid`).
+- Uses uTLS `HelloCustom` + preset `ClientHello`, extracts ephemeral X25519 private key from `State13.KeyShareKeys.Ecdhe`, computes ECDH shared secret.
+- Derives 32-byte `authKey = HKDF-SHA256(ikm=shared, salt=Random[:20], info="REALITY")`.
+- Encrypts `[1, 8, 24, 0, uint32BE(unixTime), shortID(8B)]` into `SessionId` via AES-256-GCM (`nonce=Random[20:32]`, `aad=ClientHelloRaw` with `Raw[39:71]` zeroed).
+- Authenticates server's ephemeral Ed25519 certificate via `HMAC-SHA512(authKey, ed25519Pub)`.
 
-| Field | Size | Description |
-| :--- | :--- | :--- |
-| `magic` | 2 B | `0x4B, 0x50` (`"KP"`) |
-| `version` | 1 B | `0x01` (KPP/1) |
-| `flags` | 1 B | Reserved (`0x00`) |
-| `timestamp` | 8 B | Unix seconds, big-endian uint64 (window `±90s`) |
-| `clientPub` | 32 B | Ephemeral **X25519** public key |
-| `clientSalt` | 16 B | Random nonce salt |
-| `padLen` | 1 B | Length `P` of random padding (`0..255`) |
-| `padding` | `P` B | Cryptographically random bytes |
-| `authTag` | 32 B | `HMAC-SHA256(PSK, header[0:61] \|\| padding)` |
+## 3. Route A-Lite Priority Outbounds (`pkg/outbound/`)
 
-## 3. Server → Client Handshake Response
-
-| Field | Size | Description |
-| :--- | :--- | :--- |
-| `magic` | 2 B | `0x4B, 0x50` |
-| `version` | 1 B | `0x01` |
-| `serverPub` | 32 B | Ephemeral **X25519** public key |
-| `serverSalt` | 16 B | Random nonce salt |
-| `padLen` | 1 B | Length `Q` of random padding (`0..255`) |
-| `padding` | `Q` B | Random bytes |
-| `authTag` | 32 B | `HMAC-SHA256(PSK, clientAuthTag \|\| respHeader \|\| padding)` |
-
-## 4. Session Key Derivation
-
-Using Go standard library `crypto/ecdh` + `crypto/hkdf`:
-
-- `shared = X25519(ephemeralPriv, peerEphemeralPub)`
-- `salt = clientSalt \|\| serverSalt`
-- `c2sKey (32B) = HKDF-SHA256(shared, salt, "KPP1 c2s key")`
-- `s2cKey (32B) = HKDF-SHA256(shared, salt, "KPP1 s2c key")`
-- `c2sIvSalt (4B) = HKDF-SHA256(shared, salt, "KPP1 c2s iv")`
-- `s2cIvSalt (4B) = HKDF-SHA256(shared, salt, "KPP1 s2c iv")`
-
-Each record uses **AES-256-GCM** with deterministic 96-bit counter nonce `ivSalt(4B) \|\| seq(8B big-endian)`.
-
-## 5. Encrypted Record & Multiplexed Framing
-
-Outer encrypted record: `[cipherLen(u16 BE), AES-256-GCM(plaintextFrame)]`.
-
-Plaintext inner frame:
-
-| Field | Size | Description |
-| :--- | :--- | :--- |
-| `type` | 1 B | `0x01 OPEN_TCP`, `0x02 DATA_TCP`, `0x03 CLOSE_TCP`, `0x04 UDP_PACKET`, `0x05 PING`, `0x06 PONG`, `0x07 GOAWAY` |
-| `qos` | 1 B | `0` Realtime (DNS/UDP/ctrl), `1` Interactive (small TCP/handshake), `2` Bulk (large data) |
-| `streamID` | 4 B | Multiplexed stream identifier (uint32 BE) |
-| `payloadLen` | 2 B | Payload length `N` (uint16 BE) |
-| `padLen` | 1 B | Random trailing padding `P` (`0..127`) |
-| `payload` | `N` B | Frame payload |
-| `padding` | `P` B | Random bytes |
-
-### Payloads
-- `OPEN_TCP`: `[addrType(1B: 1=IPv4, 3=Domain, 4=IPv6), addr..., port(2B BE)]`
-- `DATA_TCP`: raw stream bytes
-- `CLOSE_TCP`: empty or optional 1B reason
-- `UDP_PACKET`: `[addrType(1B), addr..., port(2B BE), datagram...]` (Full-Cone relay per `streamID`)
-- `PING` / `PONG`: `[timestampNs(8B BE)]`
-
-## 6. 3-Tier QoS Scheduler
-
-The mux writer maintains three priority queues (`Tier 0 > Tier 1 > Tier 2`). Control frames (`PING`/`PONG`/`OPEN_TCP`/`CLOSE_TCP`) and `UDP_PACKET` frames use Tier 0; small TCP writes (`<= 1400 B`) use Tier 1; bulk TCP writes use Tier 2.
+- **Shadowsocks / SIP022 2022 (`shadowsocks.go`)**: Legacy AEAD (`aes-128-gcm`, `aes-256-gcm`, `chacha20-ietf-poly1305`) and SIP022 (`2022-blake3-aes-128-gcm`, `2022-blake3-aes-256-gcm`, `2022-blake3-chacha20-poly1305`) with optional SIP023 multi-user EIH identity headers, composable over `tcp`, `tls`, `utls`, `reality`, and `ws+*`.
+- **AnyTLS v2 (`anytls.go`)**: `sha256(password) || uint16BE(pad0Len) || pad0`, `cmdSettings(4)` with MD5 of padding scheme, `cmdSYN(1)` (`dataLen=0`) immediately followed by `SocksAddr` in first `cmdPSH(2)`, handles `cmdSYNACK(7)`, `cmdWaste(0)`, `cmdAlert(5)`, `cmdUpdatePaddingScheme(6)`, `cmdHeartRequest(8)`/`cmdHeartResponse(9)`, `cmdServerSettings(10)`, plus UoT v2 UDP relay.
+- **TUIC v5 (`tuic.go`)**: `Authenticate(0x00)` with RFC 5705 `ExportKeyingMaterial(string(uuid[16]), []byte(password), 32)`, `Connect(0x01)` with TUIC address encoding (`0x00` FQDN / `0x01` IPv4 / `0x02` IPv6 / `0xff` None), `Packet(0x02)` in `native` (datagram) or `quic` (uni-stream) modes with fragmentation, `Dissociate(0x03)`, and periodic `Heartbeat(0x04)`.
+- **Hysteria2 (`hysteria2.go`)**: HTTP/3 `POST https://hysteria/auth` (`Hysteria-Auth`, expects HTTP `233`), QUIC varint `0x401` TCP request stream, and fragmented QUIC datagram UDP relay.

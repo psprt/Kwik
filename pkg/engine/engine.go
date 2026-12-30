@@ -15,6 +15,7 @@ import (
 	"github.com/psprt/kwik/pkg/config"
 	"github.com/psprt/kwik/pkg/inbound"
 	"github.com/psprt/kwik/pkg/kpp"
+	"github.com/psprt/kwik/pkg/outbound"
 	"github.com/psprt/kwik/pkg/router"
 	"github.com/psprt/kwik/pkg/transport"
 	"github.com/quic-go/quic-go"
@@ -68,12 +69,13 @@ func (a *quicAdapter) Close() error          { return a.qs.Close() }
 // Engine runs a Kwik client or server instance with dual-transport support
 // (TLS 1.3 / uTLS / REALITY over TCP + QUIC/H3 over UDP with auto fallback).
 type Engine struct {
-	cfg      *config.Config
-	rt       *router.Router
-	mu       sync.Mutex
-	closers  []io.Closer
-	sessions map[string]tunnelSession
-	closed   bool
+	cfg       *config.Config
+	rt        *router.Router
+	mu        sync.Mutex
+	closers   []io.Closer
+	sessions  map[string]tunnelSession
+	outbounds map[string]outbound.Outbound
+	closed    bool
 }
 
 func New(cfg *config.Config) (*Engine, error) {
@@ -81,10 +83,82 @@ func New(cfg *config.Config) (*Engine, error) {
 	if err != nil {
 		return nil, err
 	}
+	outs := make(map[string]outbound.Outbound)
+	for _, o := range cfg.Outbounds {
+		outer := transport.OuterOptions{
+			Transport:   o.Transport,
+			ServerName:  o.ServerName,
+			Fingerprint: o.Fingerprint,
+			ALPN:        o.ALPN,
+			Insecure:    o.Insecure,
+			RealityPub:  o.Reality.PublicKey,
+			ShortID:     o.Reality.ShortID,
+			WSPath:      o.WSPath,
+			WSHost:      o.WSHost,
+		}
+		if o.Reality.ServerName != "" {
+			outer.ServerName = o.Reality.ServerName
+		}
+		switch o.Type {
+		case "ss", "shadowsocks":
+			ob, err := outbound.NewShadowsocksOutbound(outbound.ShadowsocksOptions{
+				Tag:      o.Tag,
+				Server:   o.Server,
+				Method:   o.Method,
+				Password: o.Password,
+				Outer:    outer,
+			})
+			if err != nil {
+				return nil, fmt.Errorf("outbound %q: %w", o.Tag, err)
+			}
+			outs[o.Tag] = ob
+		case "anytls":
+			ob, err := outbound.NewAnyTLSOutbound(outbound.AnyTLSOptions{
+				Tag:           o.Tag,
+				Server:        o.Server,
+				Password:      o.Password,
+				PaddingScheme: o.PaddingScheme,
+				Outer:         outer,
+			})
+			if err != nil {
+				return nil, fmt.Errorf("outbound %q: %w", o.Tag, err)
+			}
+			outs[o.Tag] = ob
+		case "tuic":
+			ob, err := outbound.NewTUICOutbound(outbound.TUICOptions{
+				Tag:          o.Tag,
+				Server:       o.Server,
+				UUID:         o.UUID,
+				Password:     o.Password,
+				ServerName:   o.ServerName,
+				ALPN:         o.ALPN,
+				Insecure:     o.Insecure,
+				UDPRelayMode: o.UDPRelayMode,
+			})
+			if err != nil {
+				return nil, fmt.Errorf("outbound %q: %w", o.Tag, err)
+			}
+			outs[o.Tag] = ob
+		case "hysteria2", "hy2":
+			ob, err := outbound.NewHysteria2Outbound(outbound.Hysteria2Options{
+				Tag:        o.Tag,
+				Server:     o.Server,
+				Password:   o.Password,
+				ServerName: o.ServerName,
+				ALPN:       o.ALPN,
+				Insecure:   o.Insecure,
+			})
+			if err != nil {
+				return nil, fmt.Errorf("outbound %q: %w", o.Tag, err)
+			}
+			outs[o.Tag] = ob
+		}
+	}
 	return &Engine{
-		cfg:      cfg,
-		rt:       rt,
-		sessions: make(map[string]tunnelSession),
+		cfg:       cfg,
+		rt:        rt,
+		sessions:  make(map[string]tunnelSession),
+		outbounds: outs,
 	}, nil
 }
 
@@ -128,8 +202,16 @@ func (e *Engine) Close() error {
 		sessions = append(sessions, s)
 	}
 	e.sessions = make(map[string]tunnelSession)
+	outs := make([]outbound.Outbound, 0, len(e.outbounds))
+	for _, ob := range e.outbounds {
+		outs = append(outs, ob)
+	}
+	e.outbounds = make(map[string]outbound.Outbound)
 	e.mu.Unlock()
 
+	for _, ob := range outs {
+		_ = ob.Close()
+	}
 	for _, s := range sessions {
 		_ = s.Close()
 	}
@@ -512,6 +594,12 @@ func (e *Engine) startMixedInbound(in config.Inbound) (string, error) {
 				return nil, err
 			}
 			return sess.OpenTCP(target)
+		case "ss", "shadowsocks", "anytls", "tuic", "hysteria2", "hy2":
+			ob, ok := e.outbounds[out.Tag]
+			if !ok {
+				return nil, fmt.Errorf("outbound %q not initialized", out.Tag)
+			}
+			return ob.DialTCP(context.Background(), target)
 		default:
 			return nil, fmt.Errorf("unsupported outbound type %q", out.Type)
 		}
@@ -520,9 +608,9 @@ func (e *Engine) startMixedInbound(in config.Inbound) (string, error) {
 	openUDP := func() (inbound.UDPHandler, error) {
 		tag := e.cfg.Route.Final
 		out, ok := e.findOutbound(tag)
-		if !ok || out.Type != "kpp" {
+		if !ok || out.Type == "direct" || out.Type == "block" {
 			for _, cand := range e.cfg.Outbounds {
-				if cand.Type == "kpp" {
+				if cand.Type != "direct" && cand.Type != "block" {
 					out = cand
 					ok = true
 					break
@@ -530,13 +618,20 @@ func (e *Engine) startMixedInbound(in config.Inbound) (string, error) {
 			}
 		}
 		if !ok {
-			return nil, errors.New("no kpp outbound configured for UDP relay")
+			return nil, errors.New("no proxy outbound configured for UDP relay")
 		}
-		sess, err := e.getOrDialKPP(out)
-		if err != nil {
-			return nil, err
+		if out.Type == "kpp" {
+			sess, err := e.getOrDialKPP(out)
+			if err != nil {
+				return nil, err
+			}
+			return sess.OpenUDP()
 		}
-		return sess.OpenUDP()
+		ob, ok := e.outbounds[out.Tag]
+		if !ok {
+			return nil, fmt.Errorf("outbound %q not initialized for UDP", out.Tag)
+		}
+		return ob.OpenUDP(context.Background())
 	}
 
 	srv := inbound.NewMixedServer(in.Listen, dialTCP, openUDP)

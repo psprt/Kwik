@@ -5,28 +5,34 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/url"
 	"strconv"
 	"strings"
+
+	"github.com/psprt/kwik/pkg/config"
 )
 
 // Node represents a normalized proxy node parsed from an airport URI or subscription.
 type Node struct {
-	Protocol   string            `json:"protocol"` // kpp, vless, trojan, ss, vmess, hysteria2
+	Protocol   string            `json:"protocol"` // kpp, vless, trojan, ss, vmess, anytls, tuic, hysteria2
 	Name       string            `json:"name"`
 	Server     string            `json:"server"`
 	Port       int               `json:"port"`
 	Password   string            `json:"password,omitempty"` // UUID / password / PSK
+	UUID       string            `json:"uuid,omitempty"`     // TUIC v5 UUID
 	Method     string            `json:"method,omitempty"`   // SS cipher
 	ServerName string            `json:"server_name,omitempty"`
 	Security   string            `json:"security,omitempty"` // tls, reality, none
 	PublicKey  string            `json:"public_key,omitempty"`
 	ShortID    string            `json:"short_id,omitempty"`
 	Network    string            `json:"network,omitempty"` // tcp, ws, grpc, quic
+	ALPN       []string          `json:"alpn,omitempty"`
+	Insecure   bool              `json:"insecure,omitempty"`
 	Extra      map[string]string `json:"extra,omitempty"`
 }
 
-// ParseURI parses a single share URI (kpp://, vless://, trojan://, ss://, vmess://, hysteria2:// / hy2://).
+// ParseURI parses a single share URI (kpp://, ss://, anytls://, tuic://, hysteria2:// / hy2://, vless://, trojan://, vmess://).
 func ParseURI(raw string) (*Node, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
@@ -47,7 +53,7 @@ func ParseURI(raw string) (*Node, error) {
 		scheme = "hysteria2"
 	}
 	switch scheme {
-	case "kpp", "vless", "trojan", "hysteria2":
+	case "kpp", "vless", "trojan", "hysteria2", "anytls", "tuic":
 	default:
 		return nil, fmt.Errorf("unsupported URI scheme %q", scheme)
 	}
@@ -67,19 +73,41 @@ func ParseURI(raw string) (*Node, error) {
 		PublicKey:  q.Get("pbk"),
 		ShortID:    q.Get("sid"),
 		Network:    firstNonEmpty(q.Get("type"), q.Get("transport"), "tcp"),
+		Insecure:   q.Get("insecure") == "1" || strings.EqualFold(q.Get("insecure"), "true") || q.Get("allow_insecure") == "1" || q.Get("allowInsecure") == "1",
 		Extra:      map[string]string{},
+	}
+	if scheme == "tuic" {
+		n.UUID = u.User.Username()
+		if pw, ok := u.User.Password(); ok {
+			n.Password = pw
+		} else {
+			n.Password = ""
+		}
+		n.Network = "quic"
+		if m := q.Get("udp_relay_mode"); m != "" {
+			n.Extra["udp_relay_mode"] = m
+		}
+		if cc := q.Get("congestion_control"); cc != "" {
+			n.Extra["cc"] = cc
+		}
+	}
+	if scheme == "hysteria2" {
+		n.Network = "quic"
 	}
 	if scheme == "kpp" && n.Password == "" {
 		n.Password = q.Get("psk")
 	}
-	if fp := q.Get("fp"); fp != "" {
-		n.Extra["fp"] = fp
+	if alpn := q.Get("alpn"); alpn != "" {
+		for _, a := range strings.Split(alpn, ",") {
+			if a = strings.TrimSpace(a); a != "" {
+				n.ALPN = append(n.ALPN, a)
+			}
+		}
 	}
-	if flow := q.Get("flow"); flow != "" {
-		n.Extra["flow"] = flow
-	}
-	if path := q.Get("path"); path != "" {
-		n.Extra["path"] = path
+	for _, k := range []string{"fp", "flow", "path", "host", "padding_scheme", "plugin", "obfs", "obfs-password"} {
+		if v := q.Get(k); v != "" {
+			n.Extra[k] = v
+		}
 	}
 	return n, nil
 }
@@ -90,6 +118,7 @@ func parseSS(raw string) (*Node, error) {
 		return nil, err
 	}
 	name := u.Fragment
+	q := u.Query()
 	var method, password, host string
 	var port int
 	if u.Host != "" && u.User != nil {
@@ -116,6 +145,10 @@ func parseSS(raw string) (*Node, error) {
 			name, _ = url.QueryUnescape(body[idx+1:])
 			body = body[:idx]
 		}
+		if idx := strings.IndexByte(body, '?'); idx >= 0 {
+			q, _ = url.ParseQuery(body[idx+1:])
+			body = body[:idx]
+		}
 		dec, err := decodeBase64Flex(body)
 		if err != nil {
 			return nil, fmt.Errorf("invalid legacy ss URI: %w", err)
@@ -136,15 +169,34 @@ func parseSS(raw string) (*Node, error) {
 		host = hp.Hostname()
 		port, _ = strconv.Atoi(hp.Port())
 	}
-	return &Node{
-		Protocol: "ss",
-		Name:     name,
-		Server:   host,
-		Port:     port,
-		Method:   method,
-		Password: password,
-		Network:  "tcp",
-	}, nil
+	n := &Node{
+		Protocol:   "ss",
+		Name:       name,
+		Server:     host,
+		Port:       port,
+		Method:     method,
+		Password:   password,
+		ServerName: firstNonEmpty(q.Get("sni"), q.Get("peer"), host),
+		Security:   firstNonEmpty(q.Get("security"), "none"),
+		PublicKey:  q.Get("pbk"),
+		ShortID:    q.Get("sid"),
+		Network:    firstNonEmpty(q.Get("type"), q.Get("transport"), "tcp"),
+		Insecure:   q.Get("insecure") == "1" || strings.EqualFold(q.Get("insecure"), "true"),
+		Extra:      map[string]string{},
+	}
+	for _, k := range []string{"fp", "path", "host", "plugin"} {
+		if v := q.Get(k); v != "" {
+			n.Extra[k] = v
+		}
+	}
+	if alpn := q.Get("alpn"); alpn != "" {
+		for _, a := range strings.Split(alpn, ",") {
+			if a = strings.TrimSpace(a); a != "" {
+				n.ALPN = append(n.ALPN, a)
+			}
+		}
+	}
+	return n, nil
 }
 
 func parseVMess(payload string) (*Node, error) {
@@ -172,7 +224,107 @@ func parseVMess(payload string) (*Node, error) {
 		ServerName: firstNonEmpty(getStr("sni"), getStr("host"), getStr("add")),
 		Security:   firstNonEmpty(getStr("tls"), "none"),
 		Network:    firstNonEmpty(getStr("net"), "tcp"),
+		Extra:      map[string]string{},
 	}, nil
+}
+
+// ToOutbound converts a parsed airport URI node into a runnable Kwik config.Outbound.
+func (n *Node) ToOutbound(tag string) (config.Outbound, error) {
+	if tag == "" {
+		tag = "proxy"
+	}
+	addr := net.JoinHostPort(n.Server, strconv.Itoa(n.Port))
+	fp := ""
+	if n.Extra != nil {
+		fp = n.Extra["fp"]
+	}
+	composeTransport := func(defaultSec string) string {
+		sec := strings.ToLower(strings.TrimSpace(n.Security))
+		if sec == "" {
+			sec = defaultSec
+		}
+		isWS := strings.EqualFold(n.Network, "ws")
+		switch sec {
+		case "reality":
+			if isWS {
+				return "ws+reality"
+			}
+			return "reality"
+		case "tls":
+			if isWS {
+				if fp != "" {
+					return "ws+utls"
+				}
+				return "ws+tls"
+			}
+			if fp != "" {
+				return "utls"
+			}
+			return "tls"
+		default:
+			if isWS {
+				return "ws"
+			}
+			return "tcp"
+		}
+	}
+
+	out := config.Outbound{
+		Tag:         tag,
+		Server:      addr,
+		ServerName:  n.ServerName,
+		Fingerprint: fp,
+		ALPN:        n.ALPN,
+		Insecure:    n.Insecure,
+	}
+	if n.Extra != nil {
+		out.WSPath = n.Extra["path"]
+		out.WSHost = n.Extra["host"]
+		out.PaddingScheme = n.Extra["padding_scheme"]
+		out.UDPRelayMode = n.Extra["udp_relay_mode"]
+	}
+	if n.PublicKey != "" || strings.EqualFold(n.Security, "reality") {
+		out.Reality = config.RealityConfig{
+			Enabled:    true,
+			PublicKey:  n.PublicKey,
+			ShortID:    n.ShortID,
+			ServerName: n.ServerName,
+		}
+	}
+
+	switch strings.ToLower(n.Protocol) {
+	case "kpp":
+		out.Type = "kpp"
+		out.PSK = n.Password
+		if strings.EqualFold(n.Network, "quic") {
+			out.Transport = "quic"
+		} else if strings.EqualFold(n.Security, "reality") {
+			out.Transport = "reality"
+		} else {
+			out.Transport = "tls"
+		}
+	case "ss", "shadowsocks":
+		out.Type = "ss"
+		out.Method = n.Method
+		out.Password = n.Password
+		out.Transport = composeTransport("none")
+	case "anytls":
+		out.Type = "anytls"
+		out.Password = n.Password
+		out.Transport = composeTransport("tls")
+	case "tuic":
+		out.Type = "tuic"
+		out.UUID = n.UUID
+		out.Password = n.Password
+		out.Transport = "quic"
+	case "hysteria2", "hy2":
+		out.Type = "hysteria2"
+		out.Password = n.Password
+		out.Transport = "quic"
+	default:
+		return config.Outbound{}, fmt.Errorf("protocol %q is parsed but not yet wired in Route A-Lite outbound", n.Protocol)
+	}
+	return out, nil
 }
 
 // ParseSubscription parses either plain newline-delimited URIs or a Base64-encoded subscription blob.

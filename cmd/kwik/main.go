@@ -16,7 +16,7 @@ import (
 	"github.com/psprt/kwik/pkg/transport"
 )
 
-const version = "0.2.0-m2 (KPP/1 · uTLS/REALITY + QUIC/H3)"
+const version = "0.3.0-m3 (Route A-Lite · KPP/1 + SS/2022 + AnyTLS + TUIC v5 + Hysteria2)"
 
 func main() {
 	if len(os.Args) < 2 {
@@ -50,6 +50,32 @@ func main() {
 		}
 		b, _ := json.MarshalIndent(n, "", "  ")
 		fmt.Println(string(b))
+	case "import-uri":
+		fs := flag.NewFlagSet("import-uri", flag.ExitOnError)
+		listen := fs.String("listen", "127.0.0.1:7890", "local mixed inbound listen address")
+		_ = fs.Parse(os.Args[2:])
+		if fs.NArg() < 1 {
+			log.Fatal("usage: kwik import-uri [-listen 127.0.0.1:7890] <uri>")
+		}
+		cfg, err := buildClientConfigFromURI(fs.Arg(0), *listen)
+		if err != nil {
+			log.Fatalf("import failed: %v", err)
+		}
+		b, _ := json.MarshalIndent(cfg, "", "  ")
+		fmt.Println(string(b))
+	case "quick":
+		fs := flag.NewFlagSet("quick", flag.ExitOnError)
+		uri := fs.String("u", "", "airport / KPP share URI")
+		listen := fs.String("l", "127.0.0.1:7890", "local mixed SOCKS5+HTTP listen address")
+		_ = fs.Parse(os.Args[2:])
+		if *uri == "" {
+			log.Fatal("usage: kwik quick -u <uri> [-l 127.0.0.1:7890]")
+		}
+		cfg, err := buildClientConfigFromURI(*uri, *listen)
+		if err != nil {
+			log.Fatalf("quick URI error: %v", err)
+		}
+		runEngine(cfg)
 	case "check":
 		fs := flag.NewFlagSet("check", flag.ExitOnError)
 		cfgPath := fs.String("c", "", "path to JSONC config file")
@@ -74,33 +100,72 @@ func main() {
 		if err != nil {
 			log.Fatalf("load config: %v", err)
 		}
-		eng, err := engine.New(cfg)
-		if err != nil {
-			log.Fatalf("init engine: %v", err)
-		}
-		bound, err := eng.Start()
-		if err != nil {
-			log.Fatalf("start engine: %v", err)
-		}
-		for tag, addr := range bound {
-			log.Printf("[kwik] started %s inbound %q on %s", cfg.Mode, tag, addr)
-		}
-		sigCh := make(chan os.Signal, 1)
-		signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
-		<-sigCh
-		log.Printf("[kwik] shutting down...")
-		_ = eng.Close()
+		runEngine(cfg)
 	default:
 		printUsage()
 		os.Exit(1)
 	}
 }
 
+func buildClientConfigFromURI(uri, listen string) (*config.Config, error) {
+	n, err := sub.ParseURI(uri)
+	if err != nil {
+		return nil, err
+	}
+	ob, err := n.ToOutbound("proxy")
+	if err != nil {
+		return nil, err
+	}
+	cfg := &config.Config{
+		Mode:     "client",
+		LogLevel: "info",
+		Inbounds: []config.Inbound{
+			{Tag: "mixed-in", Type: "mixed", Listen: listen},
+		},
+		Outbounds: []config.Outbound{
+			ob,
+			{Tag: "direct", Type: "direct"},
+			{Tag: "block", Type: "block"},
+		},
+		Route: config.Route{
+			Rules: []config.Rule{
+				{IPCIDR: []string{"127.0.0.0/8", "10.0.0.0/8", "192.168.0.0/16"}, Outbound: "direct"},
+			},
+			Final: "proxy",
+		},
+	}
+	if err := cfg.Validate(); err != nil {
+		return nil, err
+	}
+	return cfg, nil
+}
+
+func runEngine(cfg *config.Config) {
+	eng, err := engine.New(cfg)
+	if err != nil {
+		log.Fatalf("init engine: %v", err)
+	}
+	bound, err := eng.Start()
+	if err != nil {
+		log.Fatalf("start engine: %v", err)
+	}
+	for tag, addr := range bound {
+		log.Printf("[kwik] started %s inbound %q on %s", cfg.Mode, tag, addr)
+	}
+	sigCh := make(chan os.Signal, 1)
+	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
+	<-sigCh
+	log.Printf("[kwik] shutting down...")
+	_ = eng.Close()
+}
+
 func printUsage() {
 	fmt.Println("Usage: kwik <command> [options]")
-	fmt.Println("  run -c <config.jsonc>    Start Kwik client or server")
-	fmt.Println("  check -c <config.jsonc>  Validate JSONC configuration")
-	fmt.Println("  keygen                   Generate KPP/1 PSK + REALITY X25519 keypair")
-	fmt.Println("  parse-uri <uri>          Parse airport / KPP share URI")
-	fmt.Println("  version                  Print version and protocol info")
+	fmt.Println("  run -c <config.jsonc>          Start Kwik client or server")
+	fmt.Println("  quick -u <uri> [-l addr]       Start local mixed proxy straight from a node URI")
+	fmt.Println("  import-uri [-listen addr] <uri> Convert an airport URI into JSONC client config")
+	fmt.Println("  check -c <config.jsonc>        Validate JSONC configuration")
+	fmt.Println("  keygen                         Generate KPP/1 PSK + REALITY X25519 keypair")
+	fmt.Println("  parse-uri <uri>                Parse airport / KPP share URI")
+	fmt.Println("  version                        Print version and protocol info")
 }

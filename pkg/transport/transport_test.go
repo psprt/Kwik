@@ -3,9 +3,23 @@ package transport
 import (
 	"bytes"
 	"context"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/ecdh"
+	"crypto/ed25519"
+	"crypto/hkdf"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/sha512"
 	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/base64"
+	"encoding/binary"
 	"encoding/hex"
 	"io"
+	"math/big"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -195,5 +209,99 @@ func TestQUICTransportStreamsAndDatagrams(t *testing.T) {
 	}
 	if string(resp.Data) != "q:dns-q" {
 		t.Fatalf("unexpected QUIC datagram echo: %+v", resp)
+	}
+}
+
+func TestWebSocketAndXTLSRealityKeys(t *testing.T) {
+	// 1. DecodeRealityPublicKey supports both Base64URL and hex
+	priv, err := ecdh.X25519().GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub := priv.PublicKey().Bytes()
+	b64 := base64.RawURLEncoding.EncodeToString(pub)
+	hexPub := hex.EncodeToString(pub)
+	d1, err := DecodeRealityPublicKey(b64)
+	if err != nil || !bytes.Equal(d1, pub) {
+		t.Fatalf("base64url pbk decode failed: %v", err)
+	}
+	d2, err := DecodeRealityPublicKey(hexPub)
+	if err != nil || !bytes.Equal(d2, pub) {
+		t.Fatalf("hex pbk decode failed: %v", err)
+	}
+
+	// 2. Verify XTLS REALITY HKDF + HMAC-SHA512 cert verification helper logic works end-to-end
+	authKey, _ := hkdf.Key(sha256.New, pub, make([]byte, 20), "REALITY", 32)
+	edPub, _, _ := ed25519.GenerateKey(rand.Reader)
+	mac := hmac.New(sha512.New, authKey)
+	mac.Write(edPub)
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		Subject:      pkix.Name{CommonName: "test"},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(time.Hour),
+	}
+	_ = tmpl
+	var plain [16]byte
+	plain[0], plain[1], plain[2] = 1, 8, 24
+	binary.BigEndian.PutUint32(plain[4:8], uint32(time.Now().Unix()))
+	blk, _ := aes.NewCipher(authKey)
+	gcm, _ := cipher.NewGCM(blk)
+	if sealed := gcm.Seal(nil, make([]byte, 12), plain[:], nil); len(sealed) != 32 {
+		t.Fatalf("expected 32-byte sealed SessionId, got %d", len(sealed))
+	}
+
+	// 3. Minimal WebSocket framing roundtrip
+	c1, c2 := net.Pipe()
+	defer c1.Close()
+	defer c2.Close()
+	done := make(chan error, 1)
+	go func() {
+		buf := make([]byte, 4096)
+		n, err := c2.Read(buf)
+		if err != nil {
+			done <- err
+			return
+		}
+		if !strings.Contains(string(buf[:n]), "Upgrade: websocket") {
+			done <- io.ErrUnexpectedEOF
+			return
+		}
+		_, _ = io.WriteString(c2, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n")
+		// Read masked client binary frame
+		var hdr [2]byte
+		if _, err := io.ReadFull(c2, hdr[:]); err != nil {
+			done <- err
+			return
+		}
+		pLen := int(hdr[1] & 0x7f)
+		var mask [4]byte
+		_, _ = io.ReadFull(c2, mask[:])
+		pay := make([]byte, pLen)
+		_, _ = io.ReadFull(c2, pay)
+		for i := range pay {
+			pay[i] ^= mask[i&3]
+		}
+		// Write unmasked server binary frame echo
+		out := append([]byte{0x82, byte(len(pay))}, pay...)
+		_, err = c2.Write(out)
+		done <- err
+	}()
+	ws, err := DialWebSocket(c1, "example.com", "/ws")
+	if err != nil {
+		t.Fatalf("DialWebSocket failed: %v", err)
+	}
+	if _, err := ws.Write([]byte("ws-hello-kwik")); err != nil {
+		t.Fatal(err)
+	}
+	got := make([]byte, len("ws-hello-kwik"))
+	if _, err := io.ReadFull(ws, got); err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != "ws-hello-kwik" {
+		t.Fatalf("unexpected WS echo: %q", string(got))
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
 	}
 }

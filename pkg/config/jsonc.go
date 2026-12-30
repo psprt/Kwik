@@ -44,18 +44,26 @@ type Inbound struct {
 	Reality   RealityConfig `json:"reality,omitempty"`
 }
 
-// Outbound configures an upstream dialer ("kpp", "direct", or "block").
+// Outbound configures an upstream dialer:
+// "kpp", "ss"/"shadowsocks", "anytls", "tuic", "hysteria2"/"hy2", "direct", or "block".
 type Outbound struct {
-	Tag         string        `json:"tag"`
-	Type        string        `json:"type"`                  // "kpp", "direct", "block"
-	Transport   string        `json:"transport,omitempty"`   // "tls", "reality", "quic", "auto"
-	Fingerprint string        `json:"fingerprint,omitempty"` // "chrome", "firefox", "safari", "ios", "random", "go"
-	ALPN        []string      `json:"alpn,omitempty"`
-	Server      string        `json:"server,omitempty"`
-	ServerName  string        `json:"server_name,omitempty"`
-	PSK         string        `json:"psk,omitempty"`
-	Insecure    bool          `json:"insecure,omitempty"`
-	Reality     RealityConfig `json:"reality,omitempty"`
+	Tag           string        `json:"tag"`
+	Type          string        `json:"type"`
+	Transport     string        `json:"transport,omitempty"`      // "tcp", "tls", "utls", "reality", "ws", "ws+tls", "ws+utls", "ws+reality", "quic", "auto"
+	Fingerprint   string        `json:"fingerprint,omitempty"`    // "chrome", "firefox", "safari", "ios", "random", "go"
+	ALPN          []string      `json:"alpn,omitempty"`
+	Server        string        `json:"server,omitempty"`
+	ServerName    string        `json:"server_name,omitempty"`
+	PSK           string        `json:"psk,omitempty"`
+	Method        string        `json:"method,omitempty"`         // Shadowsocks cipher
+	Password      string        `json:"password,omitempty"`       // SS/AnyTLS/TUIC/Hy2 password
+	UUID          string        `json:"uuid,omitempty"`           // TUIC v5 UUID
+	UDPRelayMode  string        `json:"udp_relay_mode,omitempty"` // TUIC v5: "native" | "quic"
+	PaddingScheme string        `json:"padding_scheme,omitempty"` // AnyTLS padding scheme
+	WSPath        string        `json:"ws_path,omitempty"`
+	WSHost        string        `json:"ws_host,omitempty"`
+	Insecure      bool          `json:"insecure,omitempty"`
+	Reality       RealityConfig `json:"reality,omitempty"`
 }
 
 // Route configures rule-based traffic dispatch.
@@ -239,7 +247,8 @@ func (c *Config) Validate() error {
 			return fmt.Errorf("duplicate outbound tag %q", o.Tag)
 		}
 		outTags[o.Tag] = true
-		switch o.Type {
+		oType := strings.ToLower(o.Type)
+		switch oType {
 		case "kpp":
 			if o.Server == "" {
 				return fmt.Errorf("outbound %q (kpp): server is required", o.Tag)
@@ -248,7 +257,7 @@ func (c *Config) Validate() error {
 				return fmt.Errorf("outbound %q (kpp): psk is required", o.Tag)
 			}
 			switch o.Transport {
-			case "", "tls", "reality", "quic", "auto":
+			case "", "tcp", "tls", "utls", "reality", "quic", "auto":
 			default:
 				return fmt.Errorf("outbound %q: unsupported transport %q", o.Tag, o.Transport)
 			}
@@ -256,6 +265,44 @@ func (c *Config) Validate() error {
 				if o.Reality.PublicKey == "" {
 					return fmt.Errorf("outbound %q (reality): reality.public_key is required", o.Tag)
 				}
+			}
+		case "ss", "shadowsocks":
+			if o.Server == "" {
+				return fmt.Errorf("outbound %q (ss): server is required", o.Tag)
+			}
+			if o.Method == "" {
+				return fmt.Errorf("outbound %q (ss): method is required", o.Tag)
+			}
+			if o.Password == "" {
+				return fmt.Errorf("outbound %q (ss): password is required", o.Tag)
+			}
+			switch o.Transport {
+			case "", "tcp", "tls", "utls", "reality", "ws", "ws+tls", "ws+utls", "ws+reality":
+			default:
+				return fmt.Errorf("outbound %q (ss): unsupported transport %q", o.Tag, o.Transport)
+			}
+		case "anytls":
+			if o.Server == "" {
+				return fmt.Errorf("outbound %q (anytls): server is required", o.Tag)
+			}
+			if o.Password == "" {
+				return fmt.Errorf("outbound %q (anytls): password is required", o.Tag)
+			}
+			switch o.Transport {
+			case "", "tcp", "tls", "utls", "reality", "ws", "ws+tls", "ws+utls", "ws+reality":
+			default:
+				return fmt.Errorf("outbound %q (anytls): unsupported transport %q", o.Tag, o.Transport)
+			}
+		case "tuic":
+			if o.Server == "" {
+				return fmt.Errorf("outbound %q (tuic): server is required", o.Tag)
+			}
+			if o.UUID == "" {
+				return fmt.Errorf("outbound %q (tuic): uuid is required", o.Tag)
+			}
+		case "hysteria2", "hy2":
+			if o.Server == "" {
+				return fmt.Errorf("outbound %q (hysteria2): server is required", o.Tag)
 			}
 		case "direct", "block":
 		default:
