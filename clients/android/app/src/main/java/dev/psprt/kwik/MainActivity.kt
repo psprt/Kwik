@@ -1,9 +1,14 @@
 package dev.psprt.kwik
 
+import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.Intent
 import android.net.VpnService
 import android.os.Bundle
+import android.view.View
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
@@ -15,7 +20,11 @@ import libkwik.Libkwik
 class MainActivity : AppCompatActivity() {
     private lateinit var statusText: TextView
     private lateinit var configInput: EditText
+    private lateinit var toggleBtn: Button
+    private lateinit var controlPanel: LinearLayout
+    private lateinit var boardView: WebView
     private var running = false
+    private var showingBoard = false
 
     private val vpnLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -25,31 +34,60 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(48, 64, 48, 48)
+            setPadding(36, 48, 36, 36)
+        }
+
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, 0, 0, 16)
         }
         val title = TextView(this).apply {
             text = getString(R.string.app_name)
-            textSize = 24f
+            textSize = 22f
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val switchViewBtn = Button(this).apply {
+            text = getString(R.string.btn_board)
+            setOnClickListener {
+                showingBoard = !showingBoard
+                if (showingBoard) {
+                    controlPanel.visibility = View.GONE
+                    boardView.visibility = View.VISIBLE
+                    text = getString(R.string.btn_control)
+                } else {
+                    boardView.visibility = View.GONE
+                    controlPanel.visibility = View.VISIBLE
+                    text = getString(R.string.btn_board)
+                }
+            }
+        }
+        header.addView(title)
+        header.addView(switchViewBtn)
+        root.addView(header)
+
+        controlPanel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
         }
         statusText = TextView(this).apply {
             text = getString(R.string.status_stopped)
-            setPadding(0, 16, 0, 24)
+            setPadding(0, 8, 0, 16)
         }
         configInput = EditText(this).apply {
             setText(KwikVpnService.DEFAULT_CONFIG.trim())
-            minLines = 8
+            minLines = 10
         }
-        val toggleBtn = Button(this).apply {
+        toggleBtn = Button(this).apply {
             text = getString(R.string.btn_start)
             setOnClickListener {
                 if (!running) {
                     val prep = VpnService.prepare(this@MainActivity)
                     if (prep != null) vpnLauncher.launch(prep) else launchService()
-                    text = getString(R.string.btn_stop)
                 } else {
                     val stopIntent = Intent(this@MainActivity, KwikVpnService::class.java).apply {
                         action = KwikVpnService.ACTION_STOP
@@ -63,13 +101,35 @@ class MainActivity : AppCompatActivity() {
         }
         val healthBtn = Button(this).apply {
             text = getString(R.string.btn_health)
-            setOnClickListener { statusText.text = Libkwik.healthJSON() }
+            setOnClickListener {
+                Thread {
+                    val json = runCatching { Libkwik.healthJSON() }.getOrElse { it.message ?: "error" }
+                    runOnUiThread { statusText.text = json }
+                }.start()
+            }
         }
-        root.addView(title)
-        root.addView(statusText)
-        root.addView(configInput)
-        root.addView(toggleBtn)
-        root.addView(healthBtn)
+        controlPanel.addView(statusText)
+        controlPanel.addView(configInput)
+        controlPanel.addView(toggleBtn)
+        controlPanel.addView(healthBtn)
+        root.addView(controlPanel)
+
+        boardView = WebView(this).apply {
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                0,
+                1f
+            )
+            webViewClient = WebViewClient()
+            settings.javaScriptEnabled = true
+            settings.domStorageEnabled = true
+            settings.allowFileAccess = true
+            settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+            loadUrl("file:///android_asset/ui/index.html")
+        }
+        root.addView(boardView)
+
         setContentView(root)
     }
 
@@ -80,5 +140,6 @@ class MainActivity : AppCompatActivity() {
         startService(intent)
         running = true
         statusText.text = getString(R.string.status_running)
+        toggleBtn.text = getString(R.string.btn_stop)
     }
 }

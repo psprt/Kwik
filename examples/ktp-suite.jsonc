@@ -1,5 +1,5 @@
 {
-  // Complete reference configuration demonstrating Kwik v0.6.0-alpha.1:
+  // Complete reference configuration demonstrating Kwik v0.6.1-alpha.1:
   // Gateway Mode, static DNS hosts, API secret, live rule reload,
   // AI Agent Sandbox, and embedded KTP/1 Remote Access Suite.
   "mode": "client",

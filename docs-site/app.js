@@ -15,7 +15,7 @@ const UI_TEXT = {
     copy: '复制',
     copied: '已复制',
     noMatch: '无匹配条目',
-    footLeft: '<strong>Kwik</strong> · v0.6.0-alpha.1 · Self-Hosted Network Workbench &amp; Control Plane',
+    footLeft: '<strong>Kwik</strong> · v0.6.1-alpha.1 · Self-Hosted Network Workbench &amp; Control Plane',
     footRight: 'MIT License · Lawful self-hosted research only · 0.x Pre-release',
     switchTo: 'EN'
   },
@@ -26,7 +26,7 @@ const UI_TEXT = {
     copy: 'Copy',
     copied: 'Copied',
     noMatch: 'No matching entries',
-    footLeft: '<strong>Kwik</strong> · v0.6.0-alpha.1 · Self-Hosted Network Workbench &amp; Control Plane',
+    footLeft: '<strong>Kwik</strong> · v0.6.1-alpha.1 · Self-Hosted Network Workbench &amp; Control Plane',
     footRight: 'MIT License · Lawful self-hosted research only · 0.x Pre-release',
     switchTo: '中文'
   }
@@ -91,7 +91,7 @@ const HERO_SVG = `
   <circle cx="20" cy="22" r="3" fill="var(--line-strong)"/>
   <circle cx="31" cy="22" r="3" fill="var(--line-strong)"/>
   <circle cx="42" cy="22" r="3" fill="var(--line-strong)"/>
-  <text x="56" y="25.5" font-family="ui-monospace,Consolas,monospace" font-size="9.5" fill="var(--muted)">kwik v0.6.0-alpha.1 · workbench / control plane</text>
+  <text x="56" y="25.5" font-family="ui-monospace,Consolas,monospace" font-size="9.5" fill="var(--muted)">kwik v0.6.1-alpha.1 · workbench / control plane</text>
 
   <rect x="18" y="56" width="90" height="30" rx="7" fill="var(--surface)" stroke="var(--line)"/>
   <text x="63" y="74.5" text-anchor="middle" font-family="ui-monospace,Consolas,monospace" font-size="8.2" font-weight="600" fill="var(--ink)">mixed :10810</text>
@@ -126,8 +126,8 @@ function getPages(lang) {
       isHome: true,
       title: zh ? '概览与架构' : 'Overview & Architecture',
       lead: zh
-        ? 'Kwik v0.6.0-alpha.1：自托管可编程网络工作台、可观测性网关、AI Agent 出口沙箱与 KTP/1 私有远程访问内核。'
-        : 'Kwik v0.6.0-alpha.1: self-hosted programmable network workbench, observability gateway, AI agent egress sandbox, and KTP/1 private remote access kernel.',
+        ? 'Kwik v0.6.1-alpha.1：自托管可编程网络工作台、可观测性网关、AI Agent 出口沙箱与 KTP/1 私有远程访问内核。'
+        : 'Kwik v0.6.1-alpha.1: self-hosted programmable network workbench, observability gateway, AI agent egress sandbox, and KTP/1 private remote access kernel.',
       html: `
         <div class="hero-card">
           <div>
@@ -168,7 +168,7 @@ function getPages(lang) {
         ? '纯命令行核心（仅英文、零 GUI）与桌面 GUI 包（双语、内嵌控制面板）独立发布，均支持 windows/arm64。'
         : 'Pure CLI core binaries (English-only, zero GUI) and Desktop GUI binaries (bilingual, embedded board) ship separately, including windows/arm64.',
       html: `
-        <h2>${zh ? '发布产物矩阵（v0.6.0-alpha.1）' : 'Release Artifacts (v0.6.0-alpha.1)'}</h2>
+        <h2>${zh ? '发布产物矩阵（v0.6.1-alpha.1）' : 'Release Artifacts (v0.6.1-alpha.1)'}</h2>
         <div class="table-card"><table>
           <thead><tr><th>${zh ? '类别' : 'Track'}</th><th>${zh ? '文件' : 'Artifacts'}</th><th>${zh ? '语言与说明' : 'Notes'}</th></tr></thead>
           <tbody>

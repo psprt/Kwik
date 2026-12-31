@@ -5,4 +5,6 @@
     <string name="btn_start">Start</string>
     <string name="btn_stop">Stop</string>
     <string name="btn_health">Check Health</string>
+    <string name="btn_board">Board</string>
+    <string name="btn_control">Config</string>
 </resources>

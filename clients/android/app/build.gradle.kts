@@ -1,6 +1,6 @@
 plugins {
-    id("com.android.application") version "8.5.2"
-    id("org.jetbrains.kotlin.android") version "1.9.24"
+    id("com.android.application")
+    id("org.jetbrains.kotlin.android")
 }
 
 android {
@@ -11,8 +11,31 @@ android {
         applicationId = "dev.psprt.kwik"
         minSdk = 24
         targetSdk = 34
-        versionCode = 6
-        versionName = "0.6.0-alpha.1"
+        versionCode = 7
+        versionName = "0.6.1-alpha.1"
+    }
+
+    val ksPath = System.getenv("KWIK_KEYSTORE_PATH")
+    val ksPass = System.getenv("KWIK_KEYSTORE_PASS")
+    val ksAlias = System.getenv("KWIK_KEY_ALIAS")
+    val ksKeyPass = System.getenv("KWIK_KEY_PASS") ?: ksPass
+
+    signingConfigs {
+        if (!ksPath.isNullOrBlank() && !ksPass.isNullOrBlank() && !ksAlias.isNullOrBlank() && file(ksPath).exists()) {
+            create("release") {
+                storeFile = file(ksPath)
+                storePassword = ksPass
+                keyAlias = ksAlias
+                keyPassword = ksKeyPass
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            isMinifyEnabled = false
+            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
+        }
     }
 
     buildFeatures {
@@ -31,6 +54,7 @@ android {
 dependencies {
     implementation(fileTree(mapOf("dir" to "libs", "include" to listOf("*.aar"))))
     implementation("androidx.core:core-ktx:1.13.1")
+    implementation("androidx.activity:activity-ktx:1.9.1")
     implementation("androidx.appcompat:appcompat:1.7.0")
     implementation("com.google.android.material:material:1.12.0")
 }

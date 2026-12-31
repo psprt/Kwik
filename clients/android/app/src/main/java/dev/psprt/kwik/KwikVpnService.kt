@@ -2,12 +2,16 @@ package dev.psprt.kwik
 
 import android.content.Intent
 import android.net.VpnService
-import android.os.ParcelFileDescriptor
+import android.util.Log
 import libkwik.Libkwik
 import libkwik.SocketProtector
+import java.util.concurrent.Executors
 
 class KwikVpnService : VpnService(), SocketProtector {
-    private var tunInterface: ParcelFileDescriptor? = null
+    private val executor = Executors.newSingleThreadExecutor()
+
+    @Volatile
+    private var active = false
 
     override fun protect(fd: Int): Boolean {
         return super.protect(fd)
@@ -15,12 +19,14 @@ class KwikVpnService : VpnService(), SocketProtector {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
-            stopTunnel()
-            stopSelf()
+            executor.execute {
+                stopTunnel()
+                stopSelf()
+            }
             return START_NOT_STICKY
         }
         val configJsonc = intent?.getStringExtra(EXTRA_CONFIG) ?: DEFAULT_CONFIG
-        startTunnel(configJsonc)
+        executor.execute { startTunnel(configJsonc) }
         return START_STICKY
     }
 
@@ -34,22 +40,30 @@ class KwikVpnService : VpnService(), SocketProtector {
             .addDnsServer("198.18.0.1")
             .establish() ?: return
 
-        tunInterface = pfd
-        Libkwik.startEngine(configJsonc, pfd.fd, this)
+        // Transfer FD ownership directly to Go's tun.OpenFromFD to prevent double-close.
+        val detachedFd = pfd.detachFd()
+        try {
+            Libkwik.startEngine(configJsonc, detachedFd, this)
+            active = true
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to start Kwik engine", e)
+            active = false
+        }
     }
 
     private fun stopTunnel() {
+        active = false
         runCatching { Libkwik.stopEngine() }
-        runCatching { tunInterface?.close() }
-        tunInterface = null
     }
 
     override fun onDestroy() {
-        stopTunnel()
+        executor.execute { stopTunnel() }
+        executor.shutdown()
         super.onDestroy()
     }
 
     companion object {
+        private const val TAG = "KwikVpnService"
         const val ACTION_STOP = "dev.psprt.kwik.STOP"
         const val EXTRA_CONFIG = "config_jsonc"
         const val DEFAULT_CONFIG = """

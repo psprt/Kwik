@@ -515,7 +515,7 @@ func (e *Engine) HealthJSON() any {
 	activeConns, totalConns, upBytes, downBytes := e.tracker.Totals()
 	return map[string]any{
 		"ok":                 true,
-		"version":            "0.6.0-alpha.1",
+		"version":            "0.6.1-alpha.1",
 		"mode":               e.cfg.Mode,
 		"uptime_sec":         int64(time.Since(e.startedAt).Seconds()),
 		"inbounds":           ins,

@@ -6,7 +6,7 @@ Documentation (ZH / EN): **[https://kwik.psprt.workers.dev](https://kwik.psprt.w
 
 > **Acceptable Use & Disclaimer:** Kwik is open-source networking infrastructure research software released under the [MIT License](LICENSE). It is intended strictly for **lawful self-hosted network engineering, traffic observability, local AI agent egress governance, and private remote administration** of infrastructure you own or are authorized to manage. Kwik does **not** bundle public endpoints, node directories, or third-party service recommendations. Users are solely responsible for complying with applicable laws and regulations.
 
-## Core Highlights (`v0.6.0-alpha.1`)
+## Core Highlights (`v0.6.1-alpha.1`)
 
 | Pillar | Packages | Highlights |
 | :--- | :--- | :--- |
@@ -79,4 +79,4 @@ CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o kwik ./cmd/kwik
 - **Milestone 3 (`2a10cac`)**: Self-owned XTLS REALITY client, pure-Go WebSocket & BLAKE3-256, modular transport adapters (`Shadowsocks`, `AnyTLS v2`, `TUIC v5`, `Hysteria2`), `import-uri` & `quick`.
 - **Milestone 4 (`v0.4.0-alpha.1`)**: Pure-Go TUN & Fake-IP DNS, binary `.srs` v1–v3 rule-sets + succinct domain trie + binary-search IP intervals, SNI sniffer, embedded `KTP/1` EdgePeer.
 - **Milestone 5 (`v0.5.1-alpha.1`)**: Native MCP server (`stdio` + `/mcp`), bilingual NL rule compiler, AI Agent Sandbox (`:10815`), sticky outbound groups, subscription importer, reference docs.
-- **Milestone 6 (`v0.6.0-alpha.1`)**: Full observability (`/connections`, `/requests`, `/events` SSE, Prometheus `/metrics`, `kwik ctl`, `kwik top`), Gateway Mode + static `dns.hosts` (IPv4/IPv6), atomic hot-reload (`SIGHUP`, `POST /reload`, `watch_config`, `rule_set_update_sec`), dual-stack IPv6 TUN + `sync.Pool`, `KTP Direct` UDP upgrade + masked `/api/grants`, standalone bilingual `web-board/`, separate `clients/desktop` (6 targets incl. `windows/arm64`), `clients/android`, `clients/macos-menubar`, bilingual `docs-site/`, MIT `LICENSE`.
+- **Milestone 6 (`v0.6.1-alpha.1`)**: Full observability (`/connections`, `/requests`, `/events` SSE, Prometheus `/metrics`, `kwik ctl`, `kwik top`), Gateway Mode + static `dns.hosts` (IPv4/IPv6), atomic hot-reload (`SIGHUP`, `POST /reload`, `watch_config`, `rule_set_update_sec`), dual-stack IPv6 TUN + `sync.Pool`, `KTP Direct` UDP upgrade + masked `/api/grants`, standalone bilingual `web-board/`, separate `clients/desktop` (6 targets incl. `windows/arm64`), `clients/android`, `clients/macos-menubar`, bilingual `docs-site/`, MIT `LICENSE`.

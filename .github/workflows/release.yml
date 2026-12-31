@@ -10,7 +10,7 @@ permissions:
   contents: write
 
 jobs:
-  test-and-release:
+  build-core:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -45,31 +45,109 @@ jobs:
             GOOS="$1" GOARCH="$2" CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o "dist/kwik-desktop-$1-$2$ext" ./clients/desktop
           done
 
-          # 3. Android (gomobile + Kotlin VpnService) & macOS SwiftUI menu-bar source archive
+          # 3. Android & macOS SwiftUI menu-bar source archive
           tar -czf dist/kwik-mobile-macos-src.tar.gz clients/android clients/macos-menubar
+          ls -lh dist
 
-          cd dist
-          sha256sum kwik-* > SHA256SUMS.txt
+      - name: Upload core artifacts
+        if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v4
+        with:
+          name: core-dist
+          path: dist/*
+
+  build-android:
+    if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.24'
+          cache-dependency-path: go.mod
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Ensure Android NDK is available
+        run: |
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+          NDK_DIR=""
+          if [ -d "$SDK/ndk" ] && [ -n "$(ls -A "$SDK/ndk" 2>/dev/null)" ]; then
+            NDK_DIR="$(ls -d "$SDK/ndk/"* | sort -V | tail -n 1)"
+          fi
+          if [ -z "$NDK_DIR" ]; then
+            yes | "$SDK/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
+            "$SDK/cmdline-tools/latest/bin/sdkmanager" "ndk;26.3.11579264"
+            NDK_DIR="$SDK/ndk/26.3.11579264"
+          fi
+          echo "ANDROID_NDK_HOME=$NDK_DIR" >> "$GITHUB_ENV"
+          echo "Using NDK: $NDK_DIR"
+
+      - name: Build libkwik.aar with gomobile
+        run: |
+          mkdir -p clients/android/app/libs
+          go install golang.org/x/mobile/cmd/gomobile@latest
+          go install golang.org/x/mobile/cmd/gobind@latest
+          export PATH="$(go env GOPATH)/bin:$PATH"
+          go get golang.org/x/mobile/bind
+          gomobile init
+          gomobile bind -target=android -androidapi=24 -ldflags="-s -w" -o clients/android/app/libs/libkwik.aar ./clients/android/libkwik
+          ls -lh clients/android/app/libs/libkwik.aar
+
+      - name: Build signed Android APK (universal)
+        run: |
+          mkdir -p dist-android
+          KS="$RUNNER_TEMP/kwik-release.jks"
+          keytool -genkeypair -v -keystore "$KS" -storepass kwikrelease -keypass kwikrelease \
+            -alias kwik -keyalg RSA -keysize 2048 -validity 3650 \
+            -dname "CN=Kwik, OU=OSS, O=psprt, L=Local, ST=NA, C=US"
+          KWIK_KEYSTORE_PATH="$KS" KWIK_KEYSTORE_PASS="kwikrelease" KWIK_KEY_ALIAS="kwik" KWIK_KEY_PASS="kwikrelease" \
+            gradle -p clients/android :app:assembleRelease --no-daemon
+          cp clients/android/app/build/outputs/apk/release/app-release.apk dist-android/kwik-android-universal.apk
+          cp clients/android/app/libs/libkwik.aar dist-android/libkwik.aar
+          ls -lh dist-android
+
+      - name: Upload Android artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-dist
+          path: dist-android/*
+
+  publish-release:
+    needs: [build-core, build-android]
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-dist
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt
+        run: |
+          cd release-dist
+          sha256sum kwik-* libkwik.aar > SHA256SUMS.txt
           ls -lh
+          cat SHA256SUMS.txt
 
       - name: Publish GitHub Release
-        if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
           generate_release_notes: true
           prerelease: ${{ contains(github.ref_name, '-') }}
           files: |
-            dist/kwik-linux-amd64
-            dist/kwik-linux-arm64
-            dist/kwik-darwin-amd64
-            dist/kwik-darwin-arm64
-            dist/kwik-windows-amd64.exe
-            dist/kwik-windows-arm64.exe
-            dist/kwik-desktop-linux-amd64
-            dist/kwik-desktop-linux-arm64
-            dist/kwik-desktop-darwin-amd64
-            dist/kwik-desktop-darwin-arm64
-            dist/kwik-desktop-windows-amd64.exe
-            dist/kwik-desktop-windows-arm64.exe
-            dist/kwik-mobile-macos-src.tar.gz
-            dist/SHA256SUMS.txt
+            release-dist/*
