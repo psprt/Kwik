@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -28,9 +29,10 @@ type Server struct {
 	hub        *Hub
 	edgePeer   *EdgePeer
 	dialTCP    func(ctx context.Context, addr string) (io.ReadWriteCloser, error)
-	httpServer *http.Server
-	ln         net.Listener
-	startedAt  time.Time
+	httpServer        *http.Server
+	ln                net.Listener
+	startedAt         time.Time
+	activeExitStreams atomic.Int64
 }
 
 // Option customizes an embedded KTP/1 Server.
@@ -75,6 +77,8 @@ func NewServer(cfg *Config, opts ...Option) (*Server, error) {
 	mux.HandleFunc("/api/wol", s.handleWOL)
 	mux.HandleFunc("/ws", hub.HandleWS)
 	mux.HandleFunc("/tcp", s.handleTCP)
+	mux.HandleFunc(ExitPath, s.handleExitNode)
+	mux.HandleFunc(ExitInfoPath, s.handleExitInfo)
 
 	s.httpServer = &http.Server{
 		Addr:              cfg.Listen,
@@ -172,6 +176,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 			"lanTcp":       true,
 			"routeViaKwik": s.cfg.RouteViaKwik && s.dialTCP != nil,
 			"wol":          true,
+			"exitNode":     s.cfg.ExitNode.Enabled,
 			"drive":        s.cfg.EdgePeer.Enabled && s.cfg.EdgePeer.DriveDir != "",
 			"inbox":        s.cfg.EdgePeer.Enabled && s.cfg.EdgePeer.InboxDir != "",
 		},

@@ -337,24 +337,26 @@ func (u *MuxUDPSession) Close() error {
 
 // muxTCPStream implements buffered full-duplex stream semantics.
 type muxTCPStream struct {
-	m       *MuxSession
-	id      uint32
-	pr      *io.PipeReader
-	pw      *io.PipeWriter
-	inCh    chan []byte
-	closeCh chan struct{}
-	once    sync.Once
+	m            *MuxSession
+	id           uint32
+	pr           *io.PipeReader
+	pw           *io.PipeWriter
+	inCh         chan []byte
+	closeCh      chan struct{}
+	once         sync.Once
+	lastWriteQoS uint8
 }
 
 func newMuxTCPStream(m *MuxSession, id uint32) *muxTCPStream {
 	pr, pw := io.Pipe()
 	st := &muxTCPStream{
-		m:       m,
-		id:      id,
-		pr:      pr,
-		pw:      pw,
-		inCh:    make(chan []byte, 128),
-		closeCh: make(chan struct{}),
+		m:            m,
+		id:           id,
+		pr:           pr,
+		pw:           pw,
+		inCh:         make(chan []byte, 128),
+		closeCh:      make(chan struct{}),
+		lastWriteQoS: QoSInteractive,
 	}
 	go func() {
 		defer pw.Close()
@@ -399,16 +401,21 @@ func (st *muxTCPStream) pushData(b []byte) {
 func (st *muxTCPStream) closeLocal() {
 	st.once.Do(func() {
 		close(st.closeCh)
-		_ = st.pr.Close()
+		// Do NOT close st.pr here: let the drain goroutine flush all queued
+		// chunks in st.inCh into pw, then defer pw.Close() delivers clean EOF.
 	})
 }
 
 func (st *muxTCPStream) closeBoth() {
 	st.m.mu.Lock()
 	delete(st.m.tcpStreams, st.id)
+	qos := st.lastWriteQoS
 	st.m.mu.Unlock()
 	st.closeLocal()
-	_ = st.m.Enqueue(&Frame{Type: FrameCloseTCP, QoS: QoSRealtime, StreamID: st.id})
+	_ = st.pr.Close()
+	// Send CloseTCP at the stream's last data QoS (never higher) so it cannot
+	// overtake queued FrameDataTCP chunks in the priority scheduler.
+	_ = st.m.Enqueue(&Frame{Type: FrameCloseTCP, QoS: qos, StreamID: st.id})
 }
 
 // MuxStream wraps muxTCPStream as an io.ReadWriteCloser.
@@ -436,6 +443,11 @@ func (ms *MuxStream) Write(p []byte) (int, error) {
 		if n > interactiveThreshold {
 			qos = QoSBulk
 		}
+		ms.s.m.mu.Lock()
+		if qos > ms.s.lastWriteQoS {
+			ms.s.lastWriteQoS = qos
+		}
+		ms.s.m.mu.Unlock()
 		if err := ms.s.m.Enqueue(&Frame{
 			Type:     FrameDataTCP,
 			QoS:      qos,

@@ -112,7 +112,7 @@ const PAGES = {
           <tr><td><strong>Hysteria2</strong></td><td><code>pkg/outbound/hysteria2.go</code></td><td>Yes</td><td>Yes</td><td>HTTP/3 <code>POST /auth</code> (HTTP 233)，<code>0x401</code> varint TCP 流与分片 QUIC datagram</td></tr>
           <tr><td><strong>TUN + Fake-IP</strong></td><td><code>pkg/tun</code>, <code>pkg/dns</code></td><td>Yes</td><td>Yes</td><td>纯 Go 用户态 TCP/UDP 状态机（无 gVisor），支持 Linux <code>/dev/net/tun</code>、macOS <code>utun</code>、Windows <code>wintun.dll</code> 动态加载、<code>OpenFromFD</code> 与 <code>PipeDevice</code>，默认池 <code>198.18.0.0/15</code></td></tr>
           <tr><td><strong>RuleSet / Sniff</strong></td><td><code>pkg/ruleset</code>, <code>pkg/router</code>, <code>pkg/sniff</code></td><td>—</td><td>—</td><td>二进制 <code>.srs</code> v1–v3 编解码、<code>.list</code>、JSONC source，Succinct 域名后缀 Trie，IPv4/IPv6 合并区间二分检索，TLS / HTTP / QUIC Initial SNI 提取</td></tr>
-          <tr><td><strong>Kwikr (KTP/1)</strong></td><td><code>pkg/ktp</code></td><td>WS / E2EE</td><td>—</td><td>可选进程内 P-256 ECDH + AES-256-GCM 边缘节点，提供 <code>/ws</code>、<code>/tcp</code>、<code>/api/health</code>、<code>/api/wol</code></td></tr>
+          <tr><td><strong>Kwikr (KTP/1)</strong></td><td><code>pkg/ktp</code>, <code>pkg/outbound/ktp_exit.go</code></td><td>WS / E2EE</td><td>—</td><td>可选进程内 P-256 ECDH + AES-256-GCM 边缘节点，提供 <code>/ws</code>、<code>/tcp</code>、<code>/ktp-exit</code>（<strong>KTP Egress</strong> 出口节点）、<code>/ktp-exit/info</code>、<code>/api/health</code>、<code>/api/wol</code></td></tr>
           <tr><td><strong>Control / MCP</strong></td><td><code>pkg/engine</code>, <code>pkg/mcp</code>, <code>pkg/nlrule</code></td><td>HTTP / stdio</td><td>—</td><td>控制 API（<code>/health</code>、<code>/explain</code>、<code>/probe</code>、<code>/select</code>、<code>/nl-rule</code>、<code>/sandbox/audit</code>）与 MCP <code>2024-11-05</code></td></tr>
         </tbody>
       </table></div>
@@ -282,7 +282,7 @@ const PAGES = {
       <h2>公共字段</h2>
       ${fieldTable([
         ['tag', 'string', REQ, '出站唯一标识符。'],
-        ['type', 'string', REQ, '<code>"kpp"</code>、<code>"ss"</code> / <code>"shadowsocks"</code>、<code>"anytls"</code>、<code>"tuic"</code>、<code>"hysteria2"</code> / <code>"hy2"</code>、<code>"selector"</code>、<code>"fallback"</code>、<code>"urltest"</code>、<code>"direct"</code> 或 <code>"block"</code>。'],
+        ['type', 'string', REQ, '<code>"kpp"</code>、<code>"ss"</code> / <code>"shadowsocks"</code>、<code>"anytls"</code>、<code>"tuic"</code>、<code>"hysteria2"</code> / <code>"hy2"</code>、<code>"ktp"</code> / <code>"ktp-exit"</code>、<code>"selector"</code>、<code>"fallback"</code>、<code>"urltest"</code>、<code>"direct"</code> 或 <code>"block"</code>。'],
         ['server', 'string', '协议出站必填', '远端服务地址（<code>host:port</code>）。'],
         ['transport', 'string', OPT('依协议'), '外层传输组合，支持值见各协议小节。'],
         ['server_name', 'string', OPT('—'), 'TLS / QUIC SNI 主机名。'],
@@ -336,7 +336,19 @@ const PAGES = {
         ['alpn', 'string[]', OPT('["h3"]'), 'ALPN 协议列表。']
       ])}
 
-      <h2>6. 出站分组：selector / fallback / urltest</h2>
+      <h2>6. ktp / ktp-exit — KTP Egress 出口节点出站</h2>
+      <div class="spec-section-meta">实现：pkg/outbound/ktp_exit.go · P-256 ECDH + AES-256-GCM · 仅支持 TCP 出口</div>
+      ${fieldTable([
+        ['server', 'string', REQ, '远端 <code>KTP Egress</code> 节点地址（<code>host:port</code>）。'],
+        ['password', 'string', OPT('""'), '对应服务端的 <code>kwikr.auth_token</code>（通过 <code>?token=</code> 鉴权）。'],
+        ['transport', 'string', OPT('"ws+tls"'), '<code>"ws"</code>、<code>"ws+tls"</code>、<code>"ws+utls"</code>、<code>"ws+reality"</code>（非 <code>ws</code> 前缀会自动补齐）。'],
+        ['ws_path', 'string', OPT('"/ktp-exit"'), 'WebSocket 端点路径。'],
+        ['server_name', 'string', OPT('—'), 'TLS SNI 主机名。'],
+        ['fingerprint', 'string', OPT('—'), 'uTLS 指纹（<code>ws+utls</code> / <code>ws+reality</code> 时生效）。']
+      ])}
+      ${code('jsonc', '{\n  "tag": "home-exit",\n  "type": "ktp",\n  "server": "exit.example.com:8787",\n  "transport": "ws+tls",\n  "password": "YOUR_AUTH_TOKEN"\n}')}
+
+      <h2>7. 出站分组：selector / fallback / urltest</h2>
       <div class="spec-section-meta">实现：pkg/engine/group.go · 支持 per-host 粘性绑定与失败冷却</div>
       ${fieldTable([
         ['outbounds', 'string[]', REQ, '成员出站 tag 列表（不可为空，且每个成员必须存在）。'],
@@ -348,7 +360,7 @@ const PAGES = {
       <p>当成员拨号失败时，分组将其标记为冷却状态（30 秒后允许重新参与选择）并立即回退到下一个健康成员。运行时可通过 <code>POST /select</code> 或 MCP <code>kwik_select_outbound</code> 显式切换。</p>
       ${code('jsonc', '{\n  "tag": "auto-group",\n  "type": "urltest",\n  "outbounds": ["node-a", "node-b", "direct"],\n  "url": "http://cp.cloudflare.com/generate_204",\n  "interval_sec": 300,\n  "sticky_ttl_sec": 600\n}')}
 
-      <h2>7. 内置出站：direct / block</h2>
+      <h2>8. 内置出站：direct / block</h2>
       <p>无需额外参数：<code>direct</code> 直接建立出站连接，<code>block</code> 立即丢弃/拒绝连接。</p>
     `
   },
@@ -450,13 +462,17 @@ const PAGES = {
         ['auto_accept_inbox', 'bool', OPT('false'), '是否自动接收投递文件。'],
         ['allow_loopback_tcp', 'bool', OPT('false'), '是否允许 <code>/tcp</code> 网关转发至 loopback 目标（默认关闭防 SSRF）。'],
         ['allowed_tcp_cidrs', 'string[]', OPT('[]'), '<code>/tcp</code> 网关允许的目标 CIDR 白名单。'],
-        ['route_via_kwik', 'bool', OPT('false'), '启用后 <code>/tcp</code> 网关出站流量经过 Kwik 路由引擎分流。'],
+        ['route_via_kwik', 'bool', OPT('false'), '启用后 <code>/tcp</code> 与 <code>/ktp-exit</code> 出站流量经过 Kwik 路由引擎分流。'],
+        ['exit_node', 'object', OPT('disabled'), '<strong>KTP Egress</strong> 出口节点配置：<code>enabled</code> (bool)、<code>allow_lan</code> (bool, 默认 false)、<code>allow_loopback</code> (bool, 默认 false)、<code>allowed_cidrs</code> (string[])、<code>max_streams</code> (int, 默认 128)、<code>idle_timeout_sec</code> (int, 默认 300)。'],
         ['wol_hosts', 'WOLHost[]', OPT('[]'), 'Wake-on-LAN 主机列表（字段：<code>name</code>, <code>mac</code>, <code>broadcast</code>, <code>port</code>, <code>ip</code>）。']
       ])}
+      <h2>KTP Egress 配置示例</h2>
+      ${code('jsonc', '"kwikr": {\n  "enabled": true,\n  "listen": "0.0.0.0:8787",\n  "auth_token": "CHANGE_ME_STRONG_TOKEN",\n  "route_via_kwik": true,\n  "exit_node": {\n    "enabled": true,\n    "allow_lan": false,\n    "allow_loopback": false,\n    "max_streams": 128,\n    "idle_timeout_sec": 300\n  }\n}')}
       <h2>暴露端点</h2>
       <ul>
         <li><code>/ws</code> — KTP/1 加密信令与 <code>0x12</code> 二进制中继帧。</li>
         <li><code>/tcp</code> — 受 SSRF 策略约束的 WebSocket-to-TCP 网关。</li>
+        <li><code>/ktp-exit</code> · <code>/ktp-exit/info</code> — <strong>KTP Egress</strong> 端到端加密出口节点与状态接口。</li>
         <li><code>/api/health</code> · <code>/api/wol</code> — 健康状态与 WOL 触发接口。</li>
       </ul>
     `

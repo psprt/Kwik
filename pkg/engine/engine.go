@@ -249,6 +249,17 @@ func New(cfg *config.Config) (*Engine, error) {
 				return nil, fmt.Errorf("outbound %q: %w", o.Tag, err)
 			}
 			outs[o.Tag] = ob
+		case "ktp", "ktp-exit":
+			ob, err := outbound.NewKTPExitOutbound(outbound.KTPExitOptions{
+				Tag:    o.Tag,
+				Server: o.Server,
+				Token:  o.Password,
+				Outer:  outer,
+			})
+			if err != nil {
+				return nil, fmt.Errorf("outbound %q: %w", o.Tag, err)
+			}
+			outs[o.Tag] = ob
 		}
 	}
 	return &Engine{
@@ -802,6 +813,16 @@ func (e *Engine) startKwikr(kc *config.KwikrConfig) (string, error) {
 	kcfg.EdgePeer.DriveWritable = kc.DriveWritable
 	kcfg.EdgePeer.InboxDir = kc.InboxDir
 	kcfg.EdgePeer.AutoAcceptInbox = kc.AutoAcceptInbox
+	if kc.ExitNode != nil {
+		kcfg.ExitNode = ktp.ExitNodeConfig{
+			Enabled:        kc.ExitNode.Enabled,
+			AllowLAN:       kc.ExitNode.AllowLAN,
+			AllowLoopback:  kc.ExitNode.AllowLoopback,
+			AllowedCIDRs:   kc.ExitNode.AllowedCIDRs,
+			MaxStreams:     kc.ExitNode.MaxStreams,
+			IdleTimeoutSec: kc.ExitNode.IdleTimeoutSec,
+		}
+	}
 	for _, wh := range kc.WOLHosts {
 		kcfg.WOLHosts = append(kcfg.WOLHosts, ktp.WOLHost{
 			Name:      wh.Name,

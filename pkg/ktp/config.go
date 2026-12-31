@@ -31,7 +31,18 @@ type EdgePeerConfig struct {
 	MaxUploadBytes  int64    `json:"maxUploadBytes"`
 }
 
-// Config configures the embedded Kwikr (KTP/1) Hub, EdgePeer, WOL, and /tcp gateway.
+// ExitNodeConfig configures KTP Egress (归家出口节点) — an authenticated, E2EE
+// multi-stream egress proxy exposed at /ktp-exit.
+type ExitNodeConfig struct {
+	Enabled        bool     `json:"enabled"`
+	AllowLAN       bool     `json:"allowLan"`
+	AllowLoopback  bool     `json:"allowLoopback"`
+	AllowedCIDRs   []string `json:"allowedCidrs,omitempty"`
+	MaxStreams     int      `json:"maxStreams"`
+	IdleTimeoutSec int      `json:"idleTimeoutSec"`
+}
+
+// Config configures the embedded Kwikr (KTP/1) Hub, EdgePeer, WOL, /tcp gateway, and KTP Egress.
 type Config struct {
 	Listen            string         `json:"listen"`
 	AuthToken         string         `json:"authToken,omitempty"`
@@ -41,10 +52,12 @@ type Config struct {
 	AllowLoopbackTCP  bool           `json:"allowLoopbackTcp"`
 	RouteViaKwik      bool           `json:"routeViaKwik"`
 	EdgePeer          EdgePeerConfig `json:"edgePeer"`
+	ExitNode          ExitNodeConfig `json:"exitNode"`
 	WOLHosts          []WOLHost      `json:"wolHosts,omitempty"`
 
-	lanPrefixes        []netip.Prefix
-	allowedTCPPrefixes []netip.Prefix
+	lanPrefixes         []netip.Prefix
+	allowedTCPPrefixes  []netip.Prefix
+	allowedExitPrefixes []netip.Prefix
 }
 
 // DefaultConfig returns secure, zero-disk-write defaults for embedding inside Kwik.
@@ -140,6 +153,25 @@ func (c *Config) Normalize() error {
 		c.allowedTCPPrefixes = append(c.allowedTCPPrefixes, p)
 	}
 
+	if c.ExitNode.MaxStreams <= 0 {
+		c.ExitNode.MaxStreams = 128
+	}
+	if c.ExitNode.IdleTimeoutSec <= 0 {
+		c.ExitNode.IdleTimeoutSec = 300
+	}
+	c.allowedExitPrefixes = nil
+	for _, s := range c.ExitNode.AllowedCIDRs {
+		s = strings.TrimSpace(s)
+		if s == "" {
+			continue
+		}
+		p, err := netip.ParsePrefix(s)
+		if err != nil {
+			return fmt.Errorf("ktp: invalid exitNode.allowedCidrs entry %q: %w", s, err)
+		}
+		c.allowedExitPrefixes = append(c.allowedExitPrefixes, p)
+	}
+
 	for i := range c.WOLHosts {
 		if c.WOLHosts[i].Broadcast == "" {
 			c.WOLHosts[i].Broadcast = "255.255.255.255"
@@ -198,4 +230,35 @@ func (c *Config) IsAllowedTCP(addr netip.Addr) bool {
 		}
 	}
 	return false
+}
+
+var cgnatPrefix = netip.MustParsePrefix("100.64.0.0/10")
+
+// IsAllowedExitIP checks whether addr is permitted as a KTP Egress destination.
+// Loopback, unspecified, multicast, link-local, and cloud metadata IPs are always blocked
+// unless ExitNode.AllowLoopback is explicitly enabled (loopback only).
+// RFC1918/ULA/CGNAT private ranges are blocked unless ExitNode.AllowLAN is enabled or matched by AllowedCIDRs.
+func (c *Config) IsAllowedExitIP(addr netip.Addr) bool {
+	if !addr.IsValid() {
+		return false
+	}
+	addr = addr.Unmap()
+	if addr.IsLoopback() {
+		return c.ExitNode.AllowLoopback
+	}
+	if IsBlockedMetadataOrLoopback(addr) {
+		return false
+	}
+	if len(c.allowedExitPrefixes) > 0 {
+		for _, p := range c.allowedExitPrefixes {
+			if p.Contains(addr) {
+				return true
+			}
+		}
+		return false
+	}
+	if addr.IsPrivate() || cgnatPrefix.Contains(addr) {
+		return c.ExitNode.AllowLAN
+	}
+	return true
 }

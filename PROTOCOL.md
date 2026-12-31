@@ -37,6 +37,7 @@ Pure stdlib Go embedding of Kwikr's `KTP/1` edge daemon (distinct from a Layer-3
 - Ephemeral P-256 ECDH + HKDF-SHA-256 + AES-256-GCM encrypted `KTP/1` signaling & `0x12` binary relay frames over `/ws`.
 - In-process headless `EdgePeer` (`/status`, `/wol`, LAN Drive, Drop-to-Home Inbox).
 - Optional SSRF-hardened `/tcp` WebSocket bridge that can route through Kwik's router when `route_via_kwik: true`.
+- **`KTP Egress` Exit Node (`/ktp-exit`, `/ktp-exit/info`)**: Authenticated, ephemeral P-256 ECDH + HKDF-SHA-256 + AES-256-GCM full-duplex TCP egress proxy (`exit_node` on server, outbound type `"ktp"` / `"ktp-exit"` on client). Blocks loopback, link-local, cloud metadata (`100.100.100.200`), and RFC1918/CGNAT ranges by default; can chain through Kwik's router when `route_via_kwik: true`.
 - `/api/health` and `/api/wol` HTTP endpoints in the same slim static binary.
 
 ## 6. Control Plane, Sticky Outbound Groups & Sandbox (v0.5.1-alpha.1)

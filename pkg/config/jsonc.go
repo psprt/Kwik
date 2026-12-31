@@ -57,24 +57,35 @@ type WOLHost struct {
 	IP        string `json:"ip,omitempty"`
 }
 
-// KwikrConfig embeds a zero-dependency Kwikr (KTP/1) Hub + headless EdgePeer inside Kwik.
+// KwikrExitNodeConfig enables KTP Egress (归家出口节点) on the embedded KTP/1 server.
+type KwikrExitNodeConfig struct {
+	Enabled        bool     `json:"enabled"`
+	AllowLAN       bool     `json:"allow_lan,omitempty"`
+	AllowLoopback  bool     `json:"allow_loopback,omitempty"`
+	AllowedCIDRs   []string `json:"allowed_cidrs,omitempty"`
+	MaxStreams     int      `json:"max_streams,omitempty"`
+	IdleTimeoutSec int      `json:"idle_timeout_sec,omitempty"`
+}
+
+// KwikrConfig embeds a zero-dependency Kwikr (KTP/1) Hub + headless EdgePeer + optional KTP Egress inside Kwik.
 type KwikrConfig struct {
-	Enabled          bool      `json:"enabled"`
-	Listen           string    `json:"listen,omitempty"` // defaults to "127.0.0.1:8787"
-	AuthToken        string    `json:"auth_token,omitempty"`
-	Name             string    `json:"name,omitempty"`
-	DeviceID         string    `json:"device_id,omitempty"`
-	JoinLAN          bool      `json:"join_lan"`
-	Spaces           []string  `json:"spaces,omitempty"`
-	DriveDir         string    `json:"drive_dir,omitempty"`
-	DriveName        string    `json:"drive_name,omitempty"`
-	DriveWritable    bool      `json:"drive_writable"`
-	InboxDir         string    `json:"inbox_dir,omitempty"`
-	AutoAcceptInbox  bool      `json:"auto_accept_inbox"`
-	AllowLoopbackTCP bool      `json:"allow_loopback_tcp,omitempty"`
-	AllowedTCPCIDRs  []string  `json:"allowed_tcp_cidrs,omitempty"`
-	RouteViaKwik     bool      `json:"route_via_kwik,omitempty"` // dial /tcp gateway targets via Kwik router
-	WOLHosts         []WOLHost `json:"wol_hosts,omitempty"`
+	Enabled          bool                 `json:"enabled"`
+	Listen           string               `json:"listen,omitempty"` // defaults to "127.0.0.1:8787"
+	AuthToken        string               `json:"auth_token,omitempty"`
+	Name             string               `json:"name,omitempty"`
+	DeviceID         string               `json:"device_id,omitempty"`
+	JoinLAN          bool                 `json:"join_lan"`
+	Spaces           []string             `json:"spaces,omitempty"`
+	DriveDir         string               `json:"drive_dir,omitempty"`
+	DriveName        string               `json:"drive_name,omitempty"`
+	DriveWritable    bool                 `json:"drive_writable"`
+	InboxDir         string               `json:"inbox_dir,omitempty"`
+	AutoAcceptInbox  bool                 `json:"auto_accept_inbox"`
+	AllowLoopbackTCP bool                 `json:"allow_loopback_tcp,omitempty"`
+	AllowedTCPCIDRs  []string             `json:"allowed_tcp_cidrs,omitempty"`
+	RouteViaKwik     bool                 `json:"route_via_kwik,omitempty"` // dial /tcp & /ktp-exit targets via Kwik router
+	ExitNode         *KwikrExitNodeConfig `json:"exit_node,omitempty"`
+	WOLHosts         []WOLHost            `json:"wol_hosts,omitempty"`
 }
 
 // RealityConfig configures REALITY-style raw-TLS authentication and decoy passthrough.
@@ -416,6 +427,15 @@ func (c *Config) Validate() error {
 		case "hysteria2", "hy2":
 			if o.Server == "" {
 				return fmt.Errorf("outbound %q (hysteria2): server is required", o.Tag)
+			}
+		case "ktp", "ktp-exit":
+			if o.Server == "" {
+				return fmt.Errorf("outbound %q (ktp): server is required", o.Tag)
+			}
+			switch strings.ToLower(o.Transport) {
+			case "", "ws", "ws+tls", "ws+utls", "ws+reality", "tcp", "tls", "utls", "reality":
+			default:
+				return fmt.Errorf("outbound %q (ktp): unsupported transport %q", o.Tag, o.Transport)
 			}
 		case "selector", "fallback", "urltest":
 			if len(o.Outbounds) == 0 {

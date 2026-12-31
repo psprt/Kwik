@@ -15,7 +15,7 @@ Documentation: **[https://kwik.psprt.workers.dev](https://kwik.psprt.workers.dev
 | **Hysteria2** | QUIC / HTTP/3 | Yes | Yes (Datagram) | HTTP/3 `POST /auth` (`233`), `0x401` varint TCP, fragmented UDP datagrams |
 | **TUN + Fake-IP DNS** | Pure-Go L3 (`pkg/tun`, `pkg/dns`) | Yes | Yes | Self-owned lean pure-Go userspace TCP/UDP engine, zero gVisor/CGo: Linux `/dev/net/tun`, macOS `utun`, Windows dynamic `wintun.dll`, `OpenFromFD` & `SetSocketProtector` + Fake-IP `198.18.0.0/15` |
 | **Rule Engine + `.srs`** | `pkg/ruleset`, `pkg/router`, `pkg/sniff` | — | — | Native binary `.srs` (v1–v3) reader, `.list`/JSONC, succinct domain trie, binary-search IP intervals, TLS/HTTP/QUIC SNI sniffing |
-| **Embedded Kwikr (`KTP/1`)** | `pkg/ktp` (stdlib-only) | WS/E2EE | — | Optional in-process `KTP/1` Hub, headless `EdgePeer` (Drive/Inbox/WOL), and `/tcp` gateway (note: app-layer E2EE, not L3 WireGuard VPN) |
+| **Embedded Kwikr (`KTP/1`)** | `pkg/ktp` (stdlib-only) | WS/E2EE | — | Optional in-process `KTP/1` Hub, headless `EdgePeer` (Drive/Inbox/WOL), `/tcp` gateway, and **`KTP Egress`** exit node (`/ktp-exit`, outbound type `ktp`) |
 | **MCP + NL Rules + Sandbox** | `pkg/mcp`, `pkg/nlrule`, `pkg/engine` | HTTP/stdio | — | Zero-dep MCP server (`kwik mcp` & `POST /mcp`), bilingual NL rule compiler (`kwik nl-rule`), AI Agent Sandbox (`:10815`), sticky `urltest`/`fallback`/`selector` groups |
 
 ## Outer Transport Credits
