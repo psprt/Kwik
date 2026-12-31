@@ -3,6 +3,7 @@ package tun
 import (
 	"bytes"
 	"io"
+	"net"
 	"net/netip"
 	"testing"
 	"time"
@@ -62,21 +63,12 @@ func TestTUNIPv6TCPUDPAndDNS(t *testing.T) {
 		FakeIP: pool,
 		DialTCP: func(meta ruleset.MatchMeta) (io.ReadWriteCloser, error) {
 			gotTCP <- meta.Host
-			c1, c2 := io.Pipe()
+			clientConn, serverConn := net.Pipe()
 			go func() {
-				defer c2.Close()
-				buf := make([]byte, 1024)
-				for {
-					n, err := c1.Read(buf)
-					if n > 0 {
-						_, _ = c2.Write(buf[:n])
-					}
-					if err != nil {
-						return
-					}
-				}
+				defer serverConn.Close()
+				_, _ = io.Copy(serverConn, serverConn)
 			}()
-			return &rwPair{r: c1, w: c2}, nil
+			return clientConn, nil
 		},
 		OpenUDP: func() (inbound.UDPHandler, error) {
 			return &fakeUDPHandler{ch: make(chan udpItem, 4)}, nil
@@ -160,22 +152,31 @@ func TestTUNIPv6TCPUDPAndDNS(t *testing.T) {
 		t.Fatal("timed out waiting for DialTCP")
 	}
 
+	// Read packets until we receive the echoed IPv6 TCP payload (ignoring pure ACKs).
+	var echoed []byte
+	deadline := time.Now().Add(2 * time.Second)
+	for len(echoed) < len(msg) && time.Now().Before(deadline) {
+		n, rerr := readPacketTimeout(peer, buf, time.Until(deadline))
+		if rerr != nil {
+			t.Fatalf("read echoed tcp6 payload: %v", rerr)
+		}
+		ip6Echo, perr := ParseIPv6(buf[:n])
+		if perr != nil || ip6Echo.NextHeader != ProtoTCP {
+			continue
+		}
+		th, terr := ParseTCP(ip6Echo.Payload)
+		if terr == nil && len(th.Payload) > 0 {
+			echoed = append(echoed, th.Payload...)
+		}
+	}
+	if !bytes.Equal(echoed, msg) {
+		t.Fatalf("tcp6 echo mismatch: got %q want %q", echoed, msg)
+	}
+
 	stats := st.Stats()
-	if stats.IPv6Packets < 4 || stats.DNSQueries != 1 {
+	if stats.IPv6Packets < 5 || stats.DNSQueries != 1 {
 		t.Fatalf("unexpected TUN stats: %+v", stats)
 	}
-}
-
-type rwPair struct {
-	r *io.PipeReader
-	w *io.PipeWriter
-}
-
-func (p *rwPair) Read(b []byte) (int, error)  { return p.r.Read(b) }
-func (p *rwPair) Write(b []byte) (int, error) { return p.w.Write(b) }
-func (p *rwPair) Close() error {
-	_ = p.r.Close()
-	return p.w.Close()
 }
 
 func readPacketTimeout(dev PacketDevice, buf []byte, timeout time.Duration) (int, error) {
