@@ -56,6 +56,30 @@ jobs:
           name: core-dist
           path: dist/*
 
+  build-openwrt:
+    if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.24'
+          cache-dependency-path: go.mod
+
+      - name: Build OpenWrt packages (7 architectures, .ipk + .tar.gz)
+        run: |
+          chmod +x scripts/package-openwrt.sh packaging/openwrt/kwik.init
+          ./scripts/package-openwrt.sh "${GITHUB_REF_NAME#v}" dist-openwrt
+
+      - name: Upload OpenWrt artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: openwrt-dist
+          path: dist-openwrt/*
+
   build-android:
     if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
@@ -104,19 +128,21 @@ jobs:
           export PATH="$(go env GOPATH)/bin:$PATH"
           go get golang.org/x/mobile/bind
           gomobile init
-          gomobile bind -target=android -androidapi=24 -ldflags="-s -w" -o clients/android/app/libs/libkwik.aar ./clients/android/libkwik
+          gomobile bind -target=android/arm64,android/arm,android/amd64 -androidapi=24 -ldflags="-s -w" -o clients/android/app/libs/libkwik.aar ./clients/android/libkwik
           ls -lh clients/android/app/libs/libkwik.aar
 
-      - name: Build signed Android APK (universal)
+      - name: Build signed Android APKs (split by ABI)
         run: |
           mkdir -p dist-android
           KS="$RUNNER_TEMP/kwik-release.jks"
           keytool -genkeypair -v -keystore "$KS" -storepass kwikrelease -keypass kwikrelease \
             -alias kwik -keyalg RSA -keysize 2048 -validity 3650 \
             -dname "CN=Kwik, OU=OSS, O=psprt, L=Local, ST=NA, C=US"
-          KWIK_KEYSTORE_PATH="$KS" KWIK_KEYSTORE_PASS="kwikrelease" KWIK_KEY_ALIAS="kwik" KWIK_KEY_PASS="kwikrelease" \
+          KWIK_KEYSTORE_PATH="$KS" KWIK_KEYSTORE_PASS="kwikrelease" KWIK_KEYSTORE_ALIAS="kwik" KWIK_KEY_PASS="kwikrelease" \
             gradle -p clients/android :app:assembleRelease --no-daemon
-          cp clients/android/app/build/outputs/apk/release/app-release.apk dist-android/kwik-android-universal.apk
+          cp clients/android/app/build/outputs/apk/release/app-arm64-v8a-release.apk dist-android/kwik-android-arm64-v8a.apk
+          cp clients/android/app/build/outputs/apk/release/app-armeabi-v7a-release.apk dist-android/kwik-android-armeabi-v7a.apk
+          cp clients/android/app/build/outputs/apk/release/app-x86_64-release.apk dist-android/kwik-android-x86_64.apk
           cp clients/android/app/libs/libkwik.aar dist-android/libkwik.aar
           ls -lh dist-android
 
@@ -127,7 +153,7 @@ jobs:
           path: dist-android/*
 
   publish-release:
-    needs: [build-core, build-android]
+    needs: [build-core, build-openwrt, build-android]
     if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     steps:

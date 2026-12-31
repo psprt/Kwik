@@ -26,7 +26,7 @@ import (
 //go:embed ui/*
 var uiFS embed.FS
 
-const desktopVersion = "0.6.1-alpha.1"
+const desktopVersion = "0.6.1-alpha.2"
 
 func starterConfig() string {
 	return `{

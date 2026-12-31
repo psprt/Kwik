@@ -1,0 +1,37 @@
+#!/bin/sh /etc/rc.common
+# OpenWrt procd init script for Kwik (compatible with OpenWrt 21.02 - 24.x)
+
+START=99
+STOP=10
+USE_PROCD=1
+
+PROG=/usr/bin/kwik
+CONF=/etc/kwik/config.jsonc
+
+start_service() {
+	[ -x "$PROG" ] || return 1
+	[ -f "$CONF" ] || return 1
+
+	procd_open_instance kwik
+	procd_set_param command "$PROG" run -c "$CONF"
+	procd_set_param file "$CONF"
+	procd_set_param respawn 3600 5 5
+	procd_set_param limits nofile="65536 65536"
+	procd_set_param stdout 1
+	procd_set_param stderr 1
+	procd_close_instance
+}
+
+reload_service() {
+	local pid
+	pid="$(pidof kwik 2>/dev/null || true)"
+	if [ -n "$pid" ]; then
+		kill -HUP $pid 2>/dev/null || true
+	else
+		start
+	fi
+}
+
+service_triggers() {
+	procd_add_reload_trigger "kwik"
+}

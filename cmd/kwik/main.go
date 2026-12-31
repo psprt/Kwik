@@ -25,7 +25,7 @@ import (
 	"github.com/psprt/kwik/pkg/transport"
 )
 
-const version = "0.6.1-alpha.1 (KPP/1 + Multi-Protocol + Cross-Platform TUN + SRS + KTP/1 Suite + MCP + Sandbox)"
+const version = "0.6.1-alpha.2 (KPP/1 + Multi-Protocol + Cross-Platform TUN + SRS + KTP/1 Suite + MCP + Sandbox)"
 
 func main() {
 	if len(os.Args) < 2 {

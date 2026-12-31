@@ -11,8 +11,17 @@ android {
         applicationId = "dev.psprt.kwik"
         minSdk = 24
         targetSdk = 34
-        versionCode = 7
-        versionName = "0.6.1-alpha.1"
+        versionCode = 8
+        versionName = "0.6.1-alpha.2"
+    }
+
+    splits {
+        abi {
+            isEnable = true
+            reset()
+            include("arm64-v8a", "armeabi-v7a", "x86_64")
+            isUniversalApk = false
+        }
     }
 
     val ksPath = System.getenv("KWIK_KEYSTORE_PATH")

@@ -1,0 +1,54 @@
+{
+  // Kwik OpenWrt starter configuration
+  // Compatible with OpenWrt 21.02+ (e.g., GL.iNet Brume 3 / ARM64) through 24.x
+  // Validate before starting: kwik check -c /etc/kwik/config.jsonc
+  "mode": "client",
+  "log_level": "info",
+
+  // HTTP Control API (change api_secret before exposing to LAN)
+  "api_listen": "0.0.0.0:10811",
+  "api_secret": "CHANGE_ME_CONTROL_SECRET",
+
+  // Optional LAN Gateway Mode DNS server
+  "gateway": {
+    "enabled": false,
+    "dns_listen": ":1053",
+    "allow_lan": true
+  },
+
+  "dns": {
+    "fakeip_enabled": false,
+    "fakeip_cidr": "198.18.0.0/15",
+    "upstream": "223.5.5.5:53"
+  },
+
+  "inbounds": [
+    {
+      "tag": "mixed-in",
+      "type": "mixed",
+      "listen": "0.0.0.0:10810"
+    }
+  ],
+
+  "outbounds": [
+    {
+      "tag": "direct",
+      "type": "direct"
+    },
+    {
+      "tag": "block",
+      "type": "block"
+    }
+  ],
+
+  "route": {
+    "watch_config": true,
+    "rules": [
+      {
+        "ip_cidr": ["127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"],
+        "outbound": "direct"
+      }
+    ],
+    "final": "direct"
+  }
+}

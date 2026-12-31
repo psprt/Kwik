@@ -15,7 +15,7 @@ const UI_TEXT = {
     copy: '复制',
     copied: '已复制',
     noMatch: '无匹配条目',
-    footLeft: '<strong>Kwik</strong> · v0.6.1-alpha.1 · Technical Reference Manual',
+    footLeft: '<strong>Kwik</strong> · v0.6.1-alpha.2 · Technical Reference Manual',
     footRight: 'MIT License · Pre-release 0.x',
     switchTo: 'EN'
   },
@@ -26,7 +26,7 @@ const UI_TEXT = {
     copy: 'Copy',
     copied: 'Copied',
     noMatch: 'No matching entries',
-    footLeft: '<strong>Kwik</strong> · v0.6.1-alpha.1 · Technical Reference Manual',
+    footLeft: '<strong>Kwik</strong> · v0.6.1-alpha.2 · Technical Reference Manual',
     footRight: 'MIT License · Pre-release 0.x',
     switchTo: '中文'
   }
@@ -91,7 +91,7 @@ const HERO_SVG = `
   <circle cx="20" cy="22" r="3" fill="var(--line-strong)"/>
   <circle cx="31" cy="22" r="3" fill="var(--line-strong)"/>
   <circle cx="42" cy="22" r="3" fill="var(--line-strong)"/>
-  <text x="56" y="25.5" font-family="ui-monospace,Consolas,monospace" font-size="9.5" fill="var(--muted)">kwik v0.6.1-alpha.1 · data / control plane</text>
+  <text x="56" y="25.5" font-family="ui-monospace,Consolas,monospace" font-size="9.5" fill="var(--muted)">kwik v0.6.1-alpha.2 · data / control plane</text>
 
   <rect x="18" y="56" width="90" height="30" rx="7" fill="var(--surface)" stroke="var(--line)"/>
   <text x="63" y="74.5" text-anchor="middle" font-family="ui-monospace,Consolas,monospace" font-size="8.2" font-weight="600" fill="var(--ink)">mixed :10810</text>
@@ -126,12 +126,12 @@ function getPages(lang) {
       isHome: true,
       title: zh ? '概览与架构' : 'Overview & Architecture',
       lead: zh
-        ? 'Kwik v0.6.1-alpha.1 技术参考手册：基于纯 Go（CGO_ENABLED=0）的自托管网络工作台、可观测性网关、AI Agent 出口沙箱与 KTP/1 远程访问内核。'
-        : 'Kwik v0.6.1-alpha.1 technical reference manual: pure-Go (CGO_ENABLED=0) self-hosted network workbench, observability gateway, AI agent egress sandbox, and KTP/1 remote access kernel.',
+        ? 'Kwik v0.6.1-alpha.2 技术参考手册：基于纯 Go（CGO_ENABLED=0）的自托管网络工作台、可观测性网关、AI Agent 出口沙箱与 KTP/1 远程访问内核。'
+        : 'Kwik v0.6.1-alpha.2 technical reference manual: pure-Go (CGO_ENABLED=0) self-hosted network workbench, observability gateway, AI agent egress sandbox, and KTP/1 remote access kernel.',
       html: `
         <div class="hero-card">
           <div>
-            <div class="hero-eyebrow">REFERENCE MANUAL · V0.6.1-ALPHA.1</div>
+            <div class="hero-eyebrow">REFERENCE MANUAL · V0.6.1-ALPHA.2</div>
             <div class="hero-title-row">
               <img src="icon.svg" alt="Kwik logo" width="38" height="38" style="border-radius:10px;display:block;box-shadow:0 2px 8px rgba(0,0,0,0.16);" />
               <h1>Kwik</h1>
@@ -185,18 +185,19 @@ function getPages(lang) {
         ? '命令行核心、桌面 GUI 与 Android APK 独立分发，所有二进制均附带 SHA-256 校验清单。'
         : 'CLI core binaries, Desktop GUI bundles, and the Android APK ship as distinct release assets verified by SHA-256 checksums.',
       html: `
-        <h2>${zh ? '发布产物（v0.6.1-alpha.1）' : 'Release Assets (v0.6.1-alpha.1)'}</h2>
+        <h2>${zh ? '发布产物（v0.6.1-alpha.2）' : 'Release Assets (v0.6.1-alpha.2)'}</h2>
         <div class="table-card"><table>
           <thead><tr><th>${zh ? '分类' : 'Track'}</th><th>${zh ? '文件名' : 'Assets'}</th><th>${zh ? '规格说明' : 'Details'}</th></tr></thead>
           <tbody>
             <tr><td><strong>Core CLI</strong></td><td><code>kwik-{linux,darwin,windows}-{amd64,arm64}[.exe]</code></td><td>${zh ? '无 GUI，<code>CGO_ENABLED=0</code> 静态构建（6 平台，含 <code>windows/arm64</code>，约 10–11 MiB）' : 'Headless static <code>CGO_ENABLED=0</code> builds (6 targets incl. <code>windows/arm64</code>, ~10–11 MiB)'}</td></tr>
             <tr><td><strong>Desktop GUI</strong></td><td><code>kwik-desktop-{linux,darwin,windows}-{amd64,arm64}[.exe]</code></td><td>${zh ? '内嵌双语控制面板与在线 JSONC 配置编辑器（6 平台，含 <code>windows/arm64</code>）' : 'Embeds bilingual control board and live JSONC editor (6 targets incl. <code>windows/arm64</code>)'}</td></tr>
-            <tr><td><strong>Android</strong></td><td><code>kwik-android-universal.apk</code> · <code>libkwik.aar</code></td><td>${zh ? '<code>VpnService</code> 原生壳（含内嵌 WebView 面板），以及可独立集成的 <code>gomobile</code> 归档' : 'Signed universal APK (<code>VpnService</code> + embedded WebView board) and standalone <code>gomobile</code> AAR'}</td></tr>
+            <tr><td><strong>Android</strong></td><td><code>kwik-android-{arm64-v8a,armeabi-v7a,x86_64}.apk</code> · <code>libkwik.aar</code></td><td>${zh ? '按 ABI 分包发布的签名 <code>VpnService</code> APK（不含 universal 包），以及独立 <code>gomobile</code> 归档' : 'Signed ABI-split <code>VpnService</code> APKs (no universal bundle) and standalone <code>gomobile</code> AAR'}</td></tr>
+            <tr><td><strong>OpenWrt</strong></td><td><code>kwik-openwrt-{arm64,armv7,amd64,386,mipsle-softfloat,mips-softfloat,riscv64}.{ipk,tar.gz}</code></td><td>${zh ? '适配 OpenWrt 21.02–24.x（含 Brume 3 ARM64），内置 <code>procd</code> 自启动与 <code>SIGHUP</code> 热重载脚本' : 'OpenWrt 21.02–24.x packages (incl. Brume 3 ARM64) with <code>procd</code> init script &amp; <code>SIGHUP</code> reload'}</td></tr>
             <tr><td><strong>Mobile / macOS Source</strong></td><td><code>kwik-mobile-macos-src.tar.gz</code></td><td>${zh ? 'Android Gradle 工程与 macOS SwiftUI 菜单栏伴侣源码' : 'Android Gradle project and macOS SwiftUI menu-bar companion source'}</td></tr>
             <tr><td><strong>Checksums</strong></td><td><code>SHA256SUMS.txt</code></td><td>${zh ? '全量发布产物 SHA-256 摘要' : 'SHA-256 digests for all release artifacts'}</td></tr>
           </tbody>
         </table></div>
-        ${code('bash', 'sha256sum -c SHA256SUMS.txt --ignore-missing\ninstall -m 0755 kwik-linux-amd64 /usr/local/bin/kwik\nkwik version')}
+        ${code('bash', 'sha256sum -c SHA256SUMS.txt --ignore-missing\ninstall -m 0755 kwik-linux-amd64 /usr/local/bin/kwik\nkwik version\n\n# OpenWrt 21+ (e.g. GL.iNet Brume 3 / ARM64)\nopkg install kwik-openwrt-arm64.ipk\nkwik check -c /etc/kwik/config.jsonc\n/etc/init.d/kwik start')}
 
         <h2>${zh ? '从源码构建' : 'Build from Source'}</h2>
         <p>${zh ? '环境要求：Go <code>1.24+</code>。' : 'Requirement: Go <code>1.24+</code>.'}</p>

@@ -78,7 +78,7 @@
     state.rxSeries = Array.from({ length: 60 }, (_, i) => 540000 + Math.cos(i / 3) * 190000 + Math.random() * 70000);
     state.gatewayOn = true;
     renderHealth({
-      version: '0.6.1-alpha.1', mode: 'client', uptime_sec: 4820, reload_count: 3,
+      version: '0.6.1-alpha.2', mode: 'client', uptime_sec: 4820, reload_count: 3,
       active_connections: 4, total_connections: 1284, total_up_bytes: 184220190, total_down_bytes: 1923441200,
       gateway_active: true,
       tun_stats: [{ active_tcp: 3, active_udp: 2, dns_queries: 612, ipv6_packets: 148, dropped_ipv6: 0 }],

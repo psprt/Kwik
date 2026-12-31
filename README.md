@@ -6,7 +6,7 @@ Documentation (ZH / EN): **[https://kwik.psprt.workers.dev](https://kwik.psprt.w
 
 > **Acceptable Use & Disclaimer:** Kwik is open-source networking infrastructure research software released under the [MIT License](LICENSE). It is intended strictly for **lawful self-hosted network engineering, traffic observability, local AI agent egress governance, and private remote administration** of infrastructure you own or are authorized to manage. Kwik does **not** bundle public endpoints, node directories, or third-party service recommendations. Users are solely responsible for complying with applicable laws and regulations.
 
-## Core Highlights (`v0.6.1-alpha.1`)
+## Core Highlights (`v0.6.1-alpha.2`)
 
 | Pillar | Packages | Highlights |
 | :--- | :--- | :--- |
@@ -17,14 +17,16 @@ Documentation (ZH / EN): **[https://kwik.psprt.workers.dev](https://kwik.psprt.w
 | **Pure-Go Dual-Stack L3 TUN** | `pkg/tun`, `pkg/sniff` | Self-owned lean pure-Go IPv4 + **IPv6** userspace TCP/UDP engine (zero gVisor/CGo) with `sync.Pool` packet buffers: Linux `/dev/net/tun`, macOS `utun`, Windows dynamic `wintun.dll`, `OpenFromFD` & `SetSocketProtector` hooks, TLS/HTTP/QUIC SNI sniffing |
 | **Modular Transport Adapters** | `pkg/kpp`, `pkg/transport`, `pkg/outbound` | Native `KPP/1` (`tls` / `reality` / `quic` / `dual` / `auto`) plus interoperable adapters for `Shadowsocks` (AEAD + SIP022 2022 + EIH), `AnyTLS v2`, `TUIC v5`, and `Hysteria2` |
 
-## Release Distributions (`v0.6.1-alpha.1`)
+## Release Distributions (`v0.6.1-alpha.2`)
 
 - **Core CLI (`cmd/kwik`, `CGO_ENABLED=0`, headless):**
   `kwik-linux-amd64`, `kwik-linux-arm64`, `kwik-darwin-amd64`, `kwik-darwin-arm64`, `kwik-windows-amd64.exe`, `kwik-windows-arm64.exe`
 - **Desktop GUI (`clients/desktop`, bilingual ZH/EN, embeds `web-board/`):**
   `kwik-desktop-linux-amd64`, `kwik-desktop-linux-arm64`, `kwik-desktop-darwin-amd64`, `kwik-desktop-darwin-arm64`, `kwik-desktop-windows-amd64.exe`, `kwik-desktop-windows-arm64.exe`
-- **Android (`clients/android`):**
-  `kwik-android-universal.apk` (signed `VpnService` app with embedded WebView board) and `libkwik.aar` (`gomobile` archive)
+- **Android (`clients/android`, split by ABI — no universal APK):**
+  `kwik-android-arm64-v8a.apk`, `kwik-android-armeabi-v7a.apk`, `kwik-android-x86_64.apk` (signed `VpnService` apps with embedded WebView board) and `libkwik.aar` (`gomobile` archive)
+- **OpenWrt (`packaging/openwrt`, OpenWrt 21.02–24.x, 7 architectures):**
+  `kwik-openwrt-{arm64,armv7,amd64,386,mipsle-softfloat,mips-softfloat,riscv64}.{ipk,tar.gz}` (includes `procd` init script with `SIGHUP` hot-reload and starter `/etc/kwik/config.jsonc`; e.g. `opkg install kwik-openwrt-arm64.ipk` on GL.iNet Brume 3 / MT5000 / MT6000)
 - **Mobile & macOS Source (`kwik-mobile-macos-src.tar.gz`):**
   Android Gradle project (`clients/android/`) and native SwiftUI macOS menu-bar companion (`clients/macos-menubar/`)
 - **Standalone Static Board (`web-board/`):** Bilingual control console with built-in demo mode (preview locally via `python3 -m http.server -d web-board 8090`).
@@ -80,4 +82,4 @@ CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o kwik ./cmd/kwik
 - **Milestone 3 (`2a10cac`)**: Self-owned XTLS REALITY client, pure-Go WebSocket & BLAKE3-256, modular transport adapters (`Shadowsocks`, `AnyTLS v2`, `TUIC v5`, `Hysteria2`), `import-uri` & `quick`.
 - **Milestone 4 (`v0.4.0-alpha.1`)**: Pure-Go TUN & Fake-IP DNS, binary `.srs` v1–v3 rule-sets + succinct domain trie + binary-search IP intervals, SNI sniffer, embedded `KTP/1` EdgePeer.
 - **Milestone 5 (`v0.5.1-alpha.1`)**: Native MCP server (`stdio` + `/mcp`), bilingual NL rule compiler, AI Agent Sandbox (`:10815`), sticky outbound groups, subscription importer, reference docs.
-- **Milestone 6 (`v0.6.1-alpha.1`)**: Full observability (`/connections`, `/requests`, `/events` SSE, Prometheus `/metrics`, `kwik ctl`, `kwik top`), Gateway Mode + static `dns.hosts` (IPv4/IPv6), atomic hot-reload (`SIGHUP`, `POST /reload`, `watch_config`, `rule_set_update_sec`), dual-stack IPv6 TUN + `sync.Pool`, `KTP Direct` UDP upgrade + masked `/api/grants`, standalone bilingual `web-board/`, separate `clients/desktop` (6 targets incl. `windows/arm64`), `clients/android`, `clients/macos-menubar`, bilingual `docs-site/`, MIT `LICENSE`.
+- **Milestone 6 (`v0.6.1-alpha.2`)**: Full observability (`/connections`, `/requests`, `/events` SSE, Prometheus `/metrics`, `kwik ctl`, `kwik top`), Gateway Mode + static `dns.hosts` (IPv4/IPv6), atomic hot-reload (`SIGHUP`, `POST /reload`, `watch_config`, `rule_set_update_sec`), dual-stack IPv6 TUN + `sync.Pool`, `KTP Direct` UDP upgrade + masked `/api/grants`, standalone bilingual `web-board/`, separate `clients/desktop` (6 targets incl. `windows/arm64`), `clients/android`, `clients/macos-menubar`, bilingual `docs-site/`, MIT `LICENSE`.
