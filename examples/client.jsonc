@@ -115,7 +115,7 @@
     },
     */
 
-    // 4. TUIC v5 ("QUIC v5")
+    // 4. TUIC v5
     /*
     {
       "tag": "tuic-v5",

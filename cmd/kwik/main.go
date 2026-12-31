@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"os"
@@ -18,12 +19,13 @@ import (
 	"github.com/psprt/kwik/pkg/kpp"
 	"github.com/psprt/kwik/pkg/mcp"
 	"github.com/psprt/kwik/pkg/nlrule"
+	"github.com/psprt/kwik/pkg/outbound"
 	"github.com/psprt/kwik/pkg/ruleset"
 	"github.com/psprt/kwik/pkg/sub"
 	"github.com/psprt/kwik/pkg/transport"
 )
 
-const version = "0.5.1-alpha.1 (Route A-Lite · KPP/1 + Multi-Protocol + TUN + SRS + KTP/1 + MCP + Sandbox)"
+const version = "0.6.0-alpha.1 (KPP/1 + Multi-Protocol + Cross-Platform TUN + SRS + KTP/1 Suite + MCP + Sandbox)"
 
 func main() {
 	if len(os.Args) < 2 {
@@ -72,7 +74,7 @@ func main() {
 		fmt.Println(string(b))
 	case "quick":
 		fs := flag.NewFlagSet("quick", flag.ExitOnError)
-		uri := fs.String("u", "", "airport / KPP share URI")
+		uri := fs.String("u", "", "node / KPP share URI")
 		listen := fs.String("l", "127.0.0.1:10810", "local mixed SOCKS5+HTTP listen address")
 		_ = fs.Parse(os.Args[2:])
 		if *uri == "" {
@@ -86,7 +88,7 @@ func main() {
 	case "test":
 		fs := flag.NewFlagSet("test", flag.ExitOnError)
 		cfgPath := fs.String("c", "", "path to JSONC config file")
-		uri := fs.String("u", "", "airport / KPP share URI")
+		uri := fs.String("u", "", "node / KPP share URI")
 		outbound := fs.String("outbound", "", "outbound tag to probe (default: route.final)")
 		probeURL := fs.String("url", "http://cp.cloudflare.com/generate_204", "URL to probe through outbound")
 		wantIP := fs.Bool("ip", false, "shorthand for -url http://api.ipify.org")
@@ -162,6 +164,44 @@ func main() {
 		}
 		b, _ := json.MarshalIndent(cfg, "", "  ")
 		fmt.Println(string(b))
+	case "ssh-proxy":
+		fs := flag.NewFlagSet("ssh-proxy", flag.ExitOnError)
+		server := fs.String("server", "", "KTP Shell server address (host:port)")
+		target := fs.String("target", "", "named ssh target declared in server kwikr.ssh_targets")
+		token := fs.String("token", "", "auth token or scoped grant secret (scope: ssh)")
+		trans := fs.String("transport", "ws+tls", "outer transport: ws | ws+tls | ws+utls | ws+reality")
+		sni := fs.String("sni", "", "TLS server name override")
+		fp := fs.String("fp", "", "uTLS fingerprint (chrome, firefox, safari, ios)")
+		insecure := fs.Bool("insecure", false, "skip TLS certificate verification")
+		_ = fs.Parse(os.Args[2:])
+		if *server == "" || *target == "" {
+			log.Fatal("usage: kwik ssh-proxy -server host:port -target <name> [-token tok] [-transport ws+tls]")
+		}
+		log.SetOutput(os.Stderr)
+		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer cancel()
+		stream, err := outbound.DialNamedSSH(ctx, outbound.KTPExitOptions{
+			Tag:    "ssh-proxy",
+			Server: *server,
+			Token:  *token,
+			Outer: transport.OuterOptions{
+				Transport:   *trans,
+				ServerName:  *sni,
+				Fingerprint: *fp,
+				Insecure:    *insecure,
+			},
+		}, *target)
+		if err != nil {
+			log.Fatalf("ssh-proxy connect failed: %v", err)
+		}
+		defer stream.Close()
+		done := make(chan struct{}, 2)
+		go func() { _, _ = io.Copy(stream, os.Stdin); done <- struct{}{} }()
+		go func() { _, _ = io.Copy(os.Stdout, stream); done <- struct{}{} }()
+		select {
+		case <-done:
+		case <-ctx.Done():
+		}
 	case "mcp":
 		fs := flag.NewFlagSet("mcp", flag.ExitOnError)
 		cfgPath := fs.String("c", "", "path to JSONC config file")
@@ -286,13 +326,14 @@ func printUsage() {
 	fmt.Println("  run -c <config.jsonc>          Start Kwik client or server")
 	fmt.Println("  test (-c cfg | -u uri) [opts]  Probe outbound latency/IP or test route match")
 	fmt.Println("  quick -u <uri> [-l addr]       Start local mixed proxy straight from a node URI (default :10810)")
-	fmt.Println("  import-uri [-listen addr] <uri> Convert an airport URI into JSONC client config")
+	fmt.Println("  import-uri [-listen addr] <uri> Convert a node URI into JSONC client config")
+	fmt.Println("  ssh-proxy -server h:p -target n OpenSSH ProxyCommand over KTP Shell (/ktp-ssh)")
 	fmt.Println("  mcp -c <config.jsonc>          Run zero-dependency stdio MCP control server")
 	fmt.Println("  nl-rule \"<intent>\"             Compile natural-language intent into a JSONC route rule")
 	fmt.Println("  sub-import [-listen addr] <url> Fetch subscription URL and emit JSONC with sticky urltest")
 	fmt.Println("  ruleset-info <file>            Inspect binary .srs / .list / .jsonc rule-set")
 	fmt.Println("  check -c <config.jsonc>        Validate JSONC configuration")
 	fmt.Println("  keygen                         Generate KPP/1 PSK + REALITY X25519 keypair")
-	fmt.Println("  parse-uri <uri>                Parse airport / KPP share URI")
+	fmt.Println("  parse-uri <uri>                Parse node / KPP share URI")
 	fmt.Println("  version                        Print version and protocol info")
 }

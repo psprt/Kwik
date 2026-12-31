@@ -34,7 +34,7 @@ const (
 	tuicAddrIPv6 = 0x02
 )
 
-// TUICOptions configures a TUIC v5 ("QUIC v5") outbound.
+// TUICOptions configures a TUIC v5 outbound.
 type TUICOptions struct {
 	Tag          string
 	Server       string

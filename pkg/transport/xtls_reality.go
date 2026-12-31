@@ -24,7 +24,7 @@ import (
 	utls "github.com/refraction-networking/utls"
 )
 
-// DecodeRealityPublicKey accepts standard Base64URL (airport pbk=...), Std Base64,
+// DecodeRealityPublicKey accepts standard Base64URL (pbk=...), Std Base64,
 // or 64-character hex encoded 32-byte X25519 public keys.
 func DecodeRealityPublicKey(raw string) ([]byte, error) {
 	s := strings.TrimSpace(raw)

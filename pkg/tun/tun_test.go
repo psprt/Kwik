@@ -376,4 +376,32 @@ func TestUTUNHeaderHelpersAndFDDevice(t *testing.T) {
 	if err := ProtectSocketFD(42); err != nil || protectedFD != 42 {
 		t.Fatalf("ProtectSocketFD mismatch: fd=%d err=%v", protectedFD, err)
 	}
+
+	// 4. Verify NewProtectedDialer invokes the callback on a real loopback dial
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		if c, err := ln.Accept(); err == nil {
+			_ = c.Close()
+		}
+	}()
+	called := 0
+	SetSocketProtector(func(fd int) error {
+		called++
+		if fd < 0 {
+			t.Errorf("expected valid socket fd, got %d", fd)
+		}
+		return nil
+	})
+	c, err := NewProtectedDialer(2 * time.Second).Dial("tcp", ln.Addr().String())
+	if err != nil {
+		t.Fatalf("NewProtectedDialer failed: %v", err)
+	}
+	_ = c.Close()
+	if called == 0 {
+		t.Fatal("expected NewProtectedDialer to invoke socket protector callback")
+	}
 }

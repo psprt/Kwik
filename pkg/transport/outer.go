@@ -7,6 +7,8 @@ import (
 	"net"
 	"strings"
 	"time"
+
+	"github.com/psprt/kwik/pkg/tun"
 )
 
 // OuterOptions configures composable outer transport layers:
@@ -59,7 +61,7 @@ func DialOuterStream(ctx context.Context, addr string, opts OuterOptions) (net.C
 			alpn = []string{"h2", "http/1.1"}
 		}
 		return (&tls.Dialer{
-			NetDialer: &net.Dialer{Timeout: 8 * time.Second},
+			NetDialer: tun.NewProtectedDialer(8 * time.Second),
 			Config: &tls.Config{
 				ServerName:         sni,
 				InsecureSkipVerify: opts.Insecure,
@@ -73,7 +75,7 @@ func DialOuterStream(ctx context.Context, addr string, opts OuterOptions) (net.C
 	var err error
 	switch mode {
 	case "tcp", "ws":
-		conn, err = (&net.Dialer{Timeout: 8 * time.Second}).DialContext(ctx, "tcp", addr)
+		conn, err = tun.NewProtectedDialer(8 * time.Second).DialContext(ctx, "tcp", addr)
 	case "tls", "ws+tls":
 		conn, err = dialTLS()
 	case "utls", "ws+utls":

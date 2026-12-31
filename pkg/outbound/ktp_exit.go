@@ -17,16 +17,18 @@ import (
 	"github.com/psprt/kwik/pkg/transport"
 )
 
-// KTPExitOptions configures a client outbound dialing through a KTP Egress (/ktp-exit) node.
+// KTPExitOptions configures a client outbound dialing through a KTP Egress (/ktp-exit)
+// or KTP Shell (/ktp-ssh) endpoint.
 type KTPExitOptions struct {
-	Tag   string
+	Tag    string
 	Server string
-	Token string
-	Outer transport.OuterOptions
+	Token  string
+	Outer  transport.OuterOptions
 }
 
-// KTPExitOutbound dials arbitrary TCP destinations through a KTP/1 Exit Node (KTP Egress)
-// using ephemeral P-256 ECDH + HKDF-SHA-256 + AES-256-GCM framing over WebSocket (ws / ws+tls / ws+utls / ws+reality).
+// KTPExitOutbound dials TCP streams and Full-Cone UDP associations through a KTP/1 Exit Node
+// using ephemeral P-256 ECDH + HKDF-SHA-256 + cached AES-256-GCM framing over WebSocket
+// (ws / ws+tls / ws+utls / ws+reality).
 type KTPExitOutbound struct {
 	opts KTPExitOptions
 }
@@ -55,18 +57,7 @@ func (o *KTPExitOutbound) Tag() string { return o.opts.Tag }
 // Close implements Outbound (per-stream connections close independently).
 func (o *KTPExitOutbound) Close() error { return nil }
 
-// OpenUDP returns an explicit error since KTP Egress currently tunnels TCP streams only.
-func (o *KTPExitOutbound) OpenUDP(_ context.Context) (inbound.UDPHandler, error) {
-	return nil, fmt.Errorf("ktp exit %q: UDP egress is not supported yet (TCP only)", o.opts.Tag)
-}
-
-// Dial delegates to DialTCP.
-func (o *KTPExitOutbound) Dial(ctx context.Context, target string) (io.ReadWriteCloser, error) {
-	return o.DialTCP(ctx, target)
-}
-
-// DialTCP establishes an E2EE KTP/1 Egress stream to target via the configured Exit Node.
-func (o *KTPExitOutbound) DialTCP(ctx context.Context, target string) (io.ReadWriteCloser, error) {
+func (o *KTPExitOutbound) dialHandshake(ctx context.Context, target, network string) (net.Conn, *ktp.SessionCipher, error) {
 	outer := o.opts.Outer
 	if o.opts.Token != "" {
 		sep := "?"
@@ -78,56 +69,104 @@ func (o *KTPExitOutbound) DialTCP(ctx context.Context, target string) (io.ReadWr
 
 	wsConn, err := transport.DialOuterStream(ctx, o.opts.Server, outer)
 	if err != nil {
-		return nil, fmt.Errorf("ktp exit connect %s: %w", o.opts.Server, err)
+		return nil, nil, fmt.Errorf("ktp connect %s: %w", o.opts.Server, err)
+	}
+	if dl, ok := ctx.Deadline(); ok {
+		_ = wsConn.SetDeadline(dl)
+	} else {
+		_ = wsConn.SetDeadline(time.Now().Add(10 * time.Second))
 	}
 
 	cPriv, cJWK, err := ktp.GenerateECDHKey()
 	if err != nil {
 		_ = wsConn.Close()
-		return nil, err
+		return nil, nil, err
 	}
 	if err := ktp.WriteExitJSON(wsConn, ktp.ExitMsgHello, ktp.ExitHello{
 		PubKey:  cJWK,
 		Target:  target,
-		Network: "tcp",
+		Network: network,
 	}); err != nil {
 		_ = wsConn.Close()
-		return nil, fmt.Errorf("ktp exit handshake write: %w", err)
+		return nil, nil, fmt.Errorf("ktp handshake write: %w", err)
 	}
 
 	var ready ktp.ExitReady
 	if err := ktp.ReadExitJSON(wsConn, ktp.ExitMsgReady, &ready); err != nil {
 		_ = wsConn.Close()
-		return nil, fmt.Errorf("ktp exit handshake read: %w", err)
+		return nil, nil, fmt.Errorf("ktp handshake read: %w", err)
 	}
 	if !ready.OK {
 		_ = wsConn.Close()
-		return nil, fmt.Errorf("ktp exit rejected: %s", ready.Error)
+		return nil, nil, fmt.Errorf("ktp rejected: %s", ready.Error)
 	}
 
 	aesKey, _, err := ktp.DeriveSession(cPriv, ready.PubKey)
 	if err != nil {
 		_ = wsConn.Close()
-		return nil, fmt.Errorf("ktp exit ecdh: %w", err)
+		return nil, nil, fmt.Errorf("ktp ecdh: %w", err)
 	}
+	sc, err := ktp.NewSessionCipher(aesKey)
+	if err != nil {
+		_ = wsConn.Close()
+		return nil, nil, err
+	}
+	_ = wsConn.SetDeadline(time.Time{})
+	return wsConn, sc, nil
+}
 
+// Dial delegates to DialTCP.
+func (o *KTPExitOutbound) Dial(ctx context.Context, target string) (io.ReadWriteCloser, error) {
+	return o.DialTCP(ctx, target)
+}
+
+// DialTCP establishes an E2EE KTP/1 Egress TCP stream to target via the configured Exit Node.
+func (o *KTPExitOutbound) DialTCP(ctx context.Context, target string) (io.ReadWriteCloser, error) {
+	wsConn, sc, err := o.dialHandshake(ctx, target, "tcp")
+	if err != nil {
+		return nil, err
+	}
 	return &ktpExitConn{
-		conn:   wsConn,
-		aesKey: aesKey,
-		txID:   ktp.NewTxID(),
-		nonce:  ktp.NewCounterNonce(),
+		conn:  wsConn,
+		sc:    sc,
+		txID:  ktp.NewTxID(),
+		nonce: ktp.NewCounterNonce(),
 	}, nil
 }
 
+// OpenUDP establishes an E2EE KTP/1 Egress UDP-over-WS association (UoT).
+func (o *KTPExitOutbound) OpenUDP(ctx context.Context) (inbound.UDPHandler, error) {
+	wsConn, sc, err := o.dialHandshake(ctx, "", "udp")
+	if err != nil {
+		return nil, err
+	}
+	return &ktpExitUDP{
+		conn:  wsConn,
+		sc:    sc,
+		txID:  ktp.NewTxID(),
+		nonce: ktp.NewCounterNonce(),
+	}, nil
+}
+
+// DialNamedSSH connects to a named SSH/TCP target exposed by /ktp-ssh (KTP Shell).
+func DialNamedSSH(ctx context.Context, opts KTPExitOptions, targetName string) (io.ReadWriteCloser, error) {
+	opts.Outer.WSPath = ktp.SSHPath
+	ob, err := NewKTPExitOutbound(opts)
+	if err != nil {
+		return nil, err
+	}
+	return ob.DialTCP(ctx, targetName)
+}
+
 type ktpExitConn struct {
-	conn   net.Conn
-	aesKey []byte
-	txID   string
-	nonce  *ktp.CounterNonce
-	seq    atomic.Uint32
-	rmu    sync.Mutex
-	rbuf   bytes.Buffer
-	wmu    sync.Mutex
+	conn  net.Conn
+	sc    *ktp.SessionCipher
+	txID  string
+	nonce *ktp.CounterNonce
+	seq   atomic.Uint32
+	rmu   sync.Mutex
+	rbuf  bytes.Buffer
+	wmu   sync.Mutex
 }
 
 func (c *ktpExitConn) Read(p []byte) (int, error) {
@@ -136,7 +175,7 @@ func (c *ktpExitConn) Read(p []byte) (int, error) {
 	if c.rbuf.Len() > 0 {
 		return c.rbuf.Read(p)
 	}
-	plain, err := ktp.ReadExitDataFrame(c.conn, c.aesKey)
+	plain, err := ktp.ReadExitDataFrameCipher(c.conn, c.sc)
 	if err != nil {
 		return 0, err
 	}
@@ -158,7 +197,7 @@ func (c *ktpExitConn) Write(p []byte) (int, error) {
 			chunk = chunk[:maxChunk]
 		}
 		seq := c.seq.Add(1)
-		if err := ktp.WriteExitDataFrame(c.conn, c.aesKey, c.txID, seq, c.nonce, chunk); err != nil {
+		if err := ktp.WriteExitDataFrameCipher(c.conn, c.sc, c.txID, seq, c.nonce, chunk); err != nil {
 			return total, err
 		}
 		total += len(chunk)
@@ -170,4 +209,37 @@ func (c *ktpExitConn) Write(p []byte) (int, error) {
 func (c *ktpExitConn) Close() error {
 	_ = c.conn.SetWriteDeadline(time.Now().Add(time.Second))
 	return c.conn.Close()
+}
+
+type ktpExitUDP struct {
+	conn  net.Conn
+	sc    *ktp.SessionCipher
+	txID  string
+	nonce *ktp.CounterNonce
+	seq   atomic.Uint32
+	wmu   sync.Mutex
+	rmu   sync.Mutex
+}
+
+func (u *ktpExitUDP) SendTo(addr string, data []byte) error {
+	u.wmu.Lock()
+	defer u.wmu.Unlock()
+	pkt := ktp.EncodeExitUDP(addr, data)
+	seq := u.seq.Add(1)
+	return ktp.WriteExitDataFrameCipher(u.conn, u.sc, u.txID, seq, u.nonce, pkt)
+}
+
+func (u *ktpExitUDP) RecvFrom() (string, []byte, error) {
+	u.rmu.Lock()
+	defer u.rmu.Unlock()
+	plain, err := ktp.ReadExitDataFrameCipher(u.conn, u.sc)
+	if err != nil {
+		return "", nil, err
+	}
+	return ktp.DecodeExitUDP(plain)
+}
+
+func (u *ktpExitUDP) Close() error {
+	_ = u.conn.SetWriteDeadline(time.Now().Add(time.Second))
+	return u.conn.Close()
 }

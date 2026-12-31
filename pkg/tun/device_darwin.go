@@ -85,7 +85,25 @@ func OpenTUN(name string, mtu int) (PacketDevice, error) {
 		return nil, fmt.Errorf("tun: getsockopt UTUN_OPT_IFNAME: %w", err)
 	}
 	ifName = strings.TrimRight(ifName, "\x00")
+	// Set non-blocking mode before os.NewFile so Go registers the utun fd with kqueue
+	// and Close() cleanly unblocks concurrent ReadPacket() calls.
+	if err := unix.SetNonblock(fd, true); err != nil {
+		_ = unix.Close(fd)
+		return nil, fmt.Errorf("tun: set nonblock on %s: %w", ifName, err)
+	}
 	return OpenFromFD(fd, ifName, mtu, true)
+}
+
+func ipv4MaskFromBitsDarwin(bits int) string {
+	var mask uint32
+	if bits > 0 {
+		if bits >= 32 {
+			mask = 0xffffffff
+		} else {
+			mask = ^uint32(0) << (32 - bits)
+		}
+	}
+	return fmt.Sprintf("%d.%d.%d.%d", byte(mask>>24), byte(mask>>16), byte(mask>>8), byte(mask))
 }
 
 // ConfigureInterface configures the IPv4 point-to-point address, MTU, and optional split-default routes on macOS.
@@ -107,8 +125,9 @@ func ConfigureInterface(name, cidr string, mtu int, autoRoute bool) error {
 		peer = addr
 	}
 
+	mask := ipv4MaskFromBitsDarwin(pfx.Bits())
 	cmds := [][]string{
-		{"ifconfig", name, "inet", addr.String(), peer.String(), "mtu", strconv.Itoa(mtu), "up"},
+		{"ifconfig", name, "inet", addr.String(), peer.String(), "netmask", mask, "mtu", strconv.Itoa(mtu), "up"},
 	}
 	if autoRoute {
 		// Split default route into two /1 routes to avoid overwriting the host's default route.

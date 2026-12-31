@@ -25,7 +25,7 @@ func FetchSubscription(ctx context.Context, rawURL string, timeout time.Duration
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("User-Agent", "kwik/0.5.1-alpha.1")
+	req.Header.Set("User-Agent", "kwik/0.6.0-alpha.1")
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err

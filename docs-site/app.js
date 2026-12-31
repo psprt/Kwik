@@ -50,7 +50,7 @@ const HERO_SVG = `
   <circle cx="20" cy="22" r="3" fill="var(--line-strong)"/>
   <circle cx="31" cy="22" r="3" fill="var(--line-strong)"/>
   <circle cx="42" cy="22" r="3" fill="var(--line-strong)"/>
-  <text x="56" y="25.5" font-family="ui-monospace,Consolas,monospace" font-size="9.5" fill="var(--muted)">kwik v0.5.1-alpha.1 · data / control plane</text>
+  <text x="56" y="25.5" font-family="ui-monospace,Consolas,monospace" font-size="9.5" fill="var(--muted)">kwik v0.6.0-alpha.1 · data / control plane</text>
 
   <rect x="18" y="56" width="90" height="30" rx="7" fill="var(--surface)" stroke="var(--line)"/>
   <text x="63" y="74.5" text-anchor="middle" font-family="ui-monospace,Consolas,monospace" font-size="8.4" font-weight="600" fill="var(--ink)">mixed :10810</text>
@@ -82,11 +82,11 @@ const PAGES = {
   overview: {
     isHome: true,
     title: '概览与架构',
-    lead: 'Kwik v0.5.1-alpha.1 技术参考手册：单一静态二进制（CGO_ENABLED=0），通过配置文件 mode 区分 client 与 server 角色。',
+    lead: 'Kwik v0.6.0-alpha.1 技术参考手册：单一静态二进制（CGO_ENABLED=0），通过配置文件 mode 区分 client 与 server 角色。',
     html: `
       <div class="hero-card">
         <div>
-          <div class="hero-eyebrow">REFERENCE MANUAL · V0.5.1-ALPHA.1</div>
+          <div class="hero-eyebrow">REFERENCE MANUAL · V0.6.0-ALPHA.1</div>
           <div class="hero-title-row">
             <img src="icon.svg" alt="Kwik logo" width="38" height="38" style="border-radius:10px;display:block;box-shadow:0 2px 8px rgba(0,0,0,0.16);" />
             <h1>Kwik</h1>
@@ -112,7 +112,7 @@ const PAGES = {
           <tr><td><strong>Hysteria2</strong></td><td><code>pkg/outbound/hysteria2.go</code></td><td>Yes</td><td>Yes</td><td>HTTP/3 <code>POST /auth</code> (HTTP 233)，<code>0x401</code> varint TCP 流与分片 QUIC datagram</td></tr>
           <tr><td><strong>TUN + Fake-IP</strong></td><td><code>pkg/tun</code>, <code>pkg/dns</code></td><td>Yes</td><td>Yes</td><td>纯 Go 用户态 TCP/UDP 状态机（无 gVisor），支持 Linux <code>/dev/net/tun</code>、macOS <code>utun</code>、Windows <code>wintun.dll</code> 动态加载、<code>OpenFromFD</code> 与 <code>PipeDevice</code>，默认池 <code>198.18.0.0/15</code></td></tr>
           <tr><td><strong>RuleSet / Sniff</strong></td><td><code>pkg/ruleset</code>, <code>pkg/router</code>, <code>pkg/sniff</code></td><td>—</td><td>—</td><td>二进制 <code>.srs</code> v1–v3 编解码、<code>.list</code>、JSONC source，Succinct 域名后缀 Trie，IPv4/IPv6 合并区间二分检索，TLS / HTTP / QUIC Initial SNI 提取</td></tr>
-          <tr><td><strong>Kwikr (KTP/1)</strong></td><td><code>pkg/ktp</code>, <code>pkg/outbound/ktp_exit.go</code></td><td>WS / E2EE</td><td>—</td><td>可选进程内 P-256 ECDH + AES-256-GCM 边缘节点，提供 <code>/ws</code>、<code>/tcp</code>、<code>/ktp-exit</code>（<strong>KTP Egress</strong> 出口节点）、<code>/ktp-exit/info</code>、<code>/api/health</code>、<code>/api/wol</code></td></tr>
+          <tr><td><strong>Kwikr (KTP/1)</strong></td><td><code>pkg/ktp</code>, <code>pkg/outbound/ktp_exit.go</code></td><td>WS / E2EE</td><td>Yes (UoT)</td><td>可选进程内 P-256 ECDH + AES-256-GCM（会话级 AEAD 缓存与 32 KB 缓冲池），提供 <strong>KTP Egress</strong>（TCP + UDP <code>/ktp-exit</code>）、<strong>KTP Grants</strong>（ACL 令牌）、<strong>KTP Funnel</strong>（<code>/ktp-funnel/</code>）、<strong>KTP Shell</strong>（<code>/ktp-ssh</code> + <code>kwik ssh-proxy</code>）</td></tr>
           <tr><td><strong>Control / MCP</strong></td><td><code>pkg/engine</code>, <code>pkg/mcp</code>, <code>pkg/nlrule</code></td><td>HTTP / stdio</td><td>—</td><td>控制 API（<code>/health</code>、<code>/explain</code>、<code>/probe</code>、<code>/select</code>、<code>/nl-rule</code>、<code>/sandbox/audit</code>）与 MCP <code>2024-11-05</code></td></tr>
         </tbody>
       </table></div>
@@ -337,10 +337,10 @@ const PAGES = {
       ])}
 
       <h2>6. ktp / ktp-exit — KTP Egress 出口节点出站</h2>
-      <div class="spec-section-meta">实现：pkg/outbound/ktp_exit.go · P-256 ECDH + AES-256-GCM · 仅支持 TCP 出口</div>
+      <div class="spec-section-meta">实现：pkg/outbound/ktp_exit.go · P-256 ECDH + 缓存 AES-256-GCM · 支持 TCP 与 UDP-over-KTP (OpenUDP)</div>
       ${fieldTable([
         ['server', 'string', REQ, '远端 <code>KTP Egress</code> 节点地址（<code>host:port</code>）。'],
-        ['password', 'string', OPT('""'), '对应服务端的 <code>kwikr.auth_token</code>（通过 <code>?token=</code> 鉴权）。'],
+        ['password', 'string', OPT('""'), '对应服务端的 <code>kwikr.auth_token</code> 或具备 <code>exit</code> scope 的 <code>grants[].secret</code>（通过 <code>?token=</code> 鉴权）。'],
         ['transport', 'string', OPT('"ws+tls"'), '<code>"ws"</code>、<code>"ws+tls"</code>、<code>"ws+utls"</code>、<code>"ws+reality"</code>（非 <code>ws</code> 前缀会自动补齐）。'],
         ['ws_path', 'string', OPT('"/ktp-exit"'), 'WebSocket 端点路径。'],
         ['server_name', 'string', OPT('—'), 'TLS SNI 主机名。'],
@@ -463,17 +463,22 @@ const PAGES = {
         ['allow_loopback_tcp', 'bool', OPT('false'), '是否允许 <code>/tcp</code> 网关转发至 loopback 目标（默认关闭防 SSRF）。'],
         ['allowed_tcp_cidrs', 'string[]', OPT('[]'), '<code>/tcp</code> 网关允许的目标 CIDR 白名单。'],
         ['route_via_kwik', 'bool', OPT('false'), '启用后 <code>/tcp</code> 与 <code>/ktp-exit</code> 出站流量经过 Kwik 路由引擎分流。'],
-        ['exit_node', 'object', OPT('disabled'), '<strong>KTP Egress</strong> 出口节点配置：<code>enabled</code> (bool)、<code>allow_lan</code> (bool, 默认 false)、<code>allow_loopback</code> (bool, 默认 false)、<code>allowed_cidrs</code> (string[])、<code>max_streams</code> (int, 默认 128)、<code>idle_timeout_sec</code> (int, 默认 300)。'],
+        ['exit_node', 'object', OPT('disabled'), '<strong>KTP Egress</strong> 出口节点（TCP + UDP-over-KTP）：<code>enabled</code> (bool)、<code>allow_lan</code> (bool, 默认 false)、<code>allow_loopback</code> (bool, 默认 false)、<code>allowed_cidrs</code> (string[])、<code>max_streams</code> (int, 默认 128)、<code>idle_timeout_sec</code> (int, 默认 300)。'],
+        ['grants', 'Grant[]', OPT('[]'), '<strong>KTP Grants</strong> 细粒度 ACL 令牌：<code>id</code>、<code>secret</code>、<code>scopes</code>（如 <code>["exit","funnel","ssh"]</code>）、<code>allowed_cidrs</code>、<code>allowed_ports</code>、<code>expires_at</code> (RFC3339)。常量时间比对；旧 <code>auth_token</code> 保留通配权限。'],
+        ['funnels', 'Funnel[]', OPT('[]'), '<strong>KTP Funnel</strong> 反向代理规则：<code>name</code>、<code>target</code> (本地 HTTP/WS URL)、<code>require_auth</code> (默认 true)、<code>strip_prefix</code> (默认 true)。绝不向下游泄漏 <code>token</code> / <code>X-Kwikr-Token</code>。'],
+        ['ssh_targets', 'SSHTarget[]', OPT('[]'), '<strong>KTP Shell</strong> 具名 SSH/TCP 目标：<code>name</code>、<code>addr</code> (<code>host:port</code>)。禁止任意主机拨号，<code>/api/health</code> 仅暴露目标名。'],
         ['wol_hosts', 'WOLHost[]', OPT('[]'), 'Wake-on-LAN 主机列表（字段：<code>name</code>, <code>mac</code>, <code>broadcast</code>, <code>port</code>, <code>ip</code>）。']
       ])}
-      <h2>KTP Egress 配置示例</h2>
-      ${code('jsonc', '"kwikr": {\n  "enabled": true,\n  "listen": "0.0.0.0:8787",\n  "auth_token": "CHANGE_ME_STRONG_TOKEN",\n  "route_via_kwik": true,\n  "exit_node": {\n    "enabled": true,\n    "allow_lan": false,\n    "allow_loopback": false,\n    "max_streams": 128,\n    "idle_timeout_sec": 300\n  }\n}')}
+      <h2>KTP 全套能力配置示例</h2>
+      ${code('jsonc', '"kwikr": {\n  "enabled": true,\n  "listen": "0.0.0.0:8787",\n  "auth_token": "CHANGE_ME_ADMIN_TOKEN",\n  "route_via_kwik": true,\n  "exit_node": {\n    "enabled": true,\n    "allow_lan": false,\n    "allow_loopback": false,\n    "max_streams": 128,\n    "idle_timeout_sec": 300\n  },\n  "grants": [\n    {\n      "id": "laptop-ssh",\n      "secret": "CHANGE_ME_GRANT_SECRET",\n      "scopes": ["ssh", "funnel"],\n      "expires_at": "2027-01-01T00:00:00Z"\n    }\n  ],\n  "funnels": [\n    { "name": "notes", "target": "http://127.0.0.1:8080", "require_auth": true, "strip_prefix": true }\n  ],\n  "ssh_targets": [\n    { "name": "home-box", "addr": "127.0.0.1:22" }\n  ]\n}')}
       <h2>暴露端点</h2>
       <ul>
         <li><code>/ws</code> — KTP/1 加密信令与 <code>0x12</code> 二进制中继帧。</li>
         <li><code>/tcp</code> — 受 SSRF 策略约束的 WebSocket-to-TCP 网关。</li>
-        <li><code>/ktp-exit</code> · <code>/ktp-exit/info</code> — <strong>KTP Egress</strong> 端到端加密出口节点与状态接口。</li>
-        <li><code>/api/health</code> · <code>/api/wol</code> — 健康状态与 WOL 触发接口。</li>
+        <li><code>/ktp-exit</code> · <code>/ktp-exit/info</code> — <strong>KTP Egress</strong> 端到端加密 TCP + UDP-over-KTP 出口节点与状态接口。</li>
+        <li><code>/ktp-funnel/&lt;name&gt;/...</code> — <strong>KTP Funnel</strong> 鉴权反向代理端点。</li>
+        <li><code>/ktp-ssh</code> — <strong>KTP Shell</strong> 具名 SSH/TCP 端到端加密隧道（配合 <code>kwik ssh-proxy</code>）。</li>
+        <li><code>/api/health</code> · <code>/api/wol</code> — 健康状态（含能力开关与 <code>ssh_targets</code> 名称列表）与 WOL 触发接口。</li>
       </ul>
     `
   },
@@ -490,6 +495,7 @@ const PAGES = {
           <tr><td><code>test</code></td><td><code>(-c cfg | -u uri) [-outbound tag] [-url http://...] [-ip] [-match host[:port]]</code></td><td>离线验证路由匹配（<code>-match</code>），或实测出站 HTTP 连通性与出口 IP（<code>-ip</code> 等价于 <code>-url http://api.ipify.org</code>）。</td></tr>
           <tr><td><code>quick</code></td><td><code>-u &lt;uri&gt; [-l 127.0.0.1:10810]</code></td><td>不写配置文件，直接从单节点 URI 启动本地 mixed 代理。</td></tr>
           <tr><td><code>import-uri</code></td><td><code>[-listen 127.0.0.1:10810] &lt;uri&gt;</code></td><td>将单节点分享 URI 转换为完整 JSONC 客户端配置输出到 stdout。</td></tr>
+          <tr><td><code>ssh-proxy</code></td><td><code>-server h:p -target name [-token tok] [-transport ws+tls] [-sni ...] [-fp ...] [-insecure]</code></td><td>通过 <strong>KTP Shell</strong> (<code>/ktp-ssh</code>) 建立端到端加密 SSH/TCP 隧道，可用作 OpenSSH <code>ProxyCommand</code>。</td></tr>
           <tr><td><code>sub-import</code></td><td><code>[-listen 127.0.0.1:10810] &lt;url&gt;</code></td><td>拉取远程订阅（20s 超时，上限 4 MB），生成含粘性 <code>urltest</code> 分组的 JSONC。</td></tr>
           <tr><td><code>parse-uri</code></td><td><code>&lt;uri&gt;</code></td><td>将任意支持的协议分享 URI 解析为 JSON 结构。</td></tr>
           <tr><td><code>ruleset-info</code></td><td><code>&lt;path.srs|.list|.jsonc&gt;</code></td><td>输出规则集格式、版本、规则数、域名/IP 区间/关键词/正则计数。</td></tr>

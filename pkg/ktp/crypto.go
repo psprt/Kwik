@@ -227,6 +227,59 @@ func txIDToBytes(idStr string, dst []byte) {
 	}
 }
 
+// SessionCipher caches an AES-256-GCM AEAD instance for repeated frame encrypt/decrypt
+// on a single KTP/1 session, avoiding per-frame key schedule expansion.
+type SessionCipher struct {
+	gcm cipher.AEAD
+}
+
+// NewSessionCipher builds a cached AES-256-GCM cipher from a 32-byte session key.
+func NewSessionCipher(aesKey []byte) (*SessionCipher, error) {
+	gcm, err := newGCM(aesKey)
+	if err != nil {
+		return nil, err
+	}
+	return &SessionCipher{gcm: gcm}, nil
+}
+
+// EncryptFrame encodes and encrypts a KTP/1 binary frame using the cached AEAD.
+func (sc *SessionCipher) EncryptFrame(frameType, flags byte, txIDHex string, chunkIdx uint32, nonce *CounterNonce, plain []byte) ([]byte, error) {
+	out := make([]byte, HeaderLen, HeaderLen+len(plain)+sc.gcm.Overhead())
+	out[0] = KTPMagic
+	out[1] = KTPVersion
+	out[2] = frameType
+	out[3] = flags
+	txIDToBytes(txIDHex, out[4:12])
+	binary.BigEndian.PutUint32(out[12:16], chunkIdx)
+	if nonce != nil {
+		nonce.Next(out[16:28])
+	} else if _, err := io.ReadFull(rand.Reader, out[16:28]); err != nil {
+		return nil, err
+	}
+	header := out[:HeaderLen]
+	out = sc.gcm.Seal(out, header[16:28], plain, header)
+	return out, nil
+}
+
+// DecryptFrame verifies header & AES-256-GCM tag using the cached AEAD.
+func (sc *SessionCipher) DecryptFrame(frame []byte) (*KTPFrame, error) {
+	if len(frame) < HeaderLen+16 || frame[0] != KTPMagic || frame[1] != KTPVersion {
+		return nil, errors.New("invalid KTP/1 frame header")
+	}
+	header := frame[:HeaderLen]
+	plain, err := sc.gcm.Open(nil, header[16:28], frame[HeaderLen:], header)
+	if err != nil {
+		return nil, err
+	}
+	return &KTPFrame{
+		Type:       header[2],
+		Flags:      header[3],
+		TxID:       hex.EncodeToString(header[4:12]),
+		ChunkIndex: binary.BigEndian.Uint32(header[12:16]),
+		Plain:      plain,
+	}, nil
+}
+
 // EncryptKTPFrame encodes and encrypts a KTP/1 binary frame with the 28-byte header as AAD.
 func EncryptKTPFrame(aesKey []byte, frameType, flags byte, txIDHex string, chunkIdx uint32, nonce *CounterNonce, plain []byte) ([]byte, error) {
 	gcm, err := newGCM(aesKey)

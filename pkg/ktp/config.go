@@ -53,6 +53,9 @@ type Config struct {
 	RouteViaKwik      bool           `json:"routeViaKwik"`
 	EdgePeer          EdgePeerConfig `json:"edgePeer"`
 	ExitNode          ExitNodeConfig `json:"exitNode"`
+	Grants            []Grant        `json:"grants,omitempty"`
+	Funnels           []FunnelRule   `json:"funnels,omitempty"`
+	SSHTargets        []SSHTarget    `json:"sshTargets,omitempty"`
 	WOLHosts          []WOLHost      `json:"wolHosts,omitempty"`
 
 	lanPrefixes         []netip.Prefix
@@ -178,6 +181,21 @@ func (c *Config) Normalize() error {
 		}
 		if c.WOLHosts[i].Port <= 0 || c.WOLHosts[i].Port > 65535 {
 			c.WOLHosts[i].Port = 9
+		}
+	}
+	for i := range c.Grants {
+		if err := c.Grants[i].normalize(); err != nil {
+			return err
+		}
+	}
+	for i := range c.Funnels {
+		if err := c.Funnels[i].normalize(); err != nil {
+			return err
+		}
+	}
+	for i := range c.SSHTargets {
+		if err := c.SSHTargets[i].normalize(); err != nil {
+			return err
 		}
 	}
 	return nil

@@ -415,7 +415,7 @@ func (e *Engine) HealthJSON() any {
 	e.mu.Unlock()
 	return map[string]any{
 		"ok":             true,
-		"version":        "0.5.1-alpha.1",
+		"version":        "0.6.0-alpha.1",
 		"mode":           e.cfg.Mode,
 		"inbounds":       ins,
 		"outbounds":      outs,
@@ -822,6 +822,30 @@ func (e *Engine) startKwikr(kc *config.KwikrConfig) (string, error) {
 			MaxStreams:     kc.ExitNode.MaxStreams,
 			IdleTimeoutSec: kc.ExitNode.IdleTimeoutSec,
 		}
+	}
+	for _, g := range kc.Grants {
+		kcfg.Grants = append(kcfg.Grants, ktp.Grant{
+			ID:           g.ID,
+			Secret:       g.Secret,
+			Scopes:       g.Scopes,
+			AllowedCIDRs: g.AllowedCIDRs,
+			AllowedPorts: g.AllowedPorts,
+			ExpiresAt:    g.ExpiresAt,
+		})
+	}
+	for _, f := range kc.Funnels {
+		kcfg.Funnels = append(kcfg.Funnels, ktp.FunnelRule{
+			Name:        f.Name,
+			Target:      f.Target,
+			RequireAuth: f.RequireAuth,
+			StripPrefix: f.StripPrefix,
+		})
+	}
+	for _, st := range kc.SSHTargets {
+		kcfg.SSHTargets = append(kcfg.SSHTargets, ktp.SSHTarget{
+			Name: st.Name,
+			Addr: st.Addr,
+		})
 	}
 	for _, wh := range kc.WOLHosts {
 		kcfg.WOLHosts = append(kcfg.WOLHosts, ktp.WOLHost{

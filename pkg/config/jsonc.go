@@ -67,25 +67,52 @@ type KwikrExitNodeConfig struct {
 	IdleTimeoutSec int      `json:"idle_timeout_sec,omitempty"`
 }
 
-// KwikrConfig embeds a zero-dependency Kwikr (KTP/1) Hub + headless EdgePeer + optional KTP Egress inside Kwik.
+// KwikrGrantConfig configures a scoped, optionally expiring KTP Grants token.
+type KwikrGrantConfig struct {
+	ID           string   `json:"id"`
+	Secret       string   `json:"secret"`
+	Scopes       []string `json:"scopes"`
+	AllowedCIDRs []string `json:"allowed_cidrs,omitempty"`
+	AllowedPorts []uint16 `json:"allowed_ports,omitempty"`
+	ExpiresAt    string   `json:"expires_at,omitempty"`
+}
+
+// KwikrFunnelConfig exposes a named local HTTP/WS service via /ktp-funnel/<name>/...
+type KwikrFunnelConfig struct {
+	Name        string `json:"name"`
+	Target      string `json:"target"`
+	RequireAuth *bool  `json:"require_auth,omitempty"`
+	StripPrefix *bool  `json:"strip_prefix,omitempty"`
+}
+
+// KwikrSSHTargetConfig exposes a named SSH/TCP target via /ktp-ssh (KTP Shell).
+type KwikrSSHTargetConfig struct {
+	Name string `json:"name"`
+	Addr string `json:"addr"`
+}
+
+// KwikrConfig embeds a zero-dependency Kwikr (KTP/1) Hub + headless EdgePeer + KTP suite inside Kwik.
 type KwikrConfig struct {
-	Enabled          bool                 `json:"enabled"`
-	Listen           string               `json:"listen,omitempty"` // defaults to "127.0.0.1:8787"
-	AuthToken        string               `json:"auth_token,omitempty"`
-	Name             string               `json:"name,omitempty"`
-	DeviceID         string               `json:"device_id,omitempty"`
-	JoinLAN          bool                 `json:"join_lan"`
-	Spaces           []string             `json:"spaces,omitempty"`
-	DriveDir         string               `json:"drive_dir,omitempty"`
-	DriveName        string               `json:"drive_name,omitempty"`
-	DriveWritable    bool                 `json:"drive_writable"`
-	InboxDir         string               `json:"inbox_dir,omitempty"`
-	AutoAcceptInbox  bool                 `json:"auto_accept_inbox"`
-	AllowLoopbackTCP bool                 `json:"allow_loopback_tcp,omitempty"`
-	AllowedTCPCIDRs  []string             `json:"allowed_tcp_cidrs,omitempty"`
-	RouteViaKwik     bool                 `json:"route_via_kwik,omitempty"` // dial /tcp & /ktp-exit targets via Kwik router
-	ExitNode         *KwikrExitNodeConfig `json:"exit_node,omitempty"`
-	WOLHosts         []WOLHost            `json:"wol_hosts,omitempty"`
+	Enabled          bool                   `json:"enabled"`
+	Listen           string                 `json:"listen,omitempty"` // defaults to "127.0.0.1:8787"
+	AuthToken        string                 `json:"auth_token,omitempty"`
+	Name             string                 `json:"name,omitempty"`
+	DeviceID         string                 `json:"device_id,omitempty"`
+	JoinLAN          bool                   `json:"join_lan"`
+	Spaces           []string               `json:"spaces,omitempty"`
+	DriveDir         string                 `json:"drive_dir,omitempty"`
+	DriveName        string                 `json:"drive_name,omitempty"`
+	DriveWritable    bool                   `json:"drive_writable"`
+	InboxDir         string                 `json:"inbox_dir,omitempty"`
+	AutoAcceptInbox  bool                   `json:"auto_accept_inbox"`
+	AllowLoopbackTCP bool                   `json:"allow_loopback_tcp,omitempty"`
+	AllowedTCPCIDRs  []string               `json:"allowed_tcp_cidrs,omitempty"`
+	RouteViaKwik     bool                   `json:"route_via_kwik,omitempty"` // dial /tcp & /ktp-exit targets via Kwik router
+	ExitNode         *KwikrExitNodeConfig   `json:"exit_node,omitempty"`
+	Grants           []KwikrGrantConfig     `json:"grants,omitempty"`
+	Funnels          []KwikrFunnelConfig    `json:"funnels,omitempty"`
+	SSHTargets       []KwikrSSHTargetConfig `json:"ssh_targets,omitempty"`
+	WOLHosts         []WOLHost              `json:"wol_hosts,omitempty"`
 }
 
 // RealityConfig configures REALITY-style raw-TLS authentication and decoy passthrough.

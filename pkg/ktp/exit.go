@@ -18,7 +18,7 @@ import (
 )
 
 const (
-	// ExitPath is the WebSocket endpoint for KTP Egress (归家出口节点).
+	// ExitPath is the WebSocket endpoint for KTP Egress (TCP & UDP).
 	ExitPath = "/ktp-exit"
 	// ExitInfoPath exposes authenticated exit-node capabilities and active stream count.
 	ExitInfoPath = "/ktp-exit/info"
@@ -31,11 +31,18 @@ const (
 	maxExitFrameBytes    = 4 * 1024 * 1024
 )
 
+var exitBufPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, 32*1024)
+		return &b
+	},
+}
+
 // ExitHello is the client→server handshake JSON payload carried in ExitMsgHello.
 type ExitHello struct {
 	PubKey  map[string]any `json:"pubKey"`
-	Target  string         `json:"target"`
-	Network string         `json:"network,omitempty"` // "tcp" (default)
+	Target  string         `json:"target,omitempty"`  // required for network="tcp"; optional for "udp"
+	Network string         `json:"network,omitempty"` // "tcp" (default) or "udp"
 }
 
 // ExitReady is the server→client handshake JSON payload carried in ExitMsgReady.
@@ -45,6 +52,27 @@ type ExitReady struct {
 	SAS        string         `json:"sas,omitempty"`
 	RemoteAddr string         `json:"remoteAddr,omitempty"`
 	Error      string         `json:"error,omitempty"`
+}
+
+// EncodeExitUDP writes [addrLen(2 BE)][addrStr][payload].
+func EncodeExitUDP(addr string, payload []byte) []byte {
+	out := make([]byte, 2+len(addr)+len(payload))
+	binary.BigEndian.PutUint16(out[0:2], uint16(len(addr)))
+	copy(out[2:2+len(addr)], addr)
+	copy(out[2+len(addr):], payload)
+	return out
+}
+
+// DecodeExitUDP parses [addrLen(2 BE)][addrStr][payload].
+func DecodeExitUDP(raw []byte) (addr string, payload []byte, err error) {
+	if len(raw) < 2 {
+		return "", nil, errors.New("ktp exit udp: short datagram header")
+	}
+	n := int(binary.BigEndian.Uint16(raw[0:2]))
+	if n <= 0 || 2+n > len(raw) {
+		return "", nil, fmt.Errorf("ktp exit udp: invalid addr length %d", n)
+	}
+	return string(raw[2 : 2+n]), raw[2+n:], nil
 }
 
 // WriteExitJSON writes [msgType(1)][len(2 BE)][json].
@@ -84,9 +112,9 @@ func ReadExitJSON(r io.Reader, wantType byte, out any) error {
 	return json.Unmarshal(raw, out)
 }
 
-// WriteExitDataFrame writes [ExitMsgData(1)][len(4 BE)][encrypted KTP/1 frame].
-func WriteExitDataFrame(w io.Writer, aesKey []byte, txID string, seq uint32, nonce *CounterNonce, plain []byte) error {
-	frame, err := EncryptKTPFrame(aesKey, FrameChunk, 0, txID, seq, nonce, plain)
+// WriteExitDataFrameCipher writes [ExitMsgData(1)][len(4 BE)][encrypted KTP/1 frame] using a cached SessionCipher.
+func WriteExitDataFrameCipher(w io.Writer, sc *SessionCipher, txID string, seq uint32, nonce *CounterNonce, plain []byte) error {
+	frame, err := sc.EncryptFrame(FrameChunk, 0, txID, seq, nonce, plain)
 	if err != nil {
 		return err
 	}
@@ -98,8 +126,8 @@ func WriteExitDataFrame(w io.Writer, aesKey []byte, txID string, seq uint32, non
 	return err
 }
 
-// ReadExitDataFrame reads [ExitMsgData(1)][len(4 BE)][encrypted KTP/1 frame] and decrypts it.
-func ReadExitDataFrame(r io.Reader, aesKey []byte) ([]byte, error) {
+// ReadExitDataFrameCipher reads [ExitMsgData(1)][len(4 BE)][encrypted KTP/1 frame] and decrypts using a cached SessionCipher.
+func ReadExitDataFrameCipher(r io.Reader, sc *SessionCipher) ([]byte, error) {
 	var hdr [5]byte
 	if _, err := io.ReadFull(r, hdr[:]); err != nil {
 		return nil, err
@@ -115,11 +143,29 @@ func ReadExitDataFrame(r io.Reader, aesKey []byte) ([]byte, error) {
 	if _, err := io.ReadFull(r, enc); err != nil {
 		return nil, err
 	}
-	dec, err := DecryptKTPFrame(aesKey, enc)
+	dec, err := sc.DecryptFrame(enc)
 	if err != nil {
 		return nil, err
 	}
 	return dec.Plain, nil
+}
+
+// WriteExitDataFrame writes a frame constructing a cipher from aesKey (kept for compatibility).
+func WriteExitDataFrame(w io.Writer, aesKey []byte, txID string, seq uint32, nonce *CounterNonce, plain []byte) error {
+	sc, err := NewSessionCipher(aesKey)
+	if err != nil {
+		return err
+	}
+	return WriteExitDataFrameCipher(w, sc, txID, seq, nonce, plain)
+}
+
+// ReadExitDataFrame reads a frame constructing a cipher from aesKey (kept for compatibility).
+func ReadExitDataFrame(r io.Reader, aesKey []byte) ([]byte, error) {
+	sc, err := NewSessionCipher(aesKey)
+	if err != nil {
+		return nil, err
+	}
+	return ReadExitDataFrameCipher(r, sc)
 }
 
 type wsBinaryReader struct {
@@ -159,7 +205,7 @@ func (s *Server) handleExitInfo(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
-	if !s.checkAuth(r) {
+	if _, ok := s.authorize(r, "exit"); !ok {
 		writeJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": "unauthorized"})
 		return
 	}
@@ -167,6 +213,7 @@ func (s *Server) handleExitInfo(w http.ResponseWriter, r *http.Request) {
 		"ok":            true,
 		"protocol":      "KTP/1-Egress",
 		"enabled":       s.cfg.ExitNode.Enabled,
+		"udp":           s.cfg.ExitNode.Enabled,
 		"nodeName":      s.cfg.EdgePeer.Name,
 		"allowLan":      s.cfg.ExitNode.AllowLAN,
 		"allowLoopback": s.cfg.ExitNode.AllowLoopback,
@@ -182,9 +229,12 @@ func (s *Server) handleExitNode(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "ktp exit node disabled", http.StatusForbidden)
 		return
 	}
-	if !s.checkAuth(r) {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
-		return
+	// Accept either "exit" or "exit-udp" on upgrade; enforce exact scope after reading hello.Network.
+	if _, okExit := s.authorize(r, "exit"); !okExit {
+		if _, okUDP := s.authorize(r, "exit-udp"); !okUDP {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
 	}
 	cur := s.activeExitStreams.Add(1)
 	defer s.activeExitStreams.Add(-1)
@@ -199,6 +249,8 @@ func (s *Server) handleExitNode(w http.ResponseWriter, r *http.Request) {
 	}
 	defer ws.Close(1000, "")
 
+	// Guard against slowloris holding activeExitStreams slots during handshake.
+	_ = ws.conn.SetDeadline(time.Now().Add(10 * time.Second))
 	wsR := &wsBinaryReader{ws: ws}
 	wsW := &wsBinaryWriter{ws: ws}
 
@@ -207,12 +259,18 @@ func (s *Server) handleExitNode(w http.ResponseWriter, r *http.Request) {
 		_ = WriteExitJSON(wsW, ExitMsgReady, ExitReady{OK: false, Error: "invalid handshake: " + err.Error()})
 		return
 	}
-	if hello.Target == "" {
-		_ = WriteExitJSON(wsW, ExitMsgReady, ExitReady{OK: false, Error: "missing target"})
-		return
+	netMode := strings.ToLower(strings.TrimSpace(hello.Network))
+	if netMode == "" {
+		netMode = "tcp"
 	}
-	if hello.Network != "" && !strings.EqualFold(hello.Network, "tcp") {
-		_ = WriteExitJSON(wsW, ExitMsgReady, ExitReady{OK: false, Error: "unsupported network: " + hello.Network})
+
+	requiredScope := "exit"
+	if netMode == "udp" {
+		requiredScope = "exit-udp"
+	}
+	grant, ok := s.authorize(r, requiredScope)
+	if !ok {
+		_ = WriteExitJSON(wsW, ExitMsgReady, ExitReady{OK: false, Error: "insufficient grant scope for " + netMode})
 		return
 	}
 
@@ -226,12 +284,32 @@ func (s *Server) handleExitNode(w http.ResponseWriter, r *http.Request) {
 		_ = WriteExitJSON(wsW, ExitMsgReady, ExitReady{OK: false, Error: "ecdh failed: " + err.Error()})
 		return
 	}
-
-	targetConn, resolvedAddr, err := s.dialExitTarget(r.Context(), hello.Target)
+	sc, err := NewSessionCipher(aesKey)
 	if err != nil {
 		_ = WriteExitJSON(wsW, ExitMsgReady, ExitReady{OK: false, Error: err.Error()})
 		return
 	}
+
+	if netMode == "udp" {
+		_ = ws.conn.SetDeadline(time.Time{})
+		s.serveExitUDP(r.Context(), ws, wsR, wsW, sc, sJWK, sas, grant)
+		return
+	}
+	if netMode != "tcp" {
+		_ = WriteExitJSON(wsW, ExitMsgReady, ExitReady{OK: false, Error: "unsupported network: " + hello.Network})
+		return
+	}
+	if hello.Target == "" {
+		_ = WriteExitJSON(wsW, ExitMsgReady, ExitReady{OK: false, Error: "missing target"})
+		return
+	}
+
+	targetConn, resolvedAddr, err := s.dialExitTarget(r.Context(), hello.Target, grant)
+	if err != nil {
+		_ = WriteExitJSON(wsW, ExitMsgReady, ExitReady{OK: false, Error: err.Error()})
+		return
+	}
+	_ = ws.conn.SetDeadline(time.Time{})
 
 	if err := WriteExitJSON(wsW, ExitMsgReady, ExitReady{
 		OK:         true,
@@ -259,7 +337,9 @@ func (s *Server) handleExitNode(w http.ResponseWriter, r *http.Request) {
 	// target → encrypted KTP/1 → client
 	go func() {
 		defer teardown()
-		buf := make([]byte, 32*1024)
+		bufPtr := exitBufPool.Get().(*[]byte)
+		defer exitBufPool.Put(bufPtr)
+		buf := *bufPtr
 		var seq uint32
 		for {
 			if tc, ok := targetConn.(interface{ SetReadDeadline(time.Time) error }); ok && idleTimeout > 0 {
@@ -268,7 +348,7 @@ func (s *Server) handleExitNode(w http.ResponseWriter, r *http.Request) {
 			n, rerr := targetConn.Read(buf)
 			if n > 0 {
 				seq++
-				if err := WriteExitDataFrame(wsW, aesKey, txID, seq, nonce, buf[:n]); err != nil {
+				if err := WriteExitDataFrameCipher(wsW, sc, txID, seq, nonce, buf[:n]); err != nil {
 					return
 				}
 			}
@@ -280,7 +360,7 @@ func (s *Server) handleExitNode(w http.ResponseWriter, r *http.Request) {
 
 	// client → decrypt KTP/1 → target
 	for {
-		plain, rerr := ReadExitDataFrame(wsR, aesKey)
+		plain, rerr := ReadExitDataFrameCipher(wsR, sc)
 		if rerr != nil {
 			return
 		}
@@ -295,7 +375,92 @@ func (s *Server) handleExitNode(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (s *Server) dialExitTarget(ctx context.Context, target string) (io.ReadWriteCloser, string, error) {
+func (s *Server) serveExitUDP(ctx context.Context, ws *WSConn, wsR io.Reader, wsW io.Writer, sc *SessionCipher, sJWK map[string]any, sas string, grant *Grant) {
+	pc, err := net.ListenPacket("udp", ":0")
+	if err != nil {
+		_ = WriteExitJSON(wsW, ExitMsgReady, ExitReady{OK: false, Error: "udp listen failed: " + err.Error()})
+		return
+	}
+	if err := WriteExitJSON(wsW, ExitMsgReady, ExitReady{
+		OK:         true,
+		PubKey:     sJWK,
+		SAS:        sas,
+		RemoteAddr: pc.LocalAddr().String(),
+	}); err != nil {
+		_ = pc.Close()
+		return
+	}
+
+	var closeOnce sync.Once
+	teardown := func() {
+		closeOnce.Do(func() {
+			_ = pc.Close()
+			_ = ws.Close(1000, "")
+		})
+	}
+	defer teardown()
+
+	txID := NewTxID()
+	nonce := NewCounterNonce()
+	idleTimeout := time.Duration(s.cfg.ExitNode.IdleTimeoutSec) * time.Second
+
+	// UDP socket → encrypted KTP/1 → client
+	go func() {
+		defer teardown()
+		buf := make([]byte, 65535)
+		var seq uint32
+		for {
+			if idleTimeout > 0 {
+				_ = pc.SetReadDeadline(time.Now().Add(idleTimeout))
+			}
+			n, from, rerr := pc.ReadFrom(buf)
+			if n > 0 && from != nil {
+				seq++
+				pkt := EncodeExitUDP(from.String(), buf[:n])
+				if err := WriteExitDataFrameCipher(wsW, sc, txID, seq, nonce, pkt); err != nil {
+					return
+				}
+			}
+			if rerr != nil {
+				return
+			}
+		}
+	}()
+
+	// client → decrypt KTP/1 → validate SSRF/grant per datagram → UDP socket
+	for {
+		plain, rerr := ReadExitDataFrameCipher(wsR, sc)
+		if rerr != nil {
+			return
+		}
+		dstStr, payload, err := DecodeExitUDP(plain)
+		if err != nil {
+			continue
+		}
+		host, portStr, err := net.SplitHostPort(dstStr)
+		if err != nil {
+			continue
+		}
+		port, err := strconv.Atoi(portStr)
+		if err != nil || port < 1 || port > 65535 {
+			continue
+		}
+		resolved, err := s.resolveAllowedExitAddr(ctx, host, port, grant)
+		if err != nil {
+			continue
+		}
+		udpAddr, err := net.ResolveUDPAddr("udp", resolved)
+		if err != nil {
+			continue
+		}
+		if idleTimeout > 0 {
+			_ = pc.SetWriteDeadline(time.Now().Add(idleTimeout))
+		}
+		_, _ = pc.WriteTo(payload, udpAddr)
+	}
+}
+
+func (s *Server) dialExitTarget(ctx context.Context, target string, grant *Grant) (io.ReadWriteCloser, string, error) {
 	host, portStr, err := net.SplitHostPort(target)
 	if err != nil {
 		return nil, "", fmt.Errorf("invalid target %q: %w", target, err)
@@ -305,7 +470,7 @@ func (s *Server) dialExitTarget(ctx context.Context, target string) (io.ReadWrit
 		return nil, "", fmt.Errorf("invalid target port %q", portStr)
 	}
 
-	resolvedAddr, err := s.resolveAllowedExitAddr(ctx, host, port)
+	resolvedAddr, err := s.resolveAllowedExitAddr(ctx, host, port, grant)
 	if err != nil {
 		return nil, "", err
 	}
@@ -326,9 +491,9 @@ func (s *Server) dialExitTarget(ctx context.Context, target string) (io.ReadWrit
 	return c, resolvedAddr, nil
 }
 
-func (s *Server) resolveAllowedExitAddr(ctx context.Context, host string, port int) (string, error) {
+func (s *Server) resolveAllowedExitAddr(ctx context.Context, host string, port int, grant *Grant) (string, error) {
 	if addr, err := netip.ParseAddr(host); err == nil {
-		if !s.cfg.IsAllowedExitIP(addr) {
+		if !s.cfg.IsAllowedExitIP(addr) || !grant.AllowsTarget(addr, port) {
 			return "", fmt.Errorf("exit target IP %s blocked by policy", addr)
 		}
 		return net.JoinHostPort(addr.Unmap().String(), strconv.Itoa(port)), nil
@@ -338,7 +503,7 @@ func (s *Server) resolveAllowedExitAddr(ctx context.Context, host string, port i
 		return "", fmt.Errorf("failed to resolve exit target %q", host)
 	}
 	for _, ip := range ips {
-		if !s.cfg.IsAllowedExitIP(ip) {
+		if !s.cfg.IsAllowedExitIP(ip) || !grant.AllowsTarget(ip, port) {
 			return "", fmt.Errorf("exit target IP %s (%s) blocked by policy", ip, host)
 		}
 	}

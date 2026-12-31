@@ -70,6 +70,7 @@ func loadWintun() error {
 }
 
 type windowsTUN struct {
+	sessionMu sync.RWMutex
 	adapter   uintptr
 	session   uintptr
 	readEvent syscall.Handle
@@ -134,18 +135,26 @@ func (w *windowsTUN) ReadPacket(buf []byte) (int, error) {
 		if w.closed.Load() {
 			return 0, io.EOF
 		}
+		w.sessionMu.RLock()
+		if w.closed.Load() || w.session == 0 {
+			w.sessionMu.RUnlock()
+			return 0, io.EOF
+		}
 		var size uint32
 		pktPtr, _, err := procReceivePacket.Call(w.session, uintptr(unsafe.Pointer(&size)))
 		if pktPtr != 0 {
 			src := unsafe.Slice((*byte)(unsafe.Pointer(pktPtr)), int(size))
 			n := copy(buf, src)
 			_, _, _ = procReleasePacket.Call(w.session, pktPtr)
+			w.sessionMu.RUnlock()
 			return n, nil
 		}
+		ev := w.readEvent
+		w.sessionMu.RUnlock()
 		var errno syscall.Errno
 		if errors.As(err, &errno) && errno == errorNoMoreItems {
-			// Wait up to 250ms so Close() unblocks promptly.
-			res, _ := syscall.WaitForSingleObject(w.readEvent, 250)
+			// Wait outside sessionMu up to 250ms so Close() acquires sessionMu promptly.
+			res, _ := syscall.WaitForSingleObject(ev, 250)
 			if res == waitObject0 || res == waitTimeout {
 				continue
 			}
@@ -156,11 +165,13 @@ func (w *windowsTUN) ReadPacket(buf []byte) (int, error) {
 }
 
 func (w *windowsTUN) WritePacket(pkt []byte) (int, error) {
-	if w.closed.Load() {
-		return 0, errors.New("tun windows adapter closed")
-	}
 	if len(pkt) == 0 {
 		return 0, nil
+	}
+	w.sessionMu.RLock()
+	defer w.sessionMu.RUnlock()
+	if w.closed.Load() || w.session == 0 {
+		return 0, errors.New("tun windows adapter closed")
 	}
 	w.writeMu.Lock()
 	defer w.writeMu.Unlock()
@@ -177,6 +188,9 @@ func (w *windowsTUN) WritePacket(pkt []byte) (int, error) {
 func (w *windowsTUN) Close() error {
 	w.closeOnce.Do(func() {
 		w.closed.Store(true)
+		// Acquire exclusive lock so all in-flight Receive/Send calls finish before EndSession.
+		w.sessionMu.Lock()
+		defer w.sessionMu.Unlock()
 		if w.session != 0 {
 			_, _, _ = procEndSession.Call(w.session)
 			w.session = 0
@@ -229,6 +243,16 @@ func ConfigureInterface(name, cidr string, mtu int, autoRoute bool) error {
 	for _, args := range cmds {
 		cmd := exec.Command(args[0], args[1:]...)
 		if out, err := cmd.CombinedOutput(); err != nil {
+			// Make route configuration idempotent across reconnects.
+			if len(args) >= 5 && args[0] == "netsh" && args[3] == "add" && args[4] == "route" {
+				setArgs := append([]string(nil), args...)
+				setArgs[3] = "set"
+				if out2, err2 := exec.Command(setArgs[0], setArgs[1:]...).CombinedOutput(); err2 == nil {
+					continue
+				} else {
+					return fmt.Errorf("%v failed: %w (%s); fallback %v failed: %v (%s)", args, err, string(out), setArgs, err2, string(out2))
+				}
+			}
 			return fmt.Errorf("%v failed: %w (%s)", args, err, string(out))
 		}
 	}

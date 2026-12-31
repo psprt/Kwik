@@ -5,9 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"sync"
 	"sync/atomic"
+	"syscall"
+	"time"
 )
 
 const (
@@ -41,6 +44,23 @@ func ProtectSocketFD(fd int) error {
 		return nil
 	}
 	return fn(fd)
+}
+
+// NewProtectedDialer returns a net.Dialer whose Control hook invokes the registered
+// socket protector callback (e.g. Android VpnService.protect) before connect().
+func NewProtectedDialer(timeout time.Duration) *net.Dialer {
+	return &net.Dialer{
+		Timeout: timeout,
+		Control: func(_, _ string, c syscall.RawConn) error {
+			socketProtectorMu.RLock()
+			hasProtector := socketProtectorFn != nil
+			socketProtectorMu.RUnlock()
+			if !hasProtector {
+				return nil
+			}
+			return protectRawConn(c)
+		},
+	}
 }
 
 // PrependUTUNHeader encodes a 4-byte big-endian AF prefix (AF_INET / AF_INET6) before pkt.

@@ -2,7 +2,6 @@ package ktp
 
 import (
 	"context"
-	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -33,6 +32,8 @@ type Server struct {
 	ln                net.Listener
 	startedAt         time.Time
 	activeExitStreams atomic.Int64
+	funnels           map[string]*FunnelRule
+	sshTargets        map[string]string
 }
 
 // Option customizes an embedded KTP/1 Server.
@@ -63,10 +64,18 @@ func NewServer(cfg *Config, opts ...Option) (*Server, error) {
 		hub.AttachEdgePeer(ep)
 	}
 	s := &Server{
-		cfg:       cfg,
-		hub:       hub,
-		edgePeer:  ep,
-		startedAt: time.Now(),
+		cfg:        cfg,
+		hub:        hub,
+		edgePeer:   ep,
+		startedAt:  time.Now(),
+		funnels:    make(map[string]*FunnelRule, len(cfg.Funnels)),
+		sshTargets: make(map[string]string, len(cfg.SSHTargets)),
+	}
+	for i := range cfg.Funnels {
+		s.funnels[cfg.Funnels[i].Name] = &cfg.Funnels[i]
+	}
+	for _, st := range cfg.SSHTargets {
+		s.sshTargets[st.Name] = st.Addr
 	}
 	for _, opt := range opts {
 		opt(s)
@@ -79,6 +88,8 @@ func NewServer(cfg *Config, opts ...Option) (*Server, error) {
 	mux.HandleFunc("/tcp", s.handleTCP)
 	mux.HandleFunc(ExitPath, s.handleExitNode)
 	mux.HandleFunc(ExitInfoPath, s.handleExitInfo)
+	mux.HandleFunc(FunnelPrefix, s.handleFunnel)
+	mux.HandleFunc(SSHPath, s.handleSSH)
 
 	s.httpServer = &http.Server{
 		Addr:              cfg.Listen,
@@ -121,23 +132,8 @@ func (s *Server) Close() error {
 }
 
 func (s *Server) checkAuth(r *http.Request) bool {
-	if s.cfg.AuthToken == "" {
-		return true
-	}
-	want := []byte(s.cfg.AuthToken)
-	candidates := []string{
-		r.URL.Query().Get("token"),
-		r.Header.Get("X-Kwikr-Token"),
-	}
-	if auth := r.Header.Get("Authorization"); strings.HasPrefix(strings.ToLower(auth), "bearer ") {
-		candidates = append(candidates, strings.TrimSpace(auth[7:]))
-	}
-	for _, c := range candidates {
-		if c != "" && subtle.ConstantTimeCompare([]byte(c), want) == 1 {
-			return true
-		}
-	}
-	return false
+	_, ok := s.authorize(r, "")
+	return ok
 }
 
 func writeJSON(w http.ResponseWriter, code int, v any) {
@@ -158,6 +154,14 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	for _, h := range s.cfg.WOLHosts {
 		wolNames = append(wolNames, h.Name)
 	}
+	funnelNames := make([]string, 0, len(s.funnels))
+	for name := range s.funnels {
+		funnelNames = append(funnelNames, name)
+	}
+	sshNames := make([]string, 0, len(s.sshTargets))
+	for name := range s.sshTargets {
+		sshNames = append(sshNames, name)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":           true,
 		"protocol":     "KTP/1",
@@ -167,16 +171,22 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		"edgeVersion":  embeddedVersion,
 		"nodeName":     s.cfg.EdgePeer.Name,
 		"uptimeSec":    int64(time.Since(s.startedAt).Seconds()),
-		"authRequired": s.cfg.AuthToken != "",
+		"authRequired": s.cfg.AuthToken != "" || len(s.cfg.Grants) > 0,
 		"rooms":        rooms,
 		"peers":        peers,
 		"wolHosts":     wolNames,
+		"funnels":      funnelNames,
+		"sshTargets":   sshNames,
 		"capabilities": map[string]bool{
 			"tcp":          true,
 			"lanTcp":       true,
 			"routeViaKwik": s.cfg.RouteViaKwik && s.dialTCP != nil,
 			"wol":          true,
 			"exitNode":     s.cfg.ExitNode.Enabled,
+			"exitUdp":      s.cfg.ExitNode.Enabled,
+			"grants":       len(s.cfg.Grants) > 0,
+			"funnel":       len(s.funnels) > 0,
+			"ssh":          len(s.sshTargets) > 0,
 			"drive":        s.cfg.EdgePeer.Enabled && s.cfg.EdgePeer.DriveDir != "",
 			"inbox":        s.cfg.EdgePeer.Enabled && s.cfg.EdgePeer.InboxDir != "",
 		},
@@ -191,7 +201,7 @@ func (s *Server) handleWOL(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
-	if !s.checkAuth(r) {
+	if _, ok := s.authorize(r, "wol"); !ok {
 		writeJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": "unauthorized"})
 		return
 	}
@@ -243,7 +253,8 @@ func (s *Server) handleWOL(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleTCP(w http.ResponseWriter, r *http.Request) {
-	if !s.checkAuth(r) {
+	grant, ok := s.authorize(r, "tcp")
+	if !ok {
 		http.Error(w, "Unauthorized", http.StatusUnauthorized)
 		return
 	}
@@ -259,7 +270,7 @@ func (s *Server) handleTCP(w http.ResponseWriter, r *http.Request) {
 	if s.cfg.RouteViaKwik && s.dialTCP != nil {
 		// Still block loopback/metadata IPs unless AllowLoopbackTCP is set.
 		if addr, err := netip.ParseAddr(host); err == nil {
-			if !s.cfg.AllowLoopbackTCP && IsBlockedMetadataOrLoopback(addr) {
+			if (!s.cfg.AllowLoopbackTCP && IsBlockedMetadataOrLoopback(addr)) || !grant.AllowsTarget(addr, port) {
 				http.Error(w, "target IP blocked by policy", http.StatusForbidden)
 				return
 			}
@@ -271,7 +282,7 @@ func (s *Server) handleTCP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	} else {
-		dialAddr, err := s.resolveAllowedTCPAddr(r.Context(), host, port)
+		dialAddr, err := s.resolveAllowedTCPAddr(r.Context(), host, port, grant)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusForbidden)
 			return
@@ -331,9 +342,9 @@ func (s *Server) handleTCP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (s *Server) resolveAllowedTCPAddr(ctx context.Context, host string, port int) (string, error) {
+func (s *Server) resolveAllowedTCPAddr(ctx context.Context, host string, port int, grant *Grant) (string, error) {
 	if addr, err := netip.ParseAddr(host); err == nil {
-		if !s.cfg.IsAllowedTCP(addr) {
+		if !s.cfg.IsAllowedTCP(addr) || !grant.AllowsTarget(addr, port) {
 			return "", fmt.Errorf("target IP %s not allowed by TCP allowlist", addr)
 		}
 		return net.JoinHostPort(addr.Unmap().String(), strconv.Itoa(port)), nil
@@ -343,7 +354,7 @@ func (s *Server) resolveAllowedTCPAddr(ctx context.Context, host string, port in
 		return "", fmt.Errorf("failed to resolve host %q", host)
 	}
 	for _, ip := range ips {
-		if !s.cfg.IsAllowedTCP(ip) {
+		if !s.cfg.IsAllowedTCP(ip) || !grant.AllowsTarget(ip, port) {
 			return "", fmt.Errorf("resolved IP %s not allowed by TCP allowlist", ip)
 		}
 	}

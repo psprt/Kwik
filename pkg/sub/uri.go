@@ -13,7 +13,7 @@ import (
 	"github.com/psprt/kwik/pkg/config"
 )
 
-// Node represents a normalized proxy node parsed from an airport URI or subscription.
+// Node represents a normalized proxy node parsed from a share URI or subscription.
 type Node struct {
 	Protocol   string            `json:"protocol"` // kpp, vless, trojan, ss, vmess, anytls, tuic, hysteria2
 	Name       string            `json:"name"`
@@ -228,7 +228,7 @@ func parseVMess(payload string) (*Node, error) {
 	}, nil
 }
 
-// ToOutbound converts a parsed airport URI node into a runnable Kwik config.Outbound.
+// ToOutbound converts a parsed share URI node into a runnable Kwik config.Outbound.
 func (n *Node) ToOutbound(tag string) (config.Outbound, error) {
 	if tag == "" {
 		tag = "proxy"

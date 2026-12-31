@@ -37,10 +37,13 @@ Pure stdlib Go embedding of Kwikr's `KTP/1` edge daemon (distinct from a Layer-3
 - Ephemeral P-256 ECDH + HKDF-SHA-256 + AES-256-GCM encrypted `KTP/1` signaling & `0x12` binary relay frames over `/ws`.
 - In-process headless `EdgePeer` (`/status`, `/wol`, LAN Drive, Drop-to-Home Inbox).
 - Optional SSRF-hardened `/tcp` WebSocket bridge that can route through Kwik's router when `route_via_kwik: true`.
-- **`KTP Egress` Exit Node (`/ktp-exit`, `/ktp-exit/info`)**: Authenticated, ephemeral P-256 ECDH + HKDF-SHA-256 + AES-256-GCM full-duplex TCP egress proxy (`exit_node` on server, outbound type `"ktp"` / `"ktp-exit"` on client). Blocks loopback, link-local, cloud metadata (`100.100.100.200`), and RFC1918/CGNAT ranges by default; can chain through Kwik's router when `route_via_kwik: true`.
+- **`KTP Egress` Exit Node (`/ktp-exit`, `/ktp-exit/info`)**: Authenticated, ephemeral P-256 ECDH + HKDF-SHA-256 + cached AES-256-GCM (`SessionCipher` + 32 KB `sync.Pool`, 10s handshake deadline) full-duplex **TCP and UDP-over-KTP (UoT)** egress proxy (`exit_node` on server, outbound type `"ktp"` / `"ktp-exit"` on client with `OpenUDP`). Blocks loopback, link-local, cloud metadata (`100.100.100.200`), and RFC1918/CGNAT ranges per connection and per UDP datagram by default; can chain through Kwik's router when `route_via_kwik: true`.
+- **`KTP Grants` (`grants`)**: Scoped, optionally expiring ACL tokens (`id`, `secret`, `scopes`, `allowed_cidrs`, `allowed_ports`, `expires_at`) verified with constant-time comparison; legacy `auth_token` retains wildcard compatibility.
+- **`KTP Funnel` (`/ktp-funnel/<name>/...`)**: Authenticated HTTP/WS reverse proxy exposing named local services while stripping path prefixes and never forwarding `token` / `X-Kwikr-Token` upstream.
+- **`KTP Shell` (`/ktp-ssh`)**: Ephemeral P-256 ECDH + cached AES-256-GCM named-target SSH/TCP relay (`ssh_targets`). Refuses arbitrary host dialing, exposes only target names in `/api/health`, and pairs with `kwik ssh-proxy` as an OpenSSH `ProxyCommand`.
 - `/api/health` and `/api/wol` HTTP endpoints in the same slim static binary.
 
-## 6. Control Plane, Sticky Outbound Groups & Sandbox (v0.5.1-alpha.1)
+## 6. Control Plane, Sticky Outbound Groups & Sandbox (v0.6.0-alpha.1)
 
 - **Single Binary Roles**: `kwik` uses one static binary (`CGO_ENABLED=0`) for both `"mode": "client"` and `"mode": "server"`.
 - **Sticky Outbound Groups (`pkg/engine/group.go`)**: `"selector"`, `"fallback"`, and `"urltest"` with per-host sticky affinity (`sticky_ttl_sec`, default 600s) and 30s failure cooldown with automatic failover.
@@ -57,3 +60,4 @@ Pure stdlib Go embedding of Kwikr's `KTP/1` edge daemon (distinct from a Layer-3
 | **Milestone 3** | `2a10cac` | Self-owned `XTLS REALITY` client, pure-Go WebSocket, pure-Go BLAKE3-256, `Shadowsocks` (AEAD + SIP022 2022 + EIH), `AnyTLS v2`, `TUIC v5`, `Hysteria2`, `import-uri` / `quick` |
 | **Milestone 4** | `v0.4.0-alpha.1` | Pure-Go TUN + Fake-IP DNS, binary `.srs` v1–v3 rule-sets + succinct domain trie + IP interval binary search, TLS/HTTP/QUIC SNI sniffer, embedded Kwikr `KTP/1`, custom ports (`10810` / `10811` / `8787`) |
 | **Milestone 5** | `v0.5.1-alpha.1` | Control API (`/health`, `/explain`, `/probe`, `/select`, `/nl-rule`, `/sandbox/audit`), MCP server (stdio + HTTP `/mcp`), rule compiler, Agent Sandbox (`:10815`), sticky outbound groups, subscription importer, developer reference docs ([kwik.psprt.workers.dev](https://kwik.psprt.workers.dev)), tag-only GitHub Release workflow |
+| **Milestone 6** | `v0.6.0-alpha.1` | `KTP Grants` scoped ACLs, `KTP Egress` UDP-over-KTP (`OpenUDP`), `KTP Funnel` (`/ktp-funnel/`), `KTP Shell` (`/ktp-ssh` + `kwik ssh-proxy`), per-session AEAD caching + `sync.Pool`, macOS `utun` nonblock FD & Windows `Wintun` `sessionMu` hardening, `SetSocketProtector` dialer wiring |

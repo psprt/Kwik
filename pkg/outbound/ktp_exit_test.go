@@ -98,4 +98,80 @@ func TestKTPExitOutboundEndToEndAndSSRF(t *testing.T) {
 	if _, err := badOB.Dial(ctx, echoLn.Addr().String()); err == nil {
 		t.Fatal("expected error with wrong token")
 	}
+
+	// 4. UDP-over-KTP Egress (UoT) end-to-end echo
+	udpSrv, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer udpSrv.Close()
+	go func() {
+		buf := make([]byte, 2048)
+		for {
+			n, from, err := udpSrv.ReadFrom(buf)
+			if err != nil {
+				return
+			}
+			_, _ = udpSrv.WriteTo(buf[:n], from)
+		}
+	}()
+	uh, err := ob.OpenUDP(ctx)
+	if err != nil {
+		t.Fatalf("OpenUDP failed: %v", err)
+	}
+	defer uh.Close()
+	uMsg := []byte("udp-over-ktp-egress")
+	if err := uh.SendTo(udpSrv.LocalAddr().String(), uMsg); err != nil {
+		t.Fatalf("UDP SendTo failed: %v", err)
+	}
+	fromAddr, gotUDP, err := uh.RecvFrom()
+	if err != nil || !bytes.Equal(gotUDP, uMsg) || !strings.HasSuffix(fromAddr, udpSrv.LocalAddr().String()[strings.LastIndex(udpSrv.LocalAddr().String(), ":"):]) {
+		t.Fatalf("UDP echo mismatch: from=%q got=%q err=%v", fromAddr, gotUDP, err)
+	}
+
+	// 5. KTP Shell (/ktp-ssh) named target tunnel & unknown target denial
+	sshCfg := ktp.DefaultConfig()
+	sshCfg.Listen = "127.0.0.1:0"
+	sshCfg.Grants = []ktp.Grant{
+		{ID: "shell-user", Secret: "ssh-secret", Scopes: []string{"ssh"}},
+	}
+	sshCfg.SSHTargets = []ktp.SSHTarget{
+		{Name: "echo-box", Addr: echoLn.Addr().String()},
+	}
+	sshSrv, err := ktp.NewServer(sshCfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sshAddr, err := sshSrv.Start()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sshSrv.Close()
+
+	sshConn, err := DialNamedSSH(ctx, KTPExitOptions{
+		Tag:    "ssh-client",
+		Server: sshAddr,
+		Token:  "ssh-secret",
+		Outer:  transport.OuterOptions{Transport: "ws"},
+	}, "echo-box")
+	if err != nil {
+		t.Fatalf("DialNamedSSH failed: %v", err)
+	}
+	defer sshConn.Close()
+	sMsg := []byte("SSH-2.0-KTP-Shell")
+	if _, err := sshConn.Write(sMsg); err != nil {
+		t.Fatal(err)
+	}
+	sGot := make([]byte, len(sMsg))
+	if _, err := io.ReadFull(sshConn, sGot); err != nil || !bytes.Equal(sGot, sMsg) {
+		t.Fatalf("SSH tunnel echo mismatch: got=%q err=%v", sGot, err)
+	}
+	if _, err := DialNamedSSH(ctx, KTPExitOptions{
+		Tag:    "ssh-client",
+		Server: sshAddr,
+		Token:  "ssh-secret",
+		Outer:  transport.OuterOptions{Transport: "ws"},
+	}, "forbidden-box"); err == nil {
+		t.Fatal("expected unknown SSH target rejected")
+	}
 }
