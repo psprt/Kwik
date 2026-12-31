@@ -33,6 +33,7 @@ import (
 	"github.com/psprt/kwik/pkg/outbound"
 	"github.com/psprt/kwik/pkg/router"
 	"github.com/psprt/kwik/pkg/ruleset"
+	"github.com/psprt/kwik/pkg/sub"
 	"github.com/psprt/kwik/pkg/transport"
 	"github.com/psprt/kwik/pkg/tun"
 	"github.com/quic-go/quic-go"
@@ -100,6 +101,7 @@ type Engine struct {
 	dhcpSrv            *gateway.DHCPServer
 	ebpfMgr            *ebpf.Manager
 	fwManagers         []*fw.Manager
+	subMgr             *sub.Manager
 	activeOutboundMode atomic.Value // string ("rule", "global", "direct", or custom)
 	startedAt          time.Time
 	reloadCount   atomic.Uint64
@@ -158,60 +160,7 @@ func New(cfg *config.Config) (*Engine, error) {
 			break
 		}
 	}
-	var fakePool *dns.FakeIPPool
-	var dnsSrv *dns.Server
-	var rtHolder atomic.Pointer[router.Router]
-	rtHolder.Store(rt)
-	if (cfg.DNS != nil && (cfg.DNS.FakeIPEnabled || len(cfg.DNS.Hosts) > 0)) || hasTUN || (cfg.Gateway != nil && cfg.Gateway.Enabled) {
-		cidr := "198.18.0.0/15"
-		upstream := "223.5.5.5:53"
-		var directDomains []string
-		var hosts map[string]netip.Addr
-		if cfg.DNS != nil {
-			if cfg.DNS.FakeIPCIDR != "" {
-				cidr = cfg.DNS.FakeIPCIDR
-			}
-			if cfg.DNS.Upstream != "" {
-				upstream = cfg.DNS.Upstream
-			}
-			directDomains = cfg.DNS.DirectDomains
-			if len(cfg.DNS.Hosts) > 0 {
-				hosts = make(map[string]netip.Addr, len(cfg.DNS.Hosts))
-				for k, v := range cfg.DNS.Hosts {
-					if addr, aerr := netip.ParseAddr(strings.TrimSpace(v)); aerr == nil {
-						hosts[k] = addr
-					}
-				}
-			}
-		}
-		fakePool, err = dns.NewFakeIPPool(cidr)
-		if err != nil {
-			return nil, err
-		}
-		dnsSrv, err = dns.NewServer(dns.Options{
-			FakeIP:   fakePool,
-			Upstream: upstream,
-			Hosts:    hosts,
-			ShouldFake: func(domain string) bool {
-				d := strings.ToLower(strings.TrimSuffix(domain, "."))
-				for _, suf := range directDomains {
-					bare := strings.TrimPrefix(strings.ToLower(strings.TrimSuffix(suf, ".")), ".")
-					if d == bare || strings.HasSuffix(d, "."+bare) {
-						return false
-					}
-				}
-				curRT := rtHolder.Load()
-				if curRT == nil {
-					return false
-				}
-				tag := curRT.MatchMeta(ruleset.MatchMeta{Host: d})
-				return tag != "direct" && tag != "block"
-			},
-		})
-		if err != nil {
-			return nil, err
-		}
-	}
+	needDNS := (cfg.DNS != nil && (cfg.DNS.FakeIPEnabled || len(cfg.DNS.Hosts) > 0 || cfg.DNS.FakeIP6CIDR != "" || len(cfg.DNS.Servers) > 0)) || hasTUN || (cfg.Gateway != nil && cfg.Gateway.Enabled)
 
 	outs := make(map[string]outbound.Outbound)
 	groups := make(map[string]*OutboundGroup)
@@ -303,14 +252,15 @@ func New(cfg *config.Config) (*Engine, error) {
 	}
 	eng := &Engine{
 		cfg:       cfg,
-		fakeIP:    fakePool,
-		dnsSrv:    dnsSrv,
 		tracker:   NewConnTracker(),
 		startedAt: time.Now(),
 		stopCh:    make(chan struct{}),
 		sessions:  make(map[string]tunnelSession),
 		outbounds: outs,
 		groups:    groups,
+	}
+	if len(cfg.Subscriptions) > 0 {
+		eng.subMgr = sub.NewManager(cfg.Subscriptions)
 	}
 	initMode := strings.TrimSpace(cfg.Route.OutboundMode)
 	if initMode == "" {
@@ -325,46 +275,9 @@ func New(cfg *config.Config) (*Engine, error) {
 		})
 	}
 	eng.rt.Store(rt)
-	if dnsSrv != nil {
-		// Rebind ShouldFake closure to Engine.rt so hot-reloads take effect for Fake-IP DNS too.
-		directDomains := []string(nil)
-		upstream := "223.5.5.5:53"
-		var hosts map[string]netip.Addr
-		if cfg.DNS != nil {
-			if cfg.DNS.Upstream != "" {
-				upstream = cfg.DNS.Upstream
-			}
-			directDomains = cfg.DNS.DirectDomains
-			if len(cfg.DNS.Hosts) > 0 {
-				hosts = make(map[string]netip.Addr, len(cfg.DNS.Hosts))
-				for k, v := range cfg.DNS.Hosts {
-					if addr, aerr := netip.ParseAddr(strings.TrimSpace(v)); aerr == nil {
-						hosts[k] = addr
-					}
-				}
-			}
-		}
-		if srv2, serr := dns.NewServer(dns.Options{
-			FakeIP:   fakePool,
-			Upstream: upstream,
-			Hosts:    hosts,
-			ShouldFake: func(domain string) bool {
-				d := strings.ToLower(strings.TrimSuffix(domain, "."))
-				for _, suf := range directDomains {
-					bare := strings.TrimPrefix(strings.ToLower(strings.TrimSuffix(suf, ".")), ".")
-					if d == bare || strings.HasSuffix(d, "."+bare) {
-						return false
-					}
-				}
-				curRT := eng.rt.Load()
-				if curRT == nil {
-					return false
-				}
-				tag := curRT.MatchMeta(ruleset.MatchMeta{Host: d})
-				return tag != "direct" && tag != "block"
-			},
-		}); serr == nil {
-			eng.dnsSrv = srv2
+	if needDNS {
+		if err := eng.ensureDNSServer(); err != nil {
+			return nil, err
 		}
 	}
 	return eng, nil
@@ -639,6 +552,7 @@ func (e *Engine) maybeApplyFirewall(in config.Inbound, boundAddr string, mode fw
 		TProxyMark:   in.TProxyMark,
 		RouteTable:   in.RouteTable,
 		ExcludeCIDRs: in.ExcludeCIDRs,
+		EnableIPv6:   in.ShouldEnableIPv6(),
 	})
 	if err != nil {
 		return err
@@ -716,7 +630,7 @@ func (e *Engine) HealthJSON() any {
 	activeConns, totalConns, upBytes, downBytes := e.tracker.Totals()
 	return map[string]any{
 		"ok":                 true,
-		"version":            "0.6.1-alpha.3",
+		"version":            "0.6.1-alpha.4",
 		"mode":               e.cfg.Mode,
 		"outbound_mode":      e.OutboundMode(),
 		"outbound_modes":     e.OutboundModes(),
@@ -772,6 +686,99 @@ func (e *Engine) SandboxAuditJSON(limit int) any {
 		return []SandboxAuditEvent{}
 	}
 	return res
+}
+
+// DoctorJSON implements mcp.Backend and runs end-to-end diagnostics for host:port
+// (route match, DNS lookup latency, sandbox verdict, and outbound TCP dial probe).
+func (e *Engine) DoctorJSON(ctx context.Context, host string, port uint16) any {
+	host = strings.TrimSpace(host)
+	if port == 0 {
+		port = 443
+	}
+	target := net.JoinHostPort(host, strconv.Itoa(int(port)))
+	exp := e.resolveRoute(ruleset.MatchMeta{
+		Host:    host,
+		Port:    port,
+		Network: "tcp",
+	})
+	route := map[string]any{
+		"outbound":     exp.Outbound,
+		"matched":      exp.Matched,
+		"rule_index":   exp.RuleIndex,
+		"rule_summary": exp.RuleSummary,
+		"rule_set":     exp.RuleSet,
+	}
+
+	var ips []string
+	var dnsMS int64
+	if host != "" {
+		if addr, err := netip.ParseAddr(host); err == nil {
+			ips = []string{addr.String()}
+		} else {
+			dCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+			dnsStart := time.Now()
+			resolved, lerr := net.DefaultResolver.LookupNetIP(dCtx, "ip", host)
+			dnsMS = time.Since(dnsStart).Milliseconds()
+			cancel()
+			if lerr == nil {
+				for _, ip := range resolved {
+					ips = append(ips, ip.String())
+				}
+			}
+		}
+	}
+
+	e.mu.Lock()
+	sb := e.sandbox
+	e.mu.Unlock()
+	sbInfo := map[string]any{"enabled": false}
+	if sb != nil {
+		allowed, reason := sb.CheckTarget(ctx, target)
+		sbInfo = map[string]any{
+			"enabled": true,
+			"allowed": allowed,
+			"reason":  reason,
+		}
+	}
+
+	var dialMS int64
+	dialOK := false
+	diagnosis := "ok"
+	if exp.Outbound == "block" {
+		diagnosis = "blocked_by_route"
+	} else if sb != nil && sbInfo["allowed"] == false {
+		diagnosis = fmt.Sprintf("blocked_by_sandbox: %v", sbInfo["reason"])
+	} else if host != "" {
+		pCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		dialStart := time.Now()
+		conn, err := e.dialOutboundTag(pCtx, exp.Outbound, target)
+		dialMS = time.Since(dialStart).Milliseconds()
+		cancel()
+		if err != nil {
+			diagnosis = "dial_failed: " + err.Error()
+		} else {
+			dialOK = true
+			_ = conn.Close()
+		}
+	}
+
+	out := map[string]any{
+		"ok":            dialOK,
+		"host":          host,
+		"port":          port,
+		"outbound_mode": e.OutboundMode(),
+		"route":         route,
+		"dns_ms":        dnsMS,
+		"ips":           ips,
+		"sandbox":       sbInfo,
+		"dial_ms":       dialMS,
+		"dial_ok":       dialOK,
+		"diagnosis":     diagnosis,
+	}
+	if e.dnsSrv != nil {
+		out["dns_stats"] = e.dnsSrv.Stats()
+	}
+	return out
 }
 
 func (e *Engine) dialOutboundTag(ctx context.Context, tag, target string) (io.ReadWriteCloser, error) {
@@ -1034,6 +1041,92 @@ func (e *Engine) startControlAPI(listen string) (string, error) {
 			}
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "events": e.SandboxAuditJSON(limit)})
+	})
+	mux.HandleFunc("/sandbox/grants", func(w http.ResponseWriter, _ *http.Request) {
+		e.mu.Lock()
+		sb := e.sandbox
+		e.mu.Unlock()
+		if sb == nil {
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "enabled": false, "grants": []SandboxGrant{}})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "enabled": true, "grants": sb.ActiveGrants()})
+	})
+	mux.HandleFunc("/sandbox/grant", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "POST required"})
+			return
+		}
+		e.mu.Lock()
+		sb := e.sandbox
+		e.mu.Unlock()
+		if sb == nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "agent_sandbox is not enabled"})
+			return
+		}
+		var req struct {
+			Domain string `json:"domain"`
+			TTLSec int    `json:"ttl_sec"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req); err != nil || strings.TrimSpace(req.Domain) == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "domain required"})
+			return
+		}
+		ttl := time.Duration(req.TTLSec) * time.Second
+		g := sb.GrantDomain(req.Domain, ttl)
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "grant": g, "grants": sb.ActiveGrants()})
+	})
+	mux.HandleFunc("/config/format", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "POST required"})
+			return
+		}
+		var req struct {
+			Content string `json:"content"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 2<<20)).Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid json"})
+			return
+		}
+		formatted, err := config.FormatJSONC([]byte(req.Content))
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "content": string(formatted)})
+	})
+	mux.HandleFunc("/config/validate", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "POST required"})
+			return
+		}
+		var req struct {
+			Content string `json:"content"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 2<<20)).Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid json"})
+			return
+		}
+		res := config.ValidateJSONCWithDiag([]byte(req.Content))
+		writeJSON(w, http.StatusOK, res)
+	})
+	mux.HandleFunc("/doctor", func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		host := strings.TrimSpace(q.Get("host"))
+		var port uint16 = 443
+		if p, perr := strconv.Atoi(q.Get("port")); perr == nil && p > 0 && p <= 65535 {
+			port = uint16(p)
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
+		defer cancel()
+		writeJSON(w, http.StatusOK, e.DoctorJSON(ctx, host, port))
+	})
+	mux.HandleFunc("/subscriptions", func(w http.ResponseWriter, _ *http.Request) {
+		if e.subMgr == nil {
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "subscriptions": []sub.FeedStatus{}})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "subscriptions": e.subMgr.Status()})
 	})
 	mux.HandleFunc("/connections", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, e.tracker.Snapshot())
@@ -1864,12 +1957,14 @@ func (e *Engine) dialTCPMeta(meta ruleset.MatchMeta) (io.ReadWriteCloser, error)
 	}
 	exp := e.resolveRoute(meta)
 	tag := exp.Outbound
+	dialStart := time.Now()
 	raw, err := e.dialOutboundTag(context.Background(), tag, target)
+	dialMS := time.Since(dialStart).Milliseconds()
 	if err != nil {
 		e.tracker.RecordError(meta.Network, meta.Host, meta.Port, meta.Protocol, tag, exp.RuleSummary, "inbound", err)
 		return nil, err
 	}
-	return e.tracker.WrapConn(raw, meta.Network, meta.Host, meta.Port, meta.Protocol, tag, exp.RuleSummary, "inbound"), nil
+	return e.tracker.WrapConnWithTiming(raw, meta.Network, meta.Host, meta.Port, meta.Protocol, tag, exp.RuleSummary, "inbound", 0, dialMS), nil
 }
 
 func (e *Engine) openUDP() (inbound.UDPHandler, error) {

@@ -54,9 +54,12 @@ const (
 type MatchMeta struct {
 	Host         string
 	IP           netip.Addr
+	SrcIP        netip.Addr // client source IP for src_ip_cidr rules
 	Port         uint16
 	Network      string // "tcp" or "udp"
 	Protocol     string // "tls", "http", "quic", etc.
+	InInterface  string // inbound network interface name
+	ProcessName  string // local process name (Linux /proc best-effort)
 	OutboundMode string // active global outbound mode (e.g. "rule", "global", "direct", custom)
 }
 

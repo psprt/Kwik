@@ -15,7 +15,7 @@ const UI_TEXT = {
     copy: '复制',
     copied: '已复制',
     noMatch: '无匹配条目',
-    footLeft: '<strong>Kwik</strong> · v0.6.1-alpha.3 · Technical Reference Manual',
+    footLeft: '<strong>Kwik</strong> · v0.6.1-alpha.4 · Technical Reference Manual',
     footRight: 'MIT License · Pre-release 0.x',
     switchTo: 'EN'
   },
@@ -26,7 +26,7 @@ const UI_TEXT = {
     copy: 'Copy',
     copied: 'Copied',
     noMatch: 'No matching entries',
-    footLeft: '<strong>Kwik</strong> · v0.6.1-alpha.3 · Technical Reference Manual',
+    footLeft: '<strong>Kwik</strong> · v0.6.1-alpha.4 · Technical Reference Manual',
     footRight: 'MIT License · Pre-release 0.x',
     switchTo: '中文'
   }
@@ -91,7 +91,7 @@ const HERO_SVG = `
   <circle cx="20" cy="22" r="3" fill="var(--line-strong)"/>
   <circle cx="31" cy="22" r="3" fill="var(--line-strong)"/>
   <circle cx="42" cy="22" r="3" fill="var(--line-strong)"/>
-  <text x="56" y="25.5" font-family="ui-monospace,Consolas,monospace" font-size="9.5" fill="var(--muted)">kwik v0.6.1-alpha.3 · data / control plane</text>
+  <text x="56" y="25.5" font-family="ui-monospace,Consolas,monospace" font-size="9.5" fill="var(--muted)">kwik v0.6.1-alpha.4 · data / control plane</text>
 
   <rect x="18" y="56" width="90" height="30" rx="7" fill="var(--surface)" stroke="var(--line)"/>
   <text x="63" y="74.5" text-anchor="middle" font-family="ui-monospace,Consolas,monospace" font-size="8.2" font-weight="600" fill="var(--ink)">mixed :10810</text>
@@ -126,19 +126,19 @@ function getPages(lang) {
       isHome: true,
       title: zh ? '概览与架构' : 'Overview & Architecture',
       lead: zh
-        ? 'Kwik v0.6.1-alpha.3 技术参考手册：基于纯 Go（CGO_ENABLED=0）的自托管网络工作台、可观测性网关、AI Agent 出口沙箱与 KTP/1 远程访问内核。'
-        : 'Kwik v0.6.1-alpha.3 technical reference manual: pure-Go (CGO_ENABLED=0) self-hosted network workbench, observability gateway, AI agent egress sandbox, and KTP/1 remote access kernel.',
+        ? 'Kwik v0.6.1-alpha.4 技术参考手册：基于纯 Go（CGO_ENABLED=0）的自托管网络工作台、可观测性网关、AI Agent 出口沙箱与 KTP/1 远程访问内核。'
+        : 'Kwik v0.6.1-alpha.4 technical reference manual: pure-Go (CGO_ENABLED=0) self-hosted network workbench, observability gateway, AI agent egress sandbox, and KTP/1 remote access kernel.',
       html: `
         <div class="hero-card">
           <div>
-            <div class="hero-eyebrow">REFERENCE MANUAL · V0.6.1-ALPHA.3</div>
+            <div class="hero-eyebrow">REFERENCE MANUAL · V0.6.1-ALPHA.4</div>
             <div class="hero-title-row">
               <img src="icon.svg" alt="Kwik logo" width="38" height="38" style="border-radius:10px;display:block;box-shadow:0 2px 8px rgba(0,0,0,0.16);" />
               <h1>Kwik</h1>
             </div>
             <p class="hero-desc">${zh
-              ? '单一静态核心二进制通过配置字段 <code>mode</code> 区分 <code>client</code> 与 <code>server</code> 角色。集成实时可观测控制平面（SSE / Prometheus / <code>kwik top</code>）、隔离出口沙箱与 8 工具 MCP 服务、零驱动 <code>KTP/1</code> 远程访问套件、Gateway DNS 模式、双栈用户态 TUN 与模块化传输适配器。'
-              : 'A single static core binary switches between <code>client</code> and <code>server</code> roles via the <code>mode</code> field. Integrates real-time observability (SSE, Prometheus, <code>kwik top</code>), an isolated egress sandbox with an 8-tool MCP server, the zero-driver <code>KTP/1</code> remote access suite, Gateway DNS mode, dual-stack userspace TUN, and modular transport adapters.'}</p>
+              ? '单一静态核心二进制通过配置字段 <code>mode</code> 区分 <code>client</code> 与 <code>server</code> 角色。集成实时可观测控制平面（SSE / Prometheus / <code>kwik top</code> / <code>kwik doctor</code>）、隔离出口沙箱（临时授权与限流）与 9 工具 MCP 服务、零驱动 <code>KTP/1</code> 远程访问套件、加密分流 DNS、双栈用户态 TUN 与模块化传输适配器。'
+              : 'A single static core binary switches between <code>client</code> and <code>server</code> roles via the <code>mode</code> field. Integrates real-time observability (SSE, Prometheus, <code>kwik top</code>, <code>kwik doctor</code>), an isolated egress sandbox (temporary grants &amp; rate limiting) with a 9-tool MCP server, the zero-driver <code>KTP/1</code> remote access suite, encrypted split DNS, dual-stack userspace TUN, and modular transport adapters.'}</p>
             <div class="hero-btns">
               <a class="btn btn-primary" href="#config-root">${zh ? '配置参考' : 'Config Schema'}</a>
               <a class="btn btn-ghost" href="#cli">${zh ? 'CLI 参考' : 'CLI Reference'}</a>
@@ -185,7 +185,7 @@ function getPages(lang) {
         ? '命令行核心、桌面 GUI 与 Android APK 独立分发，所有二进制均附带 SHA-256 校验清单。'
         : 'CLI core binaries, Desktop GUI bundles, and the Android APK ship as distinct release assets verified by SHA-256 checksums.',
       html: `
-        <h2>${zh ? '发布产物（v0.6.1-alpha.3）' : 'Release Assets (v0.6.1-alpha.3)'}</h2>
+        <h2>${zh ? '发布产物（v0.6.1-alpha.4）' : 'Release Assets (v0.6.1-alpha.4)'}</h2>
         <div class="table-card"><table>
           <thead><tr><th>${zh ? '分类' : 'Track'}</th><th>${zh ? '文件名' : 'Assets'}</th><th>${zh ? '规格说明' : 'Details'}</th></tr></thead>
           <tbody>
@@ -241,7 +241,11 @@ function getPages(lang) {
         </ul>
 
         <h2>${zh ? '顶层字段表' : 'Top-Level Fields'}</h2>
+        <p>${zh ? 'JSON Schema 校验地址：<code>https://kwik.psprt.workers.dev/kwik.schema.json</code>（可在配置首行添加 <code>"$schema"</code> 启用编辑器补全与校验）。' : 'JSON Schema URL: <code>https://kwik.psprt.workers.dev/kwik.schema.json</code> (set <code>"$schema"</code> for editor autocomplete and validation).'}</p>
         ${fieldTable([
+          ['$schema', 'string', OPT('""'), zh ? 'JSON Schema URL（推荐 <code>https://kwik.psprt.workers.dev/kwik.schema.json</code>）。' : 'JSON Schema URL (recommended: <code>https://kwik.psprt.workers.dev/kwik.schema.json</code>).'],
+          ['includes', 'string[]', OPT('[]'), zh ? '模块化 JSONC 分片或 glob 列表（按字典序合并，自动检测循环引用）。' : 'Modular JSONC file/glob includes (merged in sorted order with cycle detection).'],
+          ['subscriptions', 'SubscriptionConfig[]', OPT('[]'), zh ? '自动刷新的远程订阅列表（原子缓存写入与 last-known-good 失败回滚）。' : 'Auto-refreshing subscriptions with atomic cache writes and last-known-good rollback.'],
           ['mode', 'string', REQ, zh ? '运行角色：<code>"client"</code> 或 <code>"server"</code>。' : 'Role: <code>"client"</code> or <code>"server"</code>.'],
           ['log_level', 'string', OPT('"info"'), zh ? '日志级别：<code>debug</code> / <code>info</code> / <code>warn</code> / <code>error</code>。' : 'Log level: <code>debug</code> / <code>info</code> / <code>warn</code> / <code>error</code>.'],
           ['api_listen', 'string', OPT('disabled'), zh ? 'HTTP 控制 API、SSE <code>/events</code>、<code>/metrics</code> 与 <code>/mcp</code> 监听地址。' : 'Control API, SSE <code>/events</code>, <code>/metrics</code>, and <code>/mcp</code> listen address.'],
@@ -311,6 +315,7 @@ function getPages(lang) {
         ${fieldTable([
           ['network', 'string', OPT('"both"'), zh ? '<code>"tcp"</code>、<code>"udp"</code> 或 <code>"both"</code>（<code>redirect</code> 为 TCP，<code>tproxy</code> 支持 TCP/UDP）。' : '<code>"tcp"</code>, <code>"udp"</code>, or <code>"both"</code>.'],
           ['auto_firewall', 'string', OPT('"auto"'), zh ? '<code>"auto"</code>（现代 Linux/OpenWrt 22+ 走 <code>nftables</code>，OpenWrt 21 自动降级 <code>iptables</code>）、<code>"nftables"</code>、<code>"iptables"</code> 或 <code>"none"</code>；退出时自动清理规则。' : '<code>"auto"</code> (<code>nftables</code> on OpenWrt 22+, <code>iptables</code> fallback on OpenWrt 21), <code>"nftables"</code>, <code>"iptables"</code>, or <code>"none"</code>; cleaned up on shutdown.'],
+          ['enable_ipv6', 'bool', OPT('true'), zh ? '双栈 IPv6 透明防火墙（<code>nftables</code> <code>bypass_v6</code> / <code>tproxy ip6</code> 与 OpenWrt 21 <code>ip6tables</code>）。' : 'Dual-stack IPv6 transparent firewall (<code>nftables</code> <code>bypass_v6</code> / <code>tproxy ip6</code> and OpenWrt 21 <code>ip6tables</code>).'],
           ['tproxy_mark', 'uint32', OPT('1'), zh ? 'TPROXY 策略路由标记（配合 <code>route_table</code> 默认 100）。' : 'TPROXY fwmark for policy routing (default table 100).'],
           ['route.routing_mark', 'uint32', OPT('0'), zh ? '应用到 Kwik 自身出站 socket 的 Linux <code>SO_MARK</code>，避免回环。' : 'Linux <code>SO_MARK</code> applied to outbound sockets to prevent routing loops.']
         ], lang)}
@@ -333,7 +338,8 @@ function getPages(lang) {
           ['block_private', 'bool', OPT('true'), zh ? '解析目标 DNS 并拒绝 loopback、RFC1918、CGNAT、link-local 与云元数据 IP（<code>100.100.100.200</code>）。' : 'DNS-resolve and deny loopback, RFC1918, CGNAT, link-local, and metadata IPs.'],
           ['allowed_domains', 'string[]', OPT('[]'), zh ? '可选域名后缀白名单。' : 'Optional domain suffix allowlist.'],
           ['allowed_presets', 'string[]', OPT('[]'), zh ? '内置预设白名单（见 <a href="#nlrule">预设表</a>）。' : 'Preset allowlist (see <a href="#nlrule">Presets</a>).'],
-          ['outbound', 'string', OPT('route.final'), zh ? '放行流量转发目标出站 tag。' : 'Target outbound tag for allowed traffic.']
+          ['outbound', 'string', OPT('route.final'), zh ? '放行流量转发目标出站 tag。' : 'Target outbound tag for allowed traffic.'],
+          ['max_req_per_min', 'int', OPT('0'), zh ? '滑动窗口每分钟最大请求数（<code>0</code> 表示不限流；超限返回 <code>rate_limited</code>）。' : 'Sliding-window request limit per minute (<code>0</code> = unlimited; returns <code>rate_limited</code> when exceeded).']
         ], lang)}
         ${code('jsonc', '"agent_sandbox": {\n  "enabled": true,\n  "listen": "127.0.0.1:10815",\n  "block_private": true,\n  "allowed_presets": ["openai", "anthropic", "github"],\n  "outbound": "direct"\n}')}
       `
@@ -405,7 +411,10 @@ function getPages(lang) {
           ['network / protocol', 'string[]', OPT('[]'), '<code>tcp</code>, <code>udp</code> / <code>tls</code>, <code>http</code>, <code>quic</code>.'],
           ['domain / domain_suffix', 'string[]', OPT('[]'), zh ? '精确域名与反转标签 Succinct Trie 后缀匹配。' : 'Exact and reversed-label succinct trie suffix match.'],
           ['domain_keyword / domain_regex', 'string[]', OPT('[]'), zh ? '子串关键词与 Go RE2 正则。' : 'Substring keyword and Go RE2 regex.'],
-          ['ip_cidr', 'string[]', OPT('[]'), zh ? 'IPv4/IPv6 合并区间二分检索。' : 'Binary-search merged IPv4/IPv6 interval match.'],
+          ['ip_cidr', 'string[]', OPT('[]'), zh ? '目标 IPv4/IPv6 合并区间二分检索。' : 'Binary-search merged target IPv4/IPv6 interval match.'],
+          ['src_ip_cidr', 'string[]', OPT('[]'), zh ? '来源客户端 IP CIDR 匹配（支持 IPv4/IPv6）。' : 'Source client IP CIDR match (IPv4/IPv6).'],
+          ['in_interface', 'string[]', OPT('[]'), zh ? '入站网络接口名称匹配（如 <code>br-lan</code>）。' : 'Inbound network interface name match (e.g. <code>br-lan</code>).'],
+          ['process_name', 'string[]', OPT('[]'), zh ? 'Linux 本地进程名匹配（基于 <code>/proc</code> 套接字反查，不区分大小写）。' : 'Linux local process name match (via <code>/proc</code> socket lookup, case-insensitive).'],
           ['port / port_range', 'uint16[] / string[]', OPT('[]'), zh ? '精确端口或 <code>"start:end"</code>、<code>":end"</code>、<code>"start:"</code>。' : 'Exact ports or ranges (<code>"start:end"</code>).'],
           ['invert', 'bool', OPT('false'), zh ? '对当前规则匹配结果取反。' : 'Invert match result.'],
           ['outbound', 'string', REQ, zh ? '命中后转发的目标 outbound tag。' : 'Destination outbound tag.']
@@ -416,17 +425,21 @@ function getPages(lang) {
     dns: {
       title: zh ? 'DNS、Hosts 与 Fake-IP' : 'DNS, Hosts & Fake-IP',
       lead: zh
-        ? '解析优先级：静态 hosts（精确 / *.suffix） → Fake-IP 虚拟池（198.18.0.0/15） → 上游 UDP DNS。'
-        : 'Resolution precedence: static hosts (exact / *.suffix) → Fake-IP pool (198.18.0.0/15) → upstream UDP DNS.',
+        ? '解析优先级：静态 hosts（精确 / *.suffix） → 双栈 Fake-IP（IPv4/IPv6） → TTL 响应缓存 → 分流上游（udp:// / DoT / DoH / DoQ）。'
+        : 'Resolution precedence: static hosts (exact / *.suffix) → dual-stack Fake-IP (IPv4/IPv6) → TTL cache → split upstreams (udp:// / DoT / DoH / DoQ).',
       html: `
         ${fieldTable([
-          ['fakeip_enabled', 'bool', OPT('false'), zh ? '启用 Fake-IP（<code>A</code> TTL 1s，<code>AAAA</code> 返回 NODATA）。启用 TUN 时自动开启。' : 'Enable Fake-IP synthesis (automatically enabled with TUN).'],
+          ['fakeip_enabled', 'bool', OPT('false'), zh ? '启用 Fake-IP（<code>A</code> TTL 1s）。启用 TUN 时自动开启。' : 'Enable Fake-IP synthesis (automatically enabled with TUN).'],
           ['fakeip_cidr', 'string', OPT('"198.18.0.0/15"'), zh ? 'RFC 2544 虚拟 IPv4 池网段。' : 'RFC 2544 synthetic IPv4 CIDR.'],
-          ['upstream', 'string', OPT('"223.5.5.5:53"'), zh ? '直连或豁免域名的上游 UDP DNS。' : 'Upstream UDP DNS for direct domains.'],
+          ['fakeip6_cidr', 'string', OPT('""'), zh ? '可选 IPv6 Fake-IP 池网段（如 <code>"fc00::/18"</code>）。' : 'Optional IPv6 Fake-IP pool (e.g. <code>"fc00::/18"</code>).'],
+          ['upstream', 'string', OPT('"223.5.5.5:53"'), zh ? '默认上游（支持 <code>host:port</code>、<code>udp://</code>、<code>tls://</code> DoT、<code>https://</code> DoH、<code>quic://</code> DoQ）。' : 'Default upstream (<code>host:port</code>, <code>udp://</code>, <code>tls://</code> DoT, <code>https://</code> DoH, <code>quic://</code> DoQ).'],
+          ['cache_size', 'int', OPT('2048'), zh ? 'TTL DNS 响应缓存条目上限。' : 'TTL DNS response cache capacity.'],
+          ['servers', 'DNSServerConfig[]', OPT('[]'), zh ? '命名上游列表（<code>{ "tag": "cf", "address": "https://1.1.1.1/dns-query" }</code>）。' : 'Named upstreams (<code>{ "tag": "cf", "address": "https://1.1.1.1/dns-query" }</code>).'],
+          ['rules', 'DNSRuleConfig[]', OPT('[]'), zh ? '按 <code>domain_suffix</code> 将查询分流到指定命名上游 <code>server</code>。' : 'Split DNS rules mapping <code>domain_suffix</code> to named <code>server</code> tags.'],
           ['direct_domains', 'string[]', OPT('[]'), zh ? '永不分配 Fake-IP 的域名后缀列表。' : 'Domain suffixes bypassing Fake-IP.'],
           ['hosts', 'map[string]string', OPT('{}'), zh ? '静态域名或通配符 <code>*.suffix</code> 映射 IPv4/IPv6（跨族查询返回 NODATA）。' : 'Exact or <code>*.suffix</code> wildcard overrides to IPv4/IPv6 (cross-family returns NODATA).']
         ], lang)}
-        ${code('jsonc', '"dns": {\n  "fakeip_enabled": true,\n  "fakeip_cidr": "198.18.0.0/15",\n  "upstream": "223.5.5.5:53",\n  "direct_domains": ["local", "lan"],\n  "hosts": {\n    "nas.lan": "192.168.10.20",\n    "*.dev.local": "127.0.0.1",\n    "v6.lan": "fd00::1"\n  }\n}')}
+        ${code('jsonc', '"dns": {\n  "fakeip_enabled": true,\n  "fakeip_cidr": "198.18.0.0/15",\n  "fakeip6_cidr": "fc00::/18",\n  "cache_size": 2048,\n  "upstream": "223.5.5.5:53",\n  "servers": [\n    { "tag": "local", "address": "udp://223.5.5.5:53" },\n    { "tag": "doh", "address": "https://1.1.1.1/dns-query" },\n    { "tag": "dot", "address": "tls://1.1.1.1:853" },\n    { "tag": "doq", "address": "quic://dns.adguard-dns.com:853" }\n  ],\n  "rules": [\n    { "domain_suffix": ["cn"], "server": "local" },\n    { "domain_suffix": ["github.com"], "server": "doh" }\n  ],\n  "direct_domains": ["local", "lan"],\n  "hosts": {\n    "nas.lan": "192.168.10.20",\n    "*.dev.local": "127.0.0.1",\n    "v6.lan": "fd00::1"\n  }\n}')}
       `
     },
     ktp: {
@@ -471,6 +484,8 @@ function getPages(lang) {
           <tbody>
             <tr><td><code>run</code></td><td><code>-c &lt;config.jsonc&gt;</code></td><td>${zh ? '启动内核，接收 <code>SIGHUP</code> 执行零断流规则热重载。' : 'Start engine; <code>SIGHUP</code> reloads rules atomically.'}</td></tr>
             <tr><td><code>check</code></td><td><code>-c &lt;config.jsonc&gt;</code></td><td>${zh ? '校验 JSONC 语法、引用完整性与 CIDR/IP 字段。' : 'Validate JSONC syntax, tag references, and CIDRs/IPs.'}</td></tr>
+            <tr><td><code>fmt</code></td><td><code>[-w] [-check] &lt;file.jsonc&gt;</code></td><td>${zh ? '保留行/块注释的 JSONC 格式化器。' : 'Comment-preserving JSONC formatter.'}</td></tr>
+            <tr><td><code>doctor</code></td><td><code>[-api url] [-secret tok] &lt;host[:port]&gt;</code></td><td>${zh ? '一站式诊断路由命中、DNS 耗时、沙箱判定与出站拨号延迟。' : 'Diagnose route match, DNS latency, sandbox verdict, and dial TTFB.'}</td></tr>
             <tr><td><code>ctl</code></td><td><code>[-api url] [-secret tok] &lt;action&gt;</code></td><td><code>status | conns | kill &lt;id|all&gt; | logs | reload | select &lt;g&gt; &lt;m&gt; | gateway [on|off] | metrics | probe [ob]</code></td></tr>
             <tr><td><code>top</code></td><td><code>[-api url] [-secret tok] [-interval 1s]</code></td><td>${zh ? '终端实时流量、活跃连接与速率监视器。' : 'Live terminal throughput and connection monitor.'}</td></tr>
             <tr><td><code>test</code></td><td><code>(-c cfg | -u uri) [-outbound tag] [-url u] [-ip] [-match host[:port]]</code></td><td>${zh ? '离线路由匹配或出站连通性与出口 IP 实测。' : 'Offline route matching or live outbound probe.'}</td></tr>
@@ -512,6 +527,12 @@ function getPages(lang) {
             <tr><td><span class="method-badge post">POST</span></td><td><code>/select</code></td><td><code>{"group":"...","outbound":"..."}</code></td><td>${zh ? '切换策略组当前成员。' : 'Switch active policy group member.'}</td></tr>
             <tr><td><span class="method-badge post">POST</span></td><td><code>/nl-rule</code></td><td><code>{"intent":"..."}</code></td><td>${zh ? '编译自然语言路由规则。' : 'Compile natural-language route rule.'}</td></tr>
             <tr><td><span class="method-badge">GET</span></td><td><code>/sandbox/audit</code></td><td><code>limit</code> (50)</td><td>${zh ? '最近 200 条沙箱审计日志。' : 'Recent 200 AI Agent Sandbox audit events.'}</td></tr>
+            <tr><td><span class="method-badge">GET</span></td><td><code>/sandbox/grants</code></td><td>—</td><td>${zh ? '列出当前有效的临时放行域名授权。' : 'List active temporary sandbox domain grants.'}</td></tr>
+            <tr><td><span class="method-badge post">POST</span></td><td><code>/sandbox/grant</code></td><td><code>{"domain":"...","ttl_sec":600}</code></td><td>${zh ? '为 AI Agent 沙箱授予临时域名放行（自动过期）。' : 'Grant temporary expiring domain access in sandbox.'}</td></tr>
+            <tr><td><span class="method-badge post">POST</span></td><td><code>/config/format</code></td><td><code>{"content":"..."}</code></td><td>${zh ? '保留注释格式化 JSONC 配置文本。' : 'Format JSONC config preserving comments.'}</td></tr>
+            <tr><td><span class="method-badge post">POST</span></td><td><code>/config/validate</code></td><td><code>{"content":"..."}</code></td><td>${zh ? '校验 JSONC 并返回 1-based 行列诊断。' : 'Validate JSONC with 1-based line/column diagnostics.'}</td></tr>
+            <tr><td><span class="method-badge">GET</span></td><td><code>/doctor</code></td><td><code>host, port</code></td><td>${zh ? '执行路由/DNS/沙箱/出站拨号全链路诊断。' : 'Run route, DNS, sandbox, and TCP dial diagnostics.'}</td></tr>
+            <tr><td><span class="method-badge">GET</span></td><td><code>/subscriptions</code></td><td>—</td><td>${zh ? '查看远程订阅状态与回滚标记。' : 'Inspect subscription feed status and rollback flag.'}</td></tr>
             <tr><td><span class="method-badge post">POST</span></td><td><code>/mcp</code></td><td>JSON-RPC 2.0</td><td>${zh ? 'Streamable HTTP MCP 入口（上限 4 MB）。' : 'Streamable HTTP MCP endpoint (4 MB limit).'}</td></tr>
           </tbody>
         </table></div>
@@ -534,6 +555,7 @@ function getPages(lang) {
             <tr><td><code>kwik_sandbox_audit</code></td><td><code>limit</code> (50)</td><td>${zh ? '返回 AI Agent 沙箱最近审计记录。' : 'Retrieve recent sandbox audit events.'}</td></tr>
             <tr><td><code>kwik_connections</code></td><td><code>{}</code></td><td>${zh ? '列出活跃连接及 TX/RX 计数。' : 'List active connections and byte counters.'}</td></tr>
             <tr><td><code>kwik_reload_rules</code></td><td><code>{}</code></td><td>${zh ? '零断流原子重载规则与外部规则集。' : 'Atomically reload rules and rule-sets.'}</td></tr>
+            <tr><td><code>kwik_doctor</code></td><td><code>host (req), port</code></td><td>${zh ? '诊断目标域名路由、DNS 延迟、沙箱判定与拨号耗时。' : 'Diagnose route, DNS latency, sandbox verdict, and dial TTFB.'}</td></tr>
           </tbody>
         </table></div>
         ${code('json', '{\n  "mcpServers": {\n    "kwik": {\n      "command": "/usr/local/bin/kwik",\n      "args": ["mcp", "-c", "/etc/kwik/config.jsonc"]\n    }\n  }\n}')}

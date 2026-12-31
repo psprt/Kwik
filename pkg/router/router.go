@@ -27,6 +27,9 @@ type compiledRule struct {
 	keywords      []string
 	regexes       []*regexp.Regexp
 	ipSet         *ruleset.IPRangeSet
+	srcIPSet      *ruleset.IPRangeSet
+	inInterfaces  map[string]bool
+	processNames  map[string]bool
 	ports         map[uint16]bool
 	portRanges    []ruleset.PortRange
 	outbound      string
@@ -147,6 +150,36 @@ func compileRule(r config.Rule, sets map[string]*ruleset.RuleSet) (compiledRule,
 		s.Finalize()
 		cr.ipSet = s
 	}
+	if len(r.SrcIPCIDR) > 0 {
+		s := &ruleset.IPRangeSet{}
+		for _, c := range r.SrcIPCIDR {
+			p, err := netip.ParsePrefix(c)
+			if err != nil {
+				return compiledRule{}, err
+			}
+			s.AddPrefix(p)
+		}
+		s.Finalize()
+		cr.srcIPSet = s
+	}
+	if len(r.InInterface) > 0 {
+		cr.inInterfaces = make(map[string]bool, len(r.InInterface))
+		for _, iface := range r.InInterface {
+			iface = strings.ToLower(strings.TrimSpace(iface))
+			if iface != "" {
+				cr.inInterfaces[iface] = true
+			}
+		}
+	}
+	if len(r.ProcessName) > 0 {
+		cr.processNames = make(map[string]bool, len(r.ProcessName))
+		for _, pn := range r.ProcessName {
+			pn = strings.ToLower(strings.TrimSpace(pn))
+			if pn != "" {
+				cr.processNames[pn] = true
+			}
+		}
+	}
 	if len(r.Port) > 0 {
 		cr.ports = make(map[uint16]bool, len(r.Port))
 		for _, p := range r.Port {
@@ -186,6 +219,15 @@ func buildRuleSummary(r config.Rule) string {
 	}
 	if len(r.IPCIDR) > 0 {
 		parts = append(parts, fmt.Sprintf("ip_cidr(%d)", len(r.IPCIDR)))
+	}
+	if len(r.SrcIPCIDR) > 0 {
+		parts = append(parts, fmt.Sprintf("src_ip_cidr(%d)", len(r.SrcIPCIDR)))
+	}
+	if len(r.InInterface) > 0 {
+		parts = append(parts, "in_iface="+strings.Join(r.InInterface, ","))
+	}
+	if len(r.ProcessName) > 0 {
+		parts = append(parts, "proc="+strings.Join(r.ProcessName, ","))
 	}
 	if len(r.Network) > 0 {
 		parts = append(parts, "net="+strings.Join(r.Network, ","))
@@ -329,6 +371,24 @@ func (cr *compiledRule) matchDefaultDetail(meta ruleset.MatchMeta) (bool, string
 	if cr.ipSet != nil {
 		hasAny = true
 		if !meta.IP.IsValid() || !cr.ipSet.Contains(meta.IP) {
+			return false, ""
+		}
+	}
+	if cr.srcIPSet != nil {
+		hasAny = true
+		if !meta.SrcIP.IsValid() || !cr.srcIPSet.Contains(meta.SrcIP) {
+			return false, ""
+		}
+	}
+	if len(cr.inInterfaces) > 0 {
+		hasAny = true
+		if meta.InInterface == "" || !cr.inInterfaces[strings.ToLower(meta.InInterface)] {
+			return false, ""
+		}
+	}
+	if len(cr.processNames) > 0 {
+		hasAny = true
+		if meta.ProcessName == "" || !cr.processNames[strings.ToLower(meta.ProcessName)] {
 			return false, ""
 		}
 	}

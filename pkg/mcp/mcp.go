@@ -20,6 +20,7 @@ type Backend interface {
 	SandboxAuditJSON(limit int) any
 	ConnectionsJSON() any
 	ReloadRulesJSON(ctx context.Context) (any, error)
+	DoctorJSON(ctx context.Context, host string, port uint16) any
 }
 
 // Server implements a zero-dependency MCP JSON-RPC 2.0 server over stdio and Streamable HTTP.
@@ -132,6 +133,18 @@ func toolDefinitions() []toolDef {
 			Description: "Atomically reload route rules and external rule-sets with zero connection drop.",
 			InputSchema: map[string]any{"type": "object", "properties": map[string]any{}},
 		},
+		{
+			Name:        "kwik_doctor",
+			Description: "Run end-to-end diagnostics for a domain (outbound mode, rule match, DNS timing, sandbox verdict, and TCP dial latency).",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"host": map[string]any{"type": "string", "description": "Target domain or IP"},
+					"port": map[string]any{"type": "integer", "description": "Target port (default 443)"},
+				},
+				"required": []string{"host"},
+			},
+		},
 	}
 }
 
@@ -198,7 +211,7 @@ func (s *Server) handleRaw(ctx context.Context, body []byte) *rpcResponse {
 				"protocolVersion": "2024-11-05",
 				"serverInfo": map[string]any{
 					"name":    "kwik-mcp",
-					"version": "0.6.1-alpha.3",
+					"version": "0.6.1-alpha.4",
 				},
 				"capabilities": map[string]any{
 					"tools": map[string]any{},
@@ -312,6 +325,18 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 			return map[string]any{"ok": false, "error": err.Error()}, true
 		}
 		return res, false
+	case "kwik_doctor":
+		var args struct {
+			Host string `json:"host"`
+			Port uint16 `json:"port"`
+		}
+		if err := json.Unmarshal(rawArgs, &args); err != nil || args.Host == "" {
+			return map[string]any{"error": "host is required"}, true
+		}
+		if args.Port == 0 {
+			args.Port = 443
+		}
+		return s.backend.DoctorJSON(ctx, args.Host, args.Port), false
 	default:
 		return map[string]any{"error": fmt.Sprintf("unknown tool %q", name)}, true
 	}

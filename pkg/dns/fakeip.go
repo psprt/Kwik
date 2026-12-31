@@ -7,6 +7,7 @@ import (
 	"net/netip"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -126,22 +127,125 @@ func normalizeDomain(d string) string {
 	return strings.ToLower(strings.TrimSuffix(strings.TrimSpace(d), "."))
 }
 
-// Options configures the pure-Go DNS Fake-IP server.
-type Options struct {
-	FakeIP     *FakeIPPool
-	Upstream   string
-	ShouldFake func(domain string) bool
-	Hosts      map[string]netip.Addr // exact domain or "*.suffix" -> static IPv4/IPv6
-	Timeout    time.Duration
+// SplitRule maps domain suffixes to a named DNS upstream server tag.
+type SplitRule struct {
+	DomainSuffix []string
+	Server       string
 }
 
-// Server handles RFC 1035 UDP DNS packets with static hosts, Fake-IP synthesis, and upstream forwarding.
+// ServerStats exposes DNS cache and query telemetry.
+type ServerStats struct {
+	Queries     uint64 `json:"queries"`
+	CacheHits   uint64 `json:"cache_hits"`
+	CacheMisses uint64 `json:"cache_misses"`
+	CacheSize   int    `json:"cache_size"`
+}
+
+type dnsCacheEntry struct {
+	resp    []byte
+	expires time.Time
+}
+
+// Options configures the pure-Go DNS Fake-IP (IPv4/IPv6), split, and encrypted DNS server.
+type Options struct {
+	FakeIP      *FakeIPPool
+	FakeIP6     *FakeIP6Pool
+	Upstream    string
+	Servers     map[string]string // named upstreams (udp://, tls://, https://, quic://)
+	Rules       []SplitRule
+	ShouldFake  func(domain string) bool
+	Hosts       map[string]netip.Addr // exact domain or "*.suffix" -> static IPv4/IPv6
+	CacheSize   int                   // defaults to 2048
+	InsecureTLS bool                  // for loopback/test DoT/DoH/DoQ certificates
+	Timeout     time.Duration
+}
+
+// FakeIP6Pool allocates synthetic IPv6 addresses from a prefix (default fc00::/18).
+type FakeIP6Pool struct {
+	mu     sync.RWMutex
+	prefix netip.Prefix
+	base   [16]byte
+	cursor uint32
+	size   uint32
+	byIP   map[netip.Addr]string
+	byDom  map[string]netip.Addr
+}
+
+// NewFakeIP6Pool constructs an IPv6 Fake-IP pool (defaults to "fc00::/18").
+func NewFakeIP6Pool(cidr string) (*FakeIP6Pool, error) {
+	if cidr == "" {
+		cidr = "fc00::/18"
+	}
+	p, err := netip.ParsePrefix(cidr)
+	if err != nil {
+		return nil, err
+	}
+	p = p.Masked()
+	if !p.Addr().Is6() {
+		return nil, errors.New("dns: fakeip6_cidr must be IPv6")
+	}
+	return &FakeIP6Pool{
+		prefix: p,
+		base:   p.Addr().As16(),
+		cursor: 1,
+		size:   65536,
+		byIP:   make(map[netip.Addr]string),
+		byDom:  make(map[string]netip.Addr),
+	}, nil
+}
+
+// Allocate returns the synthetic IPv6 address assigned to domain.
+func (p *FakeIP6Pool) Allocate(domain string) netip.Addr {
+	dom := normalizeDomain(domain)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if a, ok := p.byDom[dom]; ok {
+		return a
+	}
+	off := p.cursor
+	p.cursor++
+	if p.cursor >= p.size {
+		p.cursor = 1
+	}
+	b := p.base
+	binary.BigEndian.PutUint32(b[12:16], off)
+	addr := netip.AddrFrom16(b)
+	if old, exists := p.byIP[addr]; exists {
+		delete(p.byDom, old)
+	}
+	p.byIP[addr] = dom
+	p.byDom[dom] = addr
+	return addr
+}
+
+// Lookup returns the domain mapped to an IPv6 Fake-IP address.
+func (p *FakeIP6Pool) Lookup(ip netip.Addr) (string, bool) {
+	if p == nil || !ip.IsValid() || !ip.Is6() {
+		return "", false
+	}
+	p.mu.RLock()
+	dom, ok := p.byIP[ip]
+	p.mu.RUnlock()
+	return dom, ok
+}
+
+// Server handles RFC 1035 UDP DNS packets with static hosts, TTL cache, dual-stack Fake-IP, split routing, and DoH/DoT/DoQ upstreams.
 type Server struct {
-	fakeIP     *FakeIPPool
-	upstream   string
-	shouldFake func(string) bool
-	hosts      map[string]netip.Addr
-	timeout    time.Duration
+	fakeIP      *FakeIPPool
+	fakeIP6     *FakeIP6Pool
+	upstream    string
+	servers     map[string]string
+	rules       []SplitRule
+	shouldFake  func(string) bool
+	hosts       map[string]netip.Addr
+	insecureTLS bool
+	timeout     time.Duration
+	cacheCap    int
+	cacheMu     sync.Mutex
+	cache       map[string]dnsCacheEntry
+	queries     atomic.Uint64
+	cacheHits   atomic.Uint64
+	cacheMisses atomic.Uint64
 }
 
 // NewServer creates a pure-Go DNS handler.
@@ -164,13 +268,51 @@ func NewServer(opts Options) (*Server, error) {
 			}
 		}
 	}
+	cacheCap := opts.CacheSize
+	if cacheCap == 0 {
+		cacheCap = 2048
+	}
 	return &Server{
-		fakeIP:     opts.FakeIP,
-		upstream:   up,
-		shouldFake: opts.ShouldFake,
-		hosts:      hosts,
-		timeout:    to,
+		fakeIP:      opts.FakeIP,
+		fakeIP6:     opts.FakeIP6,
+		upstream:    up,
+		servers:     opts.Servers,
+		rules:       opts.Rules,
+		shouldFake:  opts.ShouldFake,
+		hosts:       hosts,
+		insecureTLS: opts.InsecureTLS,
+		timeout:     to,
+		cacheCap:    cacheCap,
+		cache:       make(map[string]dnsCacheEntry),
 	}, nil
+}
+
+// Stats returns live query & cache hit/miss counters.
+func (s *Server) Stats() ServerStats {
+	s.cacheMu.Lock()
+	sz := len(s.cache)
+	s.cacheMu.Unlock()
+	return ServerStats{
+		Queries:     s.queries.Load(),
+		CacheHits:   s.cacheHits.Load(),
+		CacheMisses: s.cacheMisses.Load(),
+		CacheSize:   sz,
+	}
+}
+
+func (s *Server) pickUpstream(domain string) string {
+	d := normalizeDomain(domain)
+	for _, r := range s.rules {
+		for _, suf := range r.DomainSuffix {
+			bare := strings.TrimPrefix(normalizeDomain(suf), ".")
+			if bare != "" && (d == bare || strings.HasSuffix(d, "."+bare)) {
+				if addr, ok := s.servers[r.Server]; ok && addr != "" {
+					return addr
+				}
+			}
+		}
+	}
+	return s.upstream
 }
 
 func (s *Server) lookupHost(qname string) (netip.Addr, bool) {
@@ -231,11 +373,16 @@ func (s *Server) HandlePacket(query []byte) ([]byte, error) {
 	if len(query) < 12 {
 		return nil, errors.New("dns: query too short")
 	}
+	s.queries.Add(1)
+	var qname string
+	var qtype uint16
+	var cacheKey string
 	qdCount := binary.BigEndian.Uint16(query[4:6])
 	if qdCount >= 1 {
-		qname, nextOff, err := decodeDNSName(query, 12)
+		qn, nextOff, err := decodeDNSName(query, 12)
 		if err == nil && nextOff+4 <= len(query) {
-			qtype := binary.BigEndian.Uint16(query[nextOff : nextOff+2])
+			qname = qn
+			qtype = binary.BigEndian.Uint16(query[nextOff : nextOff+2])
 			qclass := binary.BigEndian.Uint16(query[nextOff+2 : nextOff+4])
 			qEnd := nextOff + 4
 			if qclass == ClassIN && qname != "" {
@@ -254,8 +401,8 @@ func (s *Server) HandlePacket(query []byte) ([]byte, error) {
 						return buildNoDataResponse(query[:qEnd]), nil
 					}
 				}
-				// 2. Fake-IP synthesis for proxied domains.
-				if s.fakeIP != nil {
+				// 2. Fake-IP synthesis (IPv4 A and optional IPv6 AAAA) for proxied domains.
+				if s.fakeIP != nil || s.fakeIP6 != nil {
 					doFake := true
 					if s.shouldFake != nil {
 						doFake = s.shouldFake(qname)
@@ -263,35 +410,79 @@ func (s *Server) HandlePacket(query []byte) ([]byte, error) {
 					if doFake {
 						switch qtype {
 						case TypeA:
-							ip := s.fakeIP.Allocate(qname)
-							return buildFakeAResponse(query[:qEnd], ip), nil
+							if s.fakeIP != nil {
+								ip := s.fakeIP.Allocate(qname)
+								return buildFakeAResponse(query[:qEnd], ip), nil
+							}
 						case TypeAAAA:
+							if s.fakeIP6 != nil {
+								ip6 := s.fakeIP6.Allocate(qname)
+								return buildAAAAResponse(query[:qEnd], ip6, 1), nil
+							}
 							return buildNoDataResponse(query[:qEnd]), nil
 						}
 					}
 				}
+				// 3. TTL response cache for upstream-resolved records.
+				cacheKey = qname + "|" + string(rune(qtype))
+				if cached := s.getCache(cacheKey, query[0:2]); cached != nil {
+					s.cacheHits.Add(1)
+					return cached, nil
+				}
+				s.cacheMisses.Add(1)
 			}
 		}
 	}
-	return s.forwardUpstream(query)
+	target := s.pickUpstream(qname)
+	resp, err := ForwardUpstream(target, query, s.timeout, s.insecureTLS)
+	if err != nil {
+		return nil, err
+	}
+	if cacheKey != "" && len(resp) >= 12 {
+		s.putCache(cacheKey, resp, 60*time.Second)
+	}
+	return resp, nil
 }
 
-func (s *Server) forwardUpstream(query []byte) ([]byte, error) {
-	conn, err := net.DialTimeout("udp", s.upstream, s.timeout)
-	if err != nil {
-		return nil, err
+func (s *Server) getCache(key string, txID []byte) []byte {
+	if s.cacheCap <= 0 {
+		return nil
 	}
-	defer conn.Close()
-	_ = conn.SetDeadline(time.Now().Add(s.timeout))
-	if _, err := conn.Write(query); err != nil {
-		return nil, err
+	now := time.Now()
+	s.cacheMu.Lock()
+	ent, ok := s.cache[key]
+	if ok && now.After(ent.expires) {
+		delete(s.cache, key)
+		ok = false
 	}
-	buf := make([]byte, 4096)
-	n, err := conn.Read(buf)
-	if err != nil {
-		return nil, err
+	s.cacheMu.Unlock()
+	if !ok {
+		return nil
 	}
-	return buf[:n], nil
+	cp := make([]byte, len(ent.resp))
+	copy(cp, ent.resp)
+	if len(cp) >= 2 && len(txID) == 2 {
+		cp[0], cp[1] = txID[0], txID[1]
+	}
+	return cp
+}
+
+func (s *Server) putCache(key string, resp []byte, ttl time.Duration) {
+	if s.cacheCap <= 0 {
+		return
+	}
+	cp := make([]byte, len(resp))
+	copy(cp, resp)
+	s.cacheMu.Lock()
+	if len(s.cache) >= s.cacheCap {
+		// Simple bounded eviction
+		for k := range s.cache {
+			delete(s.cache, k)
+			break
+		}
+	}
+	s.cache[key] = dnsCacheEntry{resp: cp, expires: time.Now().Add(ttl)}
+	s.cacheMu.Unlock()
 }
 
 func buildFakeAResponse(headerAndQ []byte, ip netip.Addr) []byte {

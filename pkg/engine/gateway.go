@@ -19,14 +19,26 @@ func (e *Engine) ensureDNSServer() error {
 	upstream := "223.5.5.5:53"
 	var directDomains []string
 	var hosts map[string]netip.Addr
+	var fakeIP6 *dns.FakeIP6Pool
+	var servers map[string]string
+	var rules []dns.SplitRule
+	var cacheSize int
 	if e.cfg.DNS != nil {
 		if e.cfg.DNS.FakeIPCIDR != "" {
 			cidr = e.cfg.DNS.FakeIPCIDR
+		}
+		if e.cfg.DNS.FakeIP6CIDR != "" {
+			p6, err := dns.NewFakeIP6Pool(e.cfg.DNS.FakeIP6CIDR)
+			if err != nil {
+				return err
+			}
+			fakeIP6 = p6
 		}
 		if e.cfg.DNS.Upstream != "" {
 			upstream = e.cfg.DNS.Upstream
 		}
 		directDomains = e.cfg.DNS.DirectDomains
+		cacheSize = e.cfg.DNS.CacheSize
 		if len(e.cfg.DNS.Hosts) > 0 {
 			hosts = make(map[string]netip.Addr, len(e.cfg.DNS.Hosts))
 			for k, v := range e.cfg.DNS.Hosts {
@@ -35,15 +47,33 @@ func (e *Engine) ensureDNSServer() error {
 				}
 			}
 		}
+		if len(e.cfg.DNS.Servers) > 0 {
+			servers = make(map[string]string, len(e.cfg.DNS.Servers))
+			for _, s := range e.cfg.DNS.Servers {
+				if s.Tag != "" && s.Address != "" {
+					servers[s.Tag] = s.Address
+				}
+			}
+		}
+		for _, r := range e.cfg.DNS.Rules {
+			rules = append(rules, dns.SplitRule{
+				DomainSuffix: r.DomainSuffix,
+				Server:       r.Server,
+			})
+		}
 	}
 	pool, err := dns.NewFakeIPPool(cidr)
 	if err != nil {
 		return err
 	}
 	srv, err := dns.NewServer(dns.Options{
-		FakeIP:   pool,
-		Upstream: upstream,
-		Hosts:    hosts,
+		FakeIP:    pool,
+		FakeIP6:   fakeIP6,
+		Upstream:  upstream,
+		Servers:   servers,
+		Rules:     rules,
+		Hosts:     hosts,
+		CacheSize: cacheSize,
 		ShouldFake: func(domain string) bool {
 			rt := e.rt.Load()
 			if rt == nil {

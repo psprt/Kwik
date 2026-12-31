@@ -289,7 +289,10 @@
         <button class="btn" id="closeCfg" type="button"><span data-zh>关闭</span><span data-en>Close</span></button>
       </div>
       <textarea id="cfgEditor" class="cfg-textarea mono" spellcheck="false"></textarea>
-      <div class="row-actions" style="justify-content:flex-end;margin-top:10px;">
+      <div id="cfgDiag" class="muted mono" style="margin-top:8px;font-size:12px;min-height:18px;"></div>
+      <div class="row-actions" style="justify-content:flex-end;margin-top:10px;gap:8px;">
+        <button class="btn" id="btnFmtCfg" type="button"><span data-zh>格式化</span><span data-en>Format</span></button>
+        <button class="btn" id="btnValCfg" type="button"><span data-zh>校验</span><span data-en>Validate</span></button>
         <button class="btn primary" id="btnSaveCfg" type="button"><span data-zh>保存并应用</span><span data-en>Save &amp; Reload</span></button>
       </div>
     </div>

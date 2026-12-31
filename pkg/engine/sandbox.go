@@ -25,16 +25,24 @@ type SandboxAuditEvent struct {
 	Reason    string `json:"reason"`
 }
 
-// AgentSandbox isolates local AI agents (Claude Code, Codex, MCP servers) behind
-// a dedicated mixed proxy enforcing private/metadata IP blocking and optional domain allowlists.
+// SandboxGrant represents a temporary expiring domain allowlist entry.
+type SandboxGrant struct {
+	Domain    string `json:"domain"`
+	ExpiresAt string `json:"expires_at"`
+}
+
+// AgentSandbox isolates local AI agents behind a dedicated mixed proxy enforcing
+// private/metadata IP blocking, optional static & temporary domain allowlists, and rate limits.
 type AgentSandbox struct {
 	cfg     *config.AgentSandboxConfig
 	eng     *Engine
 	srv     *inbound.MixedServer
 	allowed []string
 
-	mu    sync.Mutex
-	audit []SandboxAuditEvent
+	mu      sync.Mutex
+	audit   []SandboxAuditEvent
+	grants  map[string]time.Time
+	reqHist []time.Time
 }
 
 var (
@@ -66,7 +74,60 @@ func newAgentSandbox(cfg *config.AgentSandboxConfig, eng *Engine) *AgentSandbox 
 		cfg:     cfg,
 		eng:     eng,
 		allowed: allowed,
+		grants:  make(map[string]time.Time),
 	}
+}
+
+// GrantDomain temporarily allows a domain suffix for ttl (defaults to 10m if <= 0).
+func (s *AgentSandbox) GrantDomain(domain string, ttl time.Duration) SandboxGrant {
+	d := strings.TrimPrefix(strings.ToLower(strings.TrimSuffix(strings.TrimSpace(domain), ".")), ".")
+	if ttl <= 0 {
+		ttl = 10 * time.Minute
+	}
+	exp := time.Now().Add(ttl)
+	s.mu.Lock()
+	if s.grants == nil {
+		s.grants = make(map[string]time.Time)
+	}
+	s.grants[d] = exp
+	s.mu.Unlock()
+	return SandboxGrant{Domain: d, ExpiresAt: exp.UTC().Format(time.RFC3339)}
+}
+
+// ActiveGrants returns all non-expired temporary domain grants.
+func (s *AgentSandbox) ActiveGrants() []SandboxGrant {
+	now := time.Now()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]SandboxGrant, 0, len(s.grants))
+	for d, exp := range s.grants {
+		if now.After(exp) {
+			delete(s.grants, d)
+			continue
+		}
+		out = append(out, SandboxGrant{Domain: d, ExpiresAt: exp.UTC().Format(time.RFC3339)})
+	}
+	return out
+}
+
+func (s *AgentSandbox) allowByRateLimitLocked(now time.Time) bool {
+	limit := s.cfg.MaxReqPerMin
+	if limit <= 0 {
+		return true
+	}
+	cutoff := now.Add(-time.Minute)
+	kept := s.reqHist[:0]
+	for _, ts := range s.reqHist {
+		if ts.After(cutoff) {
+			kept = append(kept, ts)
+		}
+	}
+	s.reqHist = kept
+	if len(s.reqHist) >= limit {
+		return false
+	}
+	s.reqHist = append(s.reqHist, now)
+	return true
 }
 
 func (s *AgentSandbox) Start() (string, error) {
@@ -143,7 +204,26 @@ func (s *AgentSandbox) CheckTarget(ctx context.Context, target string) (bool, st
 		}
 	}
 
-	if len(s.allowed) > 0 {
+	s.mu.Lock()
+	if !s.allowByRateLimitLocked(time.Now()) {
+		s.mu.Unlock()
+		return false, "rate_limited"
+	}
+	now := time.Now()
+	grantOK := false
+	for suf, exp := range s.grants {
+		if now.After(exp) {
+			delete(s.grants, suf)
+			continue
+		}
+		if host == suf || strings.HasSuffix(host, "."+suf) {
+			grantOK = true
+			break
+		}
+	}
+	s.mu.Unlock()
+
+	if len(s.allowed) > 0 && !grantOK {
 		ok := false
 		for _, suf := range s.allowed {
 			if host == suf || strings.HasSuffix(host, "."+suf) {

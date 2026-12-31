@@ -25,6 +25,8 @@ type TrackedConnSnapshot struct {
 	DownBytes   int64  `json:"down_bytes"`
 	StartedAt   string `json:"started_at"`
 	DurationMS  int64  `json:"duration_ms"`
+	DNSMS       int64  `json:"dns_ms,omitempty"`
+	DialMS      int64  `json:"dial_ms,omitempty"`
 }
 
 // RequestLog records a completed or initiated connection event for the inspector.
@@ -43,6 +45,8 @@ type RequestLog struct {
 	UpBytes     int64  `json:"up_bytes"`
 	DownBytes   int64  `json:"down_bytes"`
 	DurationMS  int64  `json:"duration_ms"`
+	DNSMS       int64  `json:"dns_ms,omitempty"`
+	DialMS      int64  `json:"dial_ms,omitempty"`
 }
 
 // TrackerEvent is pushed over SSE /events subscribers.
@@ -74,6 +78,8 @@ type trackedEntry struct {
 	ruleSummary string
 	source      string
 	startedAt   time.Time
+	dnsMS       int64
+	dialMS      int64
 	upBytes     atomic.Int64
 	downBytes   atomic.Int64
 	killed      atomic.Bool
@@ -155,6 +161,11 @@ func (t *ConnTracker) RecordError(network, host string, port uint16, protocol, o
 
 // WrapConn registers an active stream and returns a counting io.ReadWriteCloser.
 func (t *ConnTracker) WrapConn(raw io.ReadWriteCloser, network, host string, port uint16, protocol, outbound, ruleSummary, source string) io.ReadWriteCloser {
+	return t.WrapConnWithTiming(raw, network, host, port, protocol, outbound, ruleSummary, source, 0, 0)
+}
+
+// WrapConnWithTiming registers an active stream along with DNS resolution & dial TTFB latencies (ms).
+func (t *ConnTracker) WrapConnWithTiming(raw io.ReadWriteCloser, network, host string, port uint16, protocol, outbound, ruleSummary, source string, dnsMS, dialMS int64) io.ReadWriteCloser {
 	id := fmt.Sprintf("c-%d", t.nextID.Add(1))
 	now := time.Now()
 	t.totalConns.Add(1)
@@ -168,6 +179,8 @@ func (t *ConnTracker) WrapConn(raw io.ReadWriteCloser, network, host string, por
 		ruleSummary: ruleSummary,
 		source:      source,
 		startedAt:   now,
+		dnsMS:       dnsMS,
+		dialMS:      dialMS,
 		closeFn:     raw.Close,
 	}
 	t.mu.Lock()
@@ -185,6 +198,8 @@ func (t *ConnTracker) WrapConn(raw io.ReadWriteCloser, network, host string, por
 		RuleSummary: ruleSummary,
 		Source:      source,
 		Status:      "open",
+		DNSMS:       dnsMS,
+		DialMS:      dialMS,
 	})
 
 	return &trackedConn{
@@ -237,6 +252,8 @@ func (t *ConnTracker) Snapshot() map[string]any {
 			DownBytes:   e.downBytes.Load(),
 			StartedAt:   e.startedAt.Format(time.RFC3339),
 			DurationMS:  now.Sub(e.startedAt).Milliseconds(),
+			DNSMS:       e.dnsMS,
+			DialMS:      e.dialMS,
 		})
 	}
 	t.mu.Unlock()

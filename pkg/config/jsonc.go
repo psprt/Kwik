@@ -6,23 +6,38 @@ import (
 	"fmt"
 	"net/netip"
 	"os"
+	"path/filepath"
+	"sort"
 	"strings"
 )
 
 // Config represents the top-level JSONC configuration for Kwik.
 type Config struct {
-	Mode          string              `json:"mode"`                    // "client" or "server"
-	LogLevel      string              `json:"log_level"`               // "debug", "info", "warn", "error"
-	APIListen     string              `json:"api_listen,omitempty"`    // optional control/test/MCP HTTP API (e.g. "127.0.0.1:10811")
-	APIAuthSecret string              `json:"api_secret,omitempty"`    // optional bearer/header secret protecting control API
-	Gateway       *GatewayConfig      `json:"gateway,omitempty"`       // optional LAN gateway mode (DNS + routed proxy)
-	AgentSandbox  *AgentSandboxConfig `json:"agent_sandbox,omitempty"` // isolated proxy inbound for local AI agents
-	EBPF          *EBPFConfig         `json:"ebpf,omitempty"`          // optional Linux eBPF tc/cgroup fast-path probe/config
-	DNS           *DNSConfig          `json:"dns,omitempty"`
-	Kwikr         *KwikrConfig        `json:"kwikr,omitempty"`
-	Inbounds      []Inbound           `json:"inbounds"`
-	Outbounds     []Outbound          `json:"outbounds"`
-	Route         Route               `json:"route"`
+	Schema        string               `json:"$schema,omitempty"`
+	Includes      []string             `json:"includes,omitempty"`      // relative JSONC files or globs (e.g. "conf.d/*.jsonc")
+	Mode          string               `json:"mode"`                    // "client" or "server"
+	LogLevel      string               `json:"log_level"`               // "debug", "info", "warn", "error"
+	APIListen     string               `json:"api_listen,omitempty"`    // optional control/test/MCP HTTP API (e.g. "127.0.0.1:10811")
+	APIAuthSecret string               `json:"api_secret,omitempty"`    // optional bearer/header secret protecting control API
+	Gateway       *GatewayConfig       `json:"gateway,omitempty"`       // optional LAN gateway mode (DNS + routed proxy)
+	AgentSandbox  *AgentSandboxConfig  `json:"agent_sandbox,omitempty"` // isolated proxy inbound for local AI agents
+	EBPF          *EBPFConfig          `json:"ebpf,omitempty"`          // optional Linux eBPF tc/cgroup fast-path probe/config
+	DNS           *DNSConfig           `json:"dns,omitempty"`
+	Subscriptions []SubscriptionConfig `json:"subscriptions,omitempty"` // optional auto-refreshing subscription feeds
+	Kwikr         *KwikrConfig         `json:"kwikr,omitempty"`
+	Inbounds      []Inbound            `json:"inbounds"`
+	Outbounds     []Outbound           `json:"outbounds"`
+	Route         Route                `json:"route"`
+}
+
+// SubscriptionConfig configures an auto-refreshing remote node subscription with rollback cache.
+type SubscriptionConfig struct {
+	Tag         string `json:"tag"`
+	URL         string `json:"url"`
+	IntervalSec int    `json:"interval_sec,omitempty"` // defaults to 21600 (6h)
+	CachePath   string `json:"cache_path,omitempty"`
+	GroupTag    string `json:"group_tag,omitempty"`
+	GroupType   string `json:"group_type,omitempty"` // "selector" | "fallback" | "urltest"
 }
 
 // DHCPConfig configures an optional pure-Go DHCPv4 server for Desktop Gateway Mode.
@@ -64,6 +79,7 @@ type AgentSandboxConfig struct {
 	AllowedDomains []string `json:"allowed_domains,omitempty"` // optional suffix allowlist
 	AllowedPresets []string `json:"allowed_presets,omitempty"` // e.g. ["openai", "anthropic", "github"]
 	Outbound       string   `json:"outbound,omitempty"`        // defaults to route.final
+	MaxReqPerMin   int      `json:"max_req_per_min,omitempty"` // optional sliding-window rate limit (0 = unlimited)
 }
 
 // ShouldBlockPrivate returns whether private/loopback/metadata IPs are blocked (defaults true).
@@ -74,13 +90,29 @@ func (a *AgentSandboxConfig) ShouldBlockPrivate() bool {
 	return *a.BlockPrivate
 }
 
-// DNSConfig configures the pure-Go Fake-IP DNS resolver used by TUN, Gateway Mode, and routing.
+// DNSServerConfig configures a named DNS upstream (udp://, tls:// DoT, https:// DoH, quic:// DoQ).
+type DNSServerConfig struct {
+	Tag     string `json:"tag"`
+	Address string `json:"address"`
+}
+
+// DNSRuleConfig routes matching DNS suffixes to a named server tag.
+type DNSRuleConfig struct {
+	DomainSuffix []string `json:"domain_suffix,omitempty"`
+	Server       string   `json:"server"`
+}
+
+// DNSConfig configures the pure-Go Fake-IP (IPv4/IPv6), split, and encrypted DNS resolver.
 type DNSConfig struct {
 	FakeIPEnabled bool              `json:"fakeip_enabled"`
 	FakeIPCIDR    string            `json:"fakeip_cidr,omitempty"`    // defaults to "198.18.0.0/15"
-	Upstream      string            `json:"upstream,omitempty"`       // e.g. "223.5.5.5:53"
+	FakeIP6CIDR   string            `json:"fakeip6_cidr,omitempty"`   // optional IPv6 Fake-IP pool (e.g. "fc00::/18")
+	Upstream      string            `json:"upstream,omitempty"`       // plain host:port or udp://, tls://, https://, quic://
 	DirectDomains []string          `json:"direct_domains,omitempty"` // never Fake-IP these suffixes
 	Hosts         map[string]string `json:"hosts,omitempty"`          // static domain or "*.suffix" -> IPv4/IPv6
+	CacheSize     int               `json:"cache_size,omitempty"`     // TTL DNS response cache entries (default 2048)
+	Servers       []DNSServerConfig `json:"servers,omitempty"`        // named encrypted/plain DNS upstreams
+	Rules         []DNSRuleConfig   `json:"rules,omitempty"`          // split DNS domain suffix routing
 }
 
 // WOLHost configures a Wake-on-LAN target on the embedded Kwikr edge node.
@@ -192,6 +224,15 @@ type Inbound struct {
 	Network      string `json:"network,omitempty"`       // "tcp", "udp", or "both"
 	AutoFirewall string `json:"auto_firewall,omitempty"` // "", "auto", "nftables", "iptables", "none"
 	TProxyMark   uint32 `json:"tproxy_mark,omitempty"`   // Linux fwmark for TPROXY policy routing
+	EnableIPv6   *bool  `json:"enable_ipv6,omitempty"`   // Enable IPv6 firewall rules (defaults true)
+}
+
+// ShouldEnableIPv6 returns whether IPv6 firewall rules should be generated (defaults true).
+func (in Inbound) ShouldEnableIPv6() bool {
+	if in.EnableIPv6 == nil {
+		return true
+	}
+	return *in.EnableIPv6
 }
 
 // Outbound configures an upstream dialer or routing group:
@@ -260,6 +301,9 @@ type Rule struct {
 	DomainKeyword []string `json:"domain_keyword,omitempty"`
 	DomainRegex   []string `json:"domain_regex,omitempty"`
 	IPCIDR        []string `json:"ip_cidr,omitempty"`
+	SrcIPCIDR     []string `json:"src_ip_cidr,omitempty"`  // match client source IP/CIDR
+	InInterface   []string `json:"in_interface,omitempty"` // match inbound interface name
+	ProcessName   []string `json:"process_name,omitempty"` // match local process name (Linux /proc best-effort)
 	Port          []uint16 `json:"port,omitempty"`
 	PortRange     []string `json:"port_range,omitempty"`
 	Invert        bool     `json:"invert,omitempty"`
@@ -364,16 +408,7 @@ func StripJSONC(src []byte) ([]byte, error) {
 	return res, nil
 }
 
-// Parse parses JSONC bytes into a validated Config.
-func Parse(data []byte) (*Config, error) {
-	clean, err := StripJSONC(data)
-	if err != nil {
-		return nil, err
-	}
-	var cfg Config
-	if err := json.Unmarshal(clean, &cfg); err != nil {
-		return nil, fmt.Errorf("invalid JSONC config: %w", err)
-	}
+func (cfg *Config) applyDefaults() {
 	if cfg.LogLevel == "" {
 		cfg.LogLevel = "info"
 	}
@@ -411,19 +446,155 @@ func Parse(data []byte) (*Config, error) {
 		}
 		cfg.Outbounds[i].Transport = strings.ToLower(cfg.Outbounds[i].Transport)
 	}
-	if err := cfg.Validate(); err != nil {
+}
+
+func parseUnvalidated(data []byte) (*Config, error) {
+	clean, err := StripJSONC(data)
+	if err != nil {
 		return nil, err
+	}
+	var cfg Config
+	if err := json.Unmarshal(clean, &cfg); err != nil {
+		return nil, fmt.Errorf("invalid JSONC config: %w", err)
 	}
 	return &cfg, nil
 }
 
-// LoadFile reads and parses a JSONC config file from disk.
-func LoadFile(path string) (*Config, error) {
-	data, err := os.ReadFile(path)
+// Parse parses JSONC bytes into a validated Config.
+func Parse(data []byte) (*Config, error) {
+	cfg, err := parseUnvalidated(data)
 	if err != nil {
 		return nil, err
 	}
-	return Parse(data)
+	cfg.applyDefaults()
+	if err := cfg.Validate(); err != nil {
+		return nil, err
+	}
+	return cfg, nil
+}
+
+// LoadFile reads a JSONC config file, expands any modular `includes` globs cleanly,
+// merges partial fragments (main file tags win on duplicates), and validates the result.
+func LoadFile(path string) (*Config, error) {
+	visited := make(map[string]bool)
+	cfg, err := loadFileRecursive(path, visited)
+	if err != nil {
+		return nil, err
+	}
+	cfg.applyDefaults()
+	if err := cfg.Validate(); err != nil {
+		return nil, err
+	}
+	return cfg, nil
+}
+
+func loadFileRecursive(path string, visited map[string]bool) (*Config, error) {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return nil, err
+	}
+	if visited[abs] {
+		return nil, fmt.Errorf("config include cycle detected at %s", abs)
+	}
+	visited[abs] = true
+	defer delete(visited, abs)
+
+	data, err := os.ReadFile(abs)
+	if err != nil {
+		return nil, err
+	}
+	mainCfg, err := parseUnvalidated(data)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	if len(mainCfg.Includes) == 0 {
+		return mainCfg, nil
+	}
+	baseDir := filepath.Dir(abs)
+	for _, pat := range mainCfg.Includes {
+		pat = strings.TrimSpace(pat)
+		if pat == "" {
+			continue
+		}
+		if !filepath.IsAbs(pat) {
+			pat = filepath.Join(baseDir, pat)
+		}
+		matches, gerr := filepath.Glob(pat)
+		if gerr != nil {
+			return nil, fmt.Errorf("include glob %q: %w", pat, gerr)
+		}
+		sort.Strings(matches)
+		for _, m := range matches {
+			frag, ferr := loadFileRecursive(m, visited)
+			if ferr != nil {
+				return nil, ferr
+			}
+			mergeConfigFragment(mainCfg, frag)
+		}
+	}
+	return mainCfg, nil
+}
+
+func mergeConfigFragment(dst, src *Config) {
+	seenIn := make(map[string]bool, len(dst.Inbounds))
+	for _, in := range dst.Inbounds {
+		seenIn[in.Tag] = true
+	}
+	for _, in := range src.Inbounds {
+		if in.Tag != "" && seenIn[in.Tag] {
+			continue
+		}
+		dst.Inbounds = append(dst.Inbounds, in)
+		seenIn[in.Tag] = true
+	}
+
+	seenOut := make(map[string]bool, len(dst.Outbounds))
+	for _, ob := range dst.Outbounds {
+		seenOut[ob.Tag] = true
+	}
+	for _, ob := range src.Outbounds {
+		if ob.Tag != "" && seenOut[ob.Tag] {
+			continue
+		}
+		dst.Outbounds = append(dst.Outbounds, ob)
+		seenOut[ob.Tag] = true
+	}
+
+	seenRS := make(map[string]bool, len(dst.Route.RuleSets))
+	for _, rs := range dst.Route.RuleSets {
+		seenRS[rs.Tag] = true
+	}
+	for _, rs := range src.Route.RuleSets {
+		if rs.Tag != "" && seenRS[rs.Tag] {
+			continue
+		}
+		dst.Route.RuleSets = append(dst.Route.RuleSets, rs)
+		seenRS[rs.Tag] = true
+	}
+
+	dst.Route.Rules = append(dst.Route.Rules, src.Route.Rules...)
+	dst.Route.OutboundModes = append(dst.Route.OutboundModes, src.Route.OutboundModes...)
+	if dst.Route.Final == "" && src.Route.Final != "" {
+		dst.Route.Final = src.Route.Final
+	}
+
+	if src.DNS != nil {
+		if dst.DNS == nil {
+			dst.DNS = &DNSConfig{}
+		}
+		if len(src.DNS.Hosts) > 0 {
+			if dst.DNS.Hosts == nil {
+				dst.DNS.Hosts = make(map[string]string, len(src.DNS.Hosts))
+			}
+			for k, v := range src.DNS.Hosts {
+				if _, exists := dst.DNS.Hosts[k]; !exists {
+					dst.DNS.Hosts[k] = v
+				}
+			}
+		}
+		dst.DNS.Servers = append(dst.DNS.Servers, src.DNS.Servers...)
+		dst.DNS.Rules = append(dst.DNS.Rules, src.DNS.Rules...)
+	}
 }
 
 // Validate checks schema consistency and required fields.
@@ -438,6 +609,26 @@ func (c *Config) Validate() error {
 		if c.DNS.FakeIPCIDR != "" {
 			if _, err := netip.ParsePrefix(c.DNS.FakeIPCIDR); err != nil {
 				return fmt.Errorf("dns.fakeip_cidr invalid %q: %w", c.DNS.FakeIPCIDR, err)
+			}
+		}
+		if c.DNS.FakeIP6CIDR != "" {
+			if p, err := netip.ParsePrefix(c.DNS.FakeIP6CIDR); err != nil || !p.Addr().Is6() {
+				return fmt.Errorf("dns.fakeip6_cidr invalid IPv6 CIDR %q", c.DNS.FakeIP6CIDR)
+			}
+		}
+		dnsSrvTags := make(map[string]bool, len(c.DNS.Servers))
+		for i, s := range c.DNS.Servers {
+			if strings.TrimSpace(s.Tag) == "" || strings.TrimSpace(s.Address) == "" {
+				return fmt.Errorf("dns.servers[%d]: tag and address are required", i)
+			}
+			dnsSrvTags[s.Tag] = true
+		}
+		for i, dr := range c.DNS.Rules {
+			if dr.Server == "" {
+				return fmt.Errorf("dns.rules[%d].server is required", i)
+			}
+			if len(dnsSrvTags) > 0 && !dnsSrvTags[dr.Server] {
+				return fmt.Errorf("dns.rules[%d].server %q not found in dns.servers", i, dr.Server)
 			}
 		}
 		for host, ipStr := range c.DNS.Hosts {
@@ -692,6 +883,11 @@ func validateRuleTree(r Rule, rsTags map[string]bool, path string) error {
 	for _, cidr := range r.IPCIDR {
 		if _, err := netip.ParsePrefix(cidr); err != nil {
 			return fmt.Errorf("%s: invalid ip_cidr %q: %w", path, cidr, err)
+		}
+	}
+	for _, cidr := range r.SrcIPCIDR {
+		if _, err := netip.ParsePrefix(cidr); err != nil {
+			return fmt.Errorf("%s: invalid src_ip_cidr %q: %w", path, cidr, err)
 		}
 	}
 	if strings.EqualFold(r.Type, "logical") {

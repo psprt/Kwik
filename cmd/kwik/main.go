@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"flag"
@@ -8,6 +9,8 @@ import (
 	"io"
 	"log"
 	"net"
+	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"strconv"
@@ -25,7 +28,7 @@ import (
 	"github.com/psprt/kwik/pkg/transport"
 )
 
-const version = "0.6.1-alpha.3 (KPP/1 + Multi-Protocol + Cross-Platform TUN + SRS + KTP/1 Suite + MCP + Sandbox)"
+const version = "0.6.1-alpha.4 (KPP/1 + Multi-Protocol + Cross-Platform TUN + SRS + KTP/1 Suite + MCP + Sandbox)"
 
 func main() {
 	if len(os.Args) < 2 {
@@ -251,6 +254,72 @@ func main() {
 		fmt.Printf("OK: mode=%s inbounds=%d outbounds=%d rule_sets=%d rules=%d final=%s kwikr=%v\n",
 			cfg.Mode, len(cfg.Inbounds), len(cfg.Outbounds), len(cfg.Route.RuleSets), len(cfg.Route.Rules), cfg.Route.Final,
 			cfg.Kwikr != nil && cfg.Kwikr.Enabled)
+	case "fmt":
+		fs := flag.NewFlagSet("fmt", flag.ExitOnError)
+		writeInPlace := fs.Bool("w", false, "write formatted output back to file")
+		checkOnly := fs.Bool("check", false, "exit non-zero if file is not formatted")
+		_ = fs.Parse(os.Args[2:])
+		if fs.NArg() < 1 {
+			log.Fatal("usage: kwik fmt [-w] [-check] <file.jsonc>")
+		}
+		path := fs.Arg(0)
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			log.Fatalf("read %s: %v", path, err)
+		}
+		formatted, err := config.FormatJSONC(raw)
+		if err != nil {
+			log.Fatalf("format %s: %v", path, err)
+		}
+		if *checkOnly {
+			if !bytes.Equal(raw, formatted) {
+				fmt.Fprintf(os.Stderr, "%s needs formatting\n", path)
+				os.Exit(1)
+			}
+			return
+		}
+		if *writeInPlace {
+			if err := os.WriteFile(path, formatted, 0o644); err != nil {
+				log.Fatalf("write %s: %v", path, err)
+			}
+			return
+		}
+		_, _ = os.Stdout.Write(formatted)
+	case "doctor":
+		fs := flag.NewFlagSet("doctor", flag.ExitOnError)
+		apiURL := fs.String("api", "http://127.0.0.1:10811", "control API base URL")
+		secret := fs.String("secret", "", "optional control API secret")
+		_ = fs.Parse(os.Args[2:])
+		if fs.NArg() < 1 {
+			log.Fatal("usage: kwik doctor [-api url] [-secret tok] <domain[:port]>")
+		}
+		target := fs.Arg(0)
+		host, portStr, merr := net.SplitHostPort(target)
+		port := 443
+		if merr != nil {
+			host = target
+		} else if p, perr := strconv.Atoi(portStr); perr == nil && p > 0 && p <= 65535 {
+			port = p
+		}
+		u := fmt.Sprintf("%s/doctor?host=%s&port=%d", *apiURL, url.QueryEscape(host), port)
+		req, err := http.NewRequest(http.MethodGet, u, nil)
+		if err != nil {
+			log.Fatalf("doctor request: %v", err)
+		}
+		if *secret != "" {
+			req.Header.Set("X-Kwik-Secret", *secret)
+		}
+		client := &http.Client{Timeout: 10 * time.Second}
+		resp, err := client.Do(req)
+		if err != nil {
+			log.Fatalf("doctor failed: %v", err)
+		}
+		defer resp.Body.Close()
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		fmt.Println(string(body))
+		if resp.StatusCode != http.StatusOK {
+			os.Exit(1)
+		}
 	case "ctl":
 		runCtlCommand(os.Args[2:])
 	case "top":
@@ -347,6 +416,8 @@ func printUsage() {
 	fmt.Println("  sub-import [-listen addr] <url> Fetch subscription URL and emit JSONC with sticky urltest")
 	fmt.Println("  ruleset-info <file>            Inspect binary .srs / .list / .jsonc rule-set")
 	fmt.Println("  check -c <config.jsonc>        Validate JSONC configuration")
+	fmt.Println("  fmt [-w] [-check] <file.jsonc> Format JSONC preserving comments")
+	fmt.Println("  doctor [-api url] <host[:p]>   Diagnose route, DNS latency, sandbox, and dial")
 	fmt.Println("  keygen                         Generate KPP/1 PSK + REALITY X25519 keypair")
 	fmt.Println("  parse-uri <uri>                Parse node / KPP share URI")
 	fmt.Println("  version                        Print version and protocol info")

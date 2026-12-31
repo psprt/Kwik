@@ -33,6 +33,7 @@ type Options struct {
 	TProxyMark   uint32 // fwmark used to steer packets into policy route table
 	RouteTable   int    // policy route table ID (defaults to 100 for TPROXY)
 	ExcludeCIDRs []string
+	EnableIPv6   bool
 }
 
 // Status reports the active firewall manager state for /health and /firewall/status.
@@ -60,6 +61,15 @@ var DefaultExcludeCIDRs = []string{
 	"240.0.0.0/4",
 }
 
+// DefaultExcludeCIDRsV6 are always bypassed for IPv6 loopback, ULA, link-local, multicast, and v4-mapped prefixes.
+var DefaultExcludeCIDRsV6 = []string{
+	"::1/128",
+	"fc00::/7",
+	"fe80::/10",
+	"ff00::/8",
+	"::ffff:0:0/96",
+}
+
 func (o Options) normalized() Options {
 	out := o
 	if out.Backend == "" {
@@ -84,7 +94,12 @@ func (o Options) normalized() Options {
 	}
 	seen := make(map[string]bool)
 	var excl []string
-	for _, c := range append(append([]string(nil), DefaultExcludeCIDRs...), out.ExcludeCIDRs...) {
+	all := append([]string(nil), DefaultExcludeCIDRs...)
+	if out.EnableIPv6 {
+		all = append(all, DefaultExcludeCIDRsV6...)
+	}
+	all = append(all, out.ExcludeCIDRs...)
+	for _, c := range all {
 		c = strings.TrimSpace(c)
 		if c == "" || seen[c] {
 			continue

@@ -62,14 +62,14 @@ func TestEngineM5GroupsExplainNLRuleSandboxAndMCP(t *testing.T) {
 
 	api := bound["api"]
 
-	// 1. /health reports 0.6.1-alpha.3, groups, and sandbox_active
+	// 1. /health reports 0.6.1-alpha.4, groups, and sandbox_active
 	hResp, err := http.Get(api + "/health")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer hResp.Body.Close()
 	var health map[string]any
-	if err := json.NewDecoder(hResp.Body).Decode(&health); err != nil || health["version"] != "0.6.1-alpha.3" || health["sandbox_active"] != true {
+	if err := json.NewDecoder(hResp.Body).Decode(&health); err != nil || health["version"] != "0.6.1-alpha.4" || health["sandbox_active"] != true {
 		t.Fatalf("unexpected /health: %+v err=%v", health, err)
 	}
 

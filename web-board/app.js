@@ -78,7 +78,7 @@
     state.rxSeries = Array.from({ length: 60 }, (_, i) => 540000 + Math.cos(i / 3) * 190000 + Math.random() * 70000);
     state.gatewayOn = true;
     renderHealth({
-      version: '0.6.1-alpha.3', mode: 'client', uptime_sec: 4820, reload_count: 3,
+      version: '0.6.1-alpha.4', mode: 'client', uptime_sec: 4820, reload_count: 3,
       active_connections: 4, total_connections: 1284, total_up_bytes: 184220190, total_down_bytes: 1923441200,
       gateway_active: true,
       tun_stats: [{ active_tcp: 3, active_udp: 2, dns_queries: 612, ipv6_packets: 148, dropped_ipv6: 0 }],
@@ -571,6 +571,49 @@
     } catch (e) { toast(e.message); }
   };
   $('closeCfg').onclick = () => { $('modalCfg').hidden = true; };
+  function setCfgDiag(msg, ok) {
+    const el = $('cfgDiag');
+    if (!el) return;
+    el.textContent = msg || '';
+    el.style.color = ok === true ? 'var(--ok, #10b981)' : ok === false ? 'var(--err, #ef4444)' : '';
+  }
+  $('btnFmtCfg').onclick = async () => {
+    const raw = $('cfgEditor').value;
+    try {
+      const r = await apiFetch('/config/format', { method: 'POST', body: JSON.stringify({ content: raw }) });
+      if (r && typeof r.content === 'string') {
+        $('cfgEditor').value = r.content;
+        setCfgDiag(t('已格式化 JSONC（保留注释）', 'Formatted JSONC (comments preserved)'), true);
+      }
+    } catch (e) {
+      try {
+        const parsed = JSON.parse(raw);
+        $('cfgEditor').value = JSON.stringify(parsed, null, 2) + '\n';
+        setCfgDiag(t('离线回退：已格式化 JSON', 'Offline fallback: formatted JSON'), true);
+      } catch (je) {
+        setCfgDiag((e && e.message) || je.message, false);
+      }
+    }
+  };
+  $('btnValCfg').onclick = async () => {
+    const raw = $('cfgEditor').value;
+    try {
+      const r = await apiFetch('/config/validate', { method: 'POST', body: JSON.stringify({ content: raw }) });
+      if (r && r.valid) {
+        setCfgDiag(t('配置校验通过', 'Config valid'), true);
+      } else {
+        const loc = r && r.line ? `L${r.line}:C${r.column || 1} ` : '';
+        setCfgDiag(`${loc}${(r && r.error) || 'invalid config'}`, false);
+      }
+    } catch (e) {
+      try {
+        JSON.parse(raw);
+        setCfgDiag(t('离线回退：JSON 语法有效', 'Offline fallback: valid JSON syntax'), true);
+      } catch (je) {
+        setCfgDiag(je.message, false);
+      }
+    }
+  };
   $('btnSaveCfg').onclick = async () => {
     try {
       const r = await fetch('/desktop/config', {

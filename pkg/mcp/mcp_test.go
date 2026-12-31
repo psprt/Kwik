@@ -17,7 +17,7 @@ type fakeBackend struct {
 }
 
 func (f *fakeBackend) HealthJSON() any {
-	return map[string]any{"ok": true, "version": "0.6.1-alpha.3"}
+	return map[string]any{"ok": true, "version": "0.6.1-alpha.4"}
 }
 func (f *fakeBackend) ExplainRoute(host string, port uint16, netw, proto string) any {
 	return map[string]any{"host": host, "port": port, "network": netw, "protocol": proto, "outbound": "proxy", "rule_index": 0}
@@ -43,6 +43,9 @@ func (f *fakeBackend) ConnectionsJSON() any {
 }
 func (f *fakeBackend) ReloadRulesJSON(_ context.Context) (any, error) {
 	return map[string]any{"ok": true, "reload_count": 1}, nil
+}
+func (f *fakeBackend) DoctorJSON(_ context.Context, host string, port uint16) any {
+	return map[string]any{"ok": true, "host": host, "port": port, "outbound": "proxy", "dial_ms": 18}
 }
 
 func TestMCPStdioAndHTTP(t *testing.T) {
