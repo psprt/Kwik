@@ -100,3 +100,69 @@ func TestDNSServerFakeAAndAAAAAndForward(t *testing.T) {
 		t.Fatalf("expected upstream 114.114.114.114, got (%s, %v)", cnIP, ok)
 	}
 }
+
+func TestDNSStaticHostsAndServeUDP(t *testing.T) {
+	srv, err := NewServer(Options{
+		Hosts: map[string]netip.Addr{
+			"router.lan":  netip.MustParseAddr("192.168.1.1"),
+			"*.local.dev": netip.MustParseAddr("127.0.0.1"),
+			"v6.lan":      netip.MustParseAddr("fd00::1"),
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Exact IPv4 host
+	resp, err := srv.HandlePacket(EncodeQuery(1, "router.lan", TypeA))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ip, ok := DecodeResponseA(resp); !ok || ip != netip.MustParseAddr("192.168.1.1") {
+		t.Fatalf("expected 192.168.1.1, got (%s, %v)", ip, ok)
+	}
+	// Family mismatch -> NODATA
+	resp46, err := srv.HandlePacket(EncodeQuery(2, "router.lan", TypeAAAA))
+	if err != nil || binary.BigEndian.Uint16(resp46[6:8]) != 0 {
+		t.Fatalf("expected NODATA for AAAA on IPv4 host, err=%v", err)
+	}
+	// Wildcard match
+	respW, err := srv.HandlePacket(EncodeQuery(3, "api.app.local.dev", TypeA))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ip, ok := DecodeResponseA(respW); !ok || ip != netip.MustParseAddr("127.0.0.1") {
+		t.Fatalf("expected wildcard 127.0.0.1, got (%s, %v)", ip, ok)
+	}
+	// Exact IPv6 host
+	resp6, err := srv.HandlePacket(EncodeQuery(4, "v6.lan", TypeAAAA))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ip, ok := DecodeResponseAAAA(resp6); !ok || ip != netip.MustParseAddr("fd00::1") {
+		t.Fatalf("expected fd00::1, got (%s, %v)", ip, ok)
+	}
+
+	// ServeUDP real socket test
+	pc, err := srv.ServeUDP("127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pc.Close()
+	cli, err := net.Dial("udp", pc.LocalAddr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cli.Close()
+	if _, err := cli.Write(EncodeQuery(5, "router.lan", TypeA)); err != nil {
+		t.Fatal(err)
+	}
+	buf := make([]byte, 512)
+	n, err := cli.Read(buf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ip, ok := DecodeResponseA(buf[:n]); !ok || ip != netip.MustParseAddr("192.168.1.1") {
+		t.Fatalf("ServeUDP expected 192.168.1.1, got (%s, %v)", ip, ok)
+	}
+}

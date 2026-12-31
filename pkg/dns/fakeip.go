@@ -131,14 +131,16 @@ type Options struct {
 	FakeIP     *FakeIPPool
 	Upstream   string
 	ShouldFake func(domain string) bool
+	Hosts      map[string]netip.Addr // exact domain or "*.suffix" -> static IPv4/IPv6
 	Timeout    time.Duration
 }
 
-// Server handles RFC 1035 UDP DNS packets with Fake-IP synthesis and upstream forwarding.
+// Server handles RFC 1035 UDP DNS packets with static hosts, Fake-IP synthesis, and upstream forwarding.
 type Server struct {
 	fakeIP     *FakeIPPool
 	upstream   string
 	shouldFake func(string) bool
+	hosts      map[string]netip.Addr
 	timeout    time.Duration
 }
 
@@ -152,16 +154,77 @@ func NewServer(opts Options) (*Server, error) {
 	if to <= 0 {
 		to = 3 * time.Second
 	}
+	var hosts map[string]netip.Addr
+	if len(opts.Hosts) > 0 {
+		hosts = make(map[string]netip.Addr, len(opts.Hosts))
+		for k, v := range opts.Hosts {
+			nk := normalizeDomain(k)
+			if nk != "" && v.IsValid() {
+				hosts[nk] = v.Unmap()
+			}
+		}
+	}
 	return &Server{
 		fakeIP:     opts.FakeIP,
 		upstream:   up,
 		shouldFake: opts.ShouldFake,
+		hosts:      hosts,
 		timeout:    to,
 	}, nil
 }
 
+func (s *Server) lookupHost(qname string) (netip.Addr, bool) {
+	if len(s.hosts) == 0 {
+		return netip.Addr{}, false
+	}
+	d := normalizeDomain(qname)
+	if ip, ok := s.hosts[d]; ok {
+		return ip, true
+	}
+	// Walk parent domains for wildcard "*.suffix" entries.
+	cur := d
+	for {
+		dot := strings.IndexByte(cur, '.')
+		if dot < 0 {
+			break
+		}
+		cur = cur[dot+1:]
+		if ip, ok := s.hosts["*."+cur]; ok {
+			return ip, true
+		}
+	}
+	return netip.Addr{}, false
+}
+
 // FakeIP returns the pool associated with this DNS server.
 func (s *Server) FakeIP() *FakeIPPool { return s.fakeIP }
+
+// ServeUDP binds a UDP listener on listen and serves RFC 1035 DNS queries until pc.Close() is called.
+func (s *Server) ServeUDP(listen string) (net.PacketConn, error) {
+	pc, err := net.ListenPacket("udp", listen)
+	if err != nil {
+		return nil, err
+	}
+	go func() {
+		buf := make([]byte, 4096)
+		for {
+			n, addr, err := pc.ReadFrom(buf)
+			if err != nil {
+				return
+			}
+			q := make([]byte, n)
+			copy(q, buf[:n])
+			go func(pkt []byte, dst net.Addr) {
+				resp, err := s.HandlePacket(pkt)
+				if err != nil || len(resp) == 0 {
+					return
+				}
+				_, _ = pc.WriteTo(resp, dst)
+			}(q, addr)
+		}
+	}()
+	return pc, nil
+}
 
 // HandlePacket processes a single DNS wire query and returns the wire response.
 func (s *Server) HandlePacket(query []byte) ([]byte, error) {
@@ -175,18 +238,36 @@ func (s *Server) HandlePacket(query []byte) ([]byte, error) {
 			qtype := binary.BigEndian.Uint16(query[nextOff : nextOff+2])
 			qclass := binary.BigEndian.Uint16(query[nextOff+2 : nextOff+4])
 			qEnd := nextOff + 4
-			if qclass == ClassIN && s.fakeIP != nil && qname != "" {
-				doFake := true
-				if s.shouldFake != nil {
-					doFake = s.shouldFake(qname)
-				}
-				if doFake {
+			if qclass == ClassIN && qname != "" {
+				// 1. Static host overrides (exact or "*.suffix") take highest priority.
+				if ip, ok := s.lookupHost(qname); ok {
 					switch qtype {
 					case TypeA:
-						ip := s.fakeIP.Allocate(qname)
-						return buildFakeAResponse(query[:qEnd], ip), nil
-					case TypeAAAA:
+						if ip.Is4() {
+							return buildAResponse(query[:qEnd], ip, 60), nil
+						}
 						return buildNoDataResponse(query[:qEnd]), nil
+					case TypeAAAA:
+						if ip.Is6() {
+							return buildAAAAResponse(query[:qEnd], ip, 60), nil
+						}
+						return buildNoDataResponse(query[:qEnd]), nil
+					}
+				}
+				// 2. Fake-IP synthesis for proxied domains.
+				if s.fakeIP != nil {
+					doFake := true
+					if s.shouldFake != nil {
+						doFake = s.shouldFake(qname)
+					}
+					if doFake {
+						switch qtype {
+						case TypeA:
+							ip := s.fakeIP.Allocate(qname)
+							return buildFakeAResponse(query[:qEnd], ip), nil
+						case TypeAAAA:
+							return buildNoDataResponse(query[:qEnd]), nil
+						}
 					}
 				}
 			}
@@ -214,6 +295,10 @@ func (s *Server) forwardUpstream(query []byte) ([]byte, error) {
 }
 
 func buildFakeAResponse(headerAndQ []byte, ip netip.Addr) []byte {
+	return buildAResponse(headerAndQ, ip, 1)
+}
+
+func buildAResponse(headerAndQ []byte, ip netip.Addr, ttl uint32) []byte {
 	a4 := ip.As4()
 	// Copy header + question, then append pointer answer (16 bytes)
 	out := make([]byte, len(headerAndQ)+16)
@@ -232,9 +317,32 @@ func buildFakeAResponse(headerAndQ []byte, ip netip.Addr) []byte {
 	out[off+1] = 0x0C
 	binary.BigEndian.PutUint16(out[off+2:off+4], TypeA)
 	binary.BigEndian.PutUint16(out[off+4:off+6], ClassIN)
-	binary.BigEndian.PutUint32(out[off+6:off+10], 1) // TTL = 1s
+	binary.BigEndian.PutUint32(out[off+6:off+10], ttl)
 	binary.BigEndian.PutUint16(out[off+10:off+12], 4)
 	copy(out[off+12:off+16], a4[:])
+	return out
+}
+
+func buildAAAAResponse(headerAndQ []byte, ip netip.Addr, ttl uint32) []byte {
+	a16 := ip.As16()
+	out := make([]byte, len(headerAndQ)+28)
+	copy(out, headerAndQ)
+	rd := headerAndQ[2] & 0x01
+	out[2] = 0x80 | rd
+	out[3] = 0x80
+	binary.BigEndian.PutUint16(out[4:6], 1)
+	binary.BigEndian.PutUint16(out[6:8], 1)
+	binary.BigEndian.PutUint16(out[8:10], 0)
+	binary.BigEndian.PutUint16(out[10:12], 0)
+
+	off := len(headerAndQ)
+	out[off] = 0xC0
+	out[off+1] = 0x0C
+	binary.BigEndian.PutUint16(out[off+2:off+4], TypeAAAA)
+	binary.BigEndian.PutUint16(out[off+4:off+6], ClassIN)
+	binary.BigEndian.PutUint32(out[off+6:off+10], ttl)
+	binary.BigEndian.PutUint16(out[off+10:off+12], 16)
+	copy(out[off+12:off+28], a16[:])
 	return out
 }
 
@@ -299,6 +407,40 @@ func DecodeResponseA(pkt []byte) (netip.Addr, bool) {
 		}
 		if rtype == TypeA && rdLen == 4 {
 			return netip.AddrFrom4([4]byte(pkt[off : off+4])), true
+		}
+		off += rdLen
+	}
+	return netip.Addr{}, false
+}
+
+// DecodeResponseAAAA extracts the first IPv6 AAAA record from a DNS wire response.
+func DecodeResponseAAAA(pkt []byte) (netip.Addr, bool) {
+	if len(pkt) < 12 {
+		return netip.Addr{}, false
+	}
+	qd := binary.BigEndian.Uint16(pkt[4:6])
+	an := binary.BigEndian.Uint16(pkt[6:8])
+	off := 12
+	for range qd {
+		_, next, err := decodeDNSName(pkt, off)
+		if err != nil || next+4 > len(pkt) {
+			return netip.Addr{}, false
+		}
+		off = next + 4
+	}
+	for range an {
+		_, next, err := decodeDNSName(pkt, off)
+		if err != nil || next+10 > len(pkt) {
+			return netip.Addr{}, false
+		}
+		rtype := binary.BigEndian.Uint16(pkt[next : next+2])
+		rdLen := int(binary.BigEndian.Uint16(pkt[next+8 : next+10]))
+		off = next + 10
+		if off+rdLen > len(pkt) {
+			return netip.Addr{}, false
+		}
+		if rtype == TypeAAAA && rdLen == 16 {
+			return netip.AddrFrom16([16]byte(pkt[off : off+16])), true
 		}
 		off += rdLen
 	}

@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"crypto/subtle"
 	"crypto/tls"
 	"encoding/hex"
 	"encoding/json"
@@ -11,10 +12,12 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/psprt/kwik/pkg/config"
@@ -82,18 +85,28 @@ func (a *quicAdapter) Close() error          { return a.qs.Close() }
 // pure-Go TUN + Fake-IP DNS, binary .srs rule-sets, embedded Kwikr (KTP/1),
 // sticky outbound groups, AI Agent Sandbox, and native MCP control plane.
 type Engine struct {
-	cfg       *config.Config
-	rt        *router.Router
-	fakeIP    *dns.FakeIPPool
-	dnsSrv    *dns.Server
-	mu        sync.Mutex
-	closers   []io.Closer
-	sessions  map[string]tunnelSession
-	outbounds map[string]outbound.Outbound
-	groups    map[string]*OutboundGroup
-	tunStacks []*tun.Stack
-	sandbox   *AgentSandbox
-	closed    bool
+	cfg           *config.Config
+	cfgPath       string
+	rt            atomic.Pointer[router.Router]
+	fakeIP        *dns.FakeIPPool
+	dnsSrv        *dns.Server
+	tracker       *ConnTracker
+	ktpSrv        *ktp.Server
+	gatewayDNS    net.PacketConn
+	gatewayActive atomic.Bool
+	startedAt     time.Time
+	reloadCount   atomic.Uint64
+	lastReloadAt  atomic.Value
+	lastReloadErr atomic.Value
+	stopCh        chan struct{}
+	mu            sync.Mutex
+	closers       []io.Closer
+	sessions      map[string]tunnelSession
+	outbounds     map[string]outbound.Outbound
+	groups        map[string]*OutboundGroup
+	tunStacks     []*tun.Stack
+	sandbox       *AgentSandbox
+	closed        bool
 }
 
 func loadRuleSets(rcs []config.RuleSetConfig) (map[string]*ruleset.RuleSet, error) {
@@ -137,10 +150,13 @@ func New(cfg *config.Config) (*Engine, error) {
 	}
 	var fakePool *dns.FakeIPPool
 	var dnsSrv *dns.Server
-	if (cfg.DNS != nil && cfg.DNS.FakeIPEnabled) || hasTUN {
+	var rtHolder atomic.Pointer[router.Router]
+	rtHolder.Store(rt)
+	if (cfg.DNS != nil && (cfg.DNS.FakeIPEnabled || len(cfg.DNS.Hosts) > 0)) || hasTUN || (cfg.Gateway != nil && cfg.Gateway.Enabled) {
 		cidr := "198.18.0.0/15"
 		upstream := "223.5.5.5:53"
 		var directDomains []string
+		var hosts map[string]netip.Addr
 		if cfg.DNS != nil {
 			if cfg.DNS.FakeIPCIDR != "" {
 				cidr = cfg.DNS.FakeIPCIDR
@@ -149,6 +165,14 @@ func New(cfg *config.Config) (*Engine, error) {
 				upstream = cfg.DNS.Upstream
 			}
 			directDomains = cfg.DNS.DirectDomains
+			if len(cfg.DNS.Hosts) > 0 {
+				hosts = make(map[string]netip.Addr, len(cfg.DNS.Hosts))
+				for k, v := range cfg.DNS.Hosts {
+					if addr, aerr := netip.ParseAddr(strings.TrimSpace(v)); aerr == nil {
+						hosts[k] = addr
+					}
+				}
+			}
 		}
 		fakePool, err = dns.NewFakeIPPool(cidr)
 		if err != nil {
@@ -157,6 +181,7 @@ func New(cfg *config.Config) (*Engine, error) {
 		dnsSrv, err = dns.NewServer(dns.Options{
 			FakeIP:   fakePool,
 			Upstream: upstream,
+			Hosts:    hosts,
 			ShouldFake: func(domain string) bool {
 				d := strings.ToLower(strings.TrimSuffix(domain, "."))
 				for _, suf := range directDomains {
@@ -165,7 +190,11 @@ func New(cfg *config.Config) (*Engine, error) {
 						return false
 					}
 				}
-				tag := rt.MatchMeta(ruleset.MatchMeta{Host: d})
+				curRT := rtHolder.Load()
+				if curRT == nil {
+					return false
+				}
+				tag := curRT.MatchMeta(ruleset.MatchMeta{Host: d})
 				return tag != "direct" && tag != "block"
 			},
 		})
@@ -262,15 +291,61 @@ func New(cfg *config.Config) (*Engine, error) {
 			outs[o.Tag] = ob
 		}
 	}
-	return &Engine{
+	eng := &Engine{
 		cfg:       cfg,
-		rt:        rt,
 		fakeIP:    fakePool,
 		dnsSrv:    dnsSrv,
+		tracker:   NewConnTracker(),
+		startedAt: time.Now(),
+		stopCh:    make(chan struct{}),
 		sessions:  make(map[string]tunnelSession),
 		outbounds: outs,
 		groups:    groups,
-	}, nil
+	}
+	eng.rt.Store(rt)
+	if dnsSrv != nil {
+		// Rebind ShouldFake closure to Engine.rt so hot-reloads take effect for Fake-IP DNS too.
+		directDomains := []string(nil)
+		upstream := "223.5.5.5:53"
+		var hosts map[string]netip.Addr
+		if cfg.DNS != nil {
+			if cfg.DNS.Upstream != "" {
+				upstream = cfg.DNS.Upstream
+			}
+			directDomains = cfg.DNS.DirectDomains
+			if len(cfg.DNS.Hosts) > 0 {
+				hosts = make(map[string]netip.Addr, len(cfg.DNS.Hosts))
+				for k, v := range cfg.DNS.Hosts {
+					if addr, aerr := netip.ParseAddr(strings.TrimSpace(v)); aerr == nil {
+						hosts[k] = addr
+					}
+				}
+			}
+		}
+		if srv2, serr := dns.NewServer(dns.Options{
+			FakeIP:   fakePool,
+			Upstream: upstream,
+			Hosts:    hosts,
+			ShouldFake: func(domain string) bool {
+				d := strings.ToLower(strings.TrimSuffix(domain, "."))
+				for _, suf := range directDomains {
+					bare := strings.TrimPrefix(strings.ToLower(strings.TrimSuffix(suf, ".")), ".")
+					if d == bare || strings.HasSuffix(d, "."+bare) {
+						return false
+					}
+				}
+				curRT := eng.rt.Load()
+				if curRT == nil {
+					return false
+				}
+				tag := curRT.MatchMeta(ruleset.MatchMeta{Host: d})
+				return tag != "direct" && tag != "block"
+			},
+		}); serr == nil {
+			eng.dnsSrv = srv2
+		}
+	}
+	return eng, nil
 }
 
 // Start launches all configured inbounds and optional embedded Kwikr (KTP/1) server.
@@ -339,6 +414,15 @@ func (e *Engine) Start() (map[string]string, error) {
 		}
 		bound["kwikr"] = addr
 	}
+	if e.cfg.Gateway != nil && e.cfg.Gateway.Enabled {
+		addr, err := e.startGateway(e.cfg.Gateway)
+		if err != nil {
+			_ = e.Close()
+			return nil, err
+		}
+		bound["gateway_dns"] = addr
+	}
+	e.startReloadLoops()
 	if e.cfg.APIListen != "" {
 		addr, err := e.startControlAPI(e.cfg.APIListen)
 		if err != nil {
@@ -363,7 +447,7 @@ type ProbeResult struct {
 
 // MatchRoute exposes route evaluation for CLI testing and the control API.
 func (e *Engine) MatchRoute(host string, port uint16, network, protocol string) string {
-	return e.rt.MatchMeta(ruleset.MatchMeta{
+	return e.rt.Load().MatchMeta(ruleset.MatchMeta{
 		Host:     host,
 		Port:     port,
 		Network:  network,
@@ -373,7 +457,7 @@ func (e *Engine) MatchRoute(host string, port uint16, network, protocol string) 
 
 // ExplainRoute implements mcp.Backend and returns structured routing match details.
 func (e *Engine) ExplainRoute(host string, port uint16, network, protocol string) any {
-	exp := e.rt.ExplainMeta(ruleset.MatchMeta{
+	exp := e.rt.Load().ExplainMeta(ruleset.MatchMeta{
 		Host:     host,
 		Port:     port,
 		Network:  network,
@@ -390,6 +474,16 @@ func (e *Engine) ExplainRoute(host string, port uint16, network, protocol string
 		"rule_summary": exp.RuleSummary,
 		"rule_set":     exp.RuleSet,
 	}
+}
+
+// ConnectionsJSON implements mcp.Backend.
+func (e *Engine) ConnectionsJSON() any {
+	return e.tracker.Snapshot()
+}
+
+// ReloadRulesJSON implements mcp.Backend.
+func (e *Engine) ReloadRulesJSON(ctx context.Context) (any, error) {
+	return e.ReloadRules(ctx)
 }
 
 // HealthJSON implements mcp.Backend and returns runtime status, groups, sandbox, and TUN stats.
@@ -412,16 +506,31 @@ func (e *Engine) HealthJSON() any {
 		tunStats = append(tunStats, st.Stats())
 	}
 	sbActive := e.sandbox != nil
+	kwikrEnabled := e.ktpSrv != nil
+	kwikrListen := ""
+	if e.cfg.Kwikr != nil && e.cfg.Kwikr.Enabled {
+		kwikrListen = e.cfg.Kwikr.Listen
+	}
 	e.mu.Unlock()
+	activeConns, totalConns, upBytes, downBytes := e.tracker.Totals()
 	return map[string]any{
-		"ok":             true,
-		"version":        "0.6.0-alpha.1",
-		"mode":           e.cfg.Mode,
-		"inbounds":       ins,
-		"outbounds":      outs,
-		"groups":         groupStats,
-		"tun_stats":      tunStats,
-		"sandbox_active": sbActive,
+		"ok":                 true,
+		"version":            "0.6.0-alpha.1",
+		"mode":               e.cfg.Mode,
+		"uptime_sec":         int64(time.Since(e.startedAt).Seconds()),
+		"inbounds":           ins,
+		"outbounds":          outs,
+		"groups":             groupStats,
+		"tun_stats":          tunStats,
+		"sandbox_active":     sbActive,
+		"gateway_active":     e.gatewayActive.Load(),
+		"reload_count":       e.reloadCount.Load(),
+		"active_connections": activeConns,
+		"total_connections":  totalConns,
+		"total_up_bytes":     upBytes,
+		"total_down_bytes":   downBytes,
+		"kwikr_enabled":      kwikrEnabled,
+		"kwikr_listen":       kwikrListen,
 	}
 }
 
@@ -508,7 +617,7 @@ func (e *Engine) dialOutboundTagDepth(ctx context.Context, tag, target string, d
 			return nil, err
 		}
 		return sess.OpenTCP(target)
-	case "ss", "shadowsocks", "anytls", "tuic", "hysteria2", "hy2":
+	case "ss", "shadowsocks", "anytls", "tuic", "hysteria2", "hy2", "ktp", "ktp-exit":
 		ob, ok := e.outbounds[out.Tag]
 		if !ok {
 			return nil, fmt.Errorf("outbound %q not initialized", out.Tag)
@@ -720,6 +829,172 @@ func (e *Engine) startControlAPI(listen string) (string, error) {
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "events": e.SandboxAuditJSON(limit)})
 	})
+	mux.HandleFunc("/connections", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, e.tracker.Snapshot())
+	})
+	mux.HandleFunc("/connections/kill", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "POST required"})
+			return
+		}
+		var req struct {
+			ID string `json:"id"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req); err != nil || req.ID == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "id required"})
+			return
+		}
+		n := e.tracker.Kill(req.ID)
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "killed": n, "id": req.ID})
+	})
+	mux.HandleFunc("/connections/", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodDelete && r.Method != http.MethodPost {
+			writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "DELETE required"})
+			return
+		}
+		id := strings.TrimPrefix(r.URL.Path, "/connections/")
+		if id == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "connection id required"})
+			return
+		}
+		n := e.tracker.Kill(id)
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "killed": n, "id": id})
+	})
+	mux.HandleFunc("/requests", func(w http.ResponseWriter, r *http.Request) {
+		limit := 100
+		if lStr := r.URL.Query().Get("limit"); lStr != "" {
+			if v, err := strconv.Atoi(lStr); err == nil && v > 0 {
+				limit = v
+			}
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "requests": e.tracker.RecentRequests(limit)})
+	})
+	mux.HandleFunc("/reload", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "POST required"})
+			return
+		}
+		res, err := e.ReloadRules(r.Context())
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, res)
+			return
+		}
+		writeJSON(w, http.StatusOK, res)
+	})
+	mux.HandleFunc("/gateway", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			writeJSON(w, http.StatusOK, e.GatewayStatus())
+			return
+		}
+		if r.Method != http.MethodPost {
+			writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "GET or POST required"})
+			return
+		}
+		var req struct {
+			Enabled bool `json:"enabled"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid json"})
+			return
+		}
+		st, err := e.SetGatewayEnabled(req.Enabled)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, st)
+	})
+	mux.HandleFunc("/ktp/status", func(w http.ResponseWriter, _ *http.Request) {
+		e.mu.Lock()
+		srv := e.ktpSrv
+		e.mu.Unlock()
+		if srv == nil {
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "enabled": false})
+			return
+		}
+		snap := srv.StatusSnapshot()
+		snap["enabled"] = true
+		writeJSON(w, http.StatusOK, snap)
+	})
+	mux.HandleFunc("/metrics", func(w http.ResponseWriter, _ *http.Request) {
+		activeConns, totalConns, upBytes, downBytes := e.tracker.Totals()
+		var tunTCP, tunUDP int
+		var tunDNS, tunIPv6, tunDropIPv6 uint64
+		e.mu.Lock()
+		for _, st := range e.tunStacks {
+			ts := st.Stats()
+			tunTCP += ts.ActiveTCP
+			tunUDP += ts.ActiveUDP
+			tunDNS += ts.DNSQueries
+			tunIPv6 += ts.IPv6Packets
+			tunDropIPv6 += ts.DroppedIPv6
+		}
+		sb := e.sandbox
+		e.mu.Unlock()
+		sbCount := 0
+		if sb != nil {
+			sbCount = len(sb.Audit(200))
+		}
+		w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-store")
+		_, _ = fmt.Fprintf(w,
+			"# HELP kwik_connections_active Current active proxied connections.\n# TYPE kwik_connections_active gauge\nkwik_connections_active %d\n"+
+				"# HELP kwik_connections_total Total connections observed since start.\n# TYPE kwik_connections_total counter\nkwik_connections_total %d\n"+
+				"# HELP kwik_bytes_tx_total Total upstream bytes written.\n# TYPE kwik_bytes_tx_total counter\nkwik_bytes_tx_total %d\n"+
+				"# HELP kwik_bytes_rx_total Total downstream bytes read.\n# TYPE kwik_bytes_rx_total counter\nkwik_bytes_rx_total %d\n"+
+				"# HELP kwik_tun_active_tcp Active userspace TUN TCP flows.\n# TYPE kwik_tun_active_tcp gauge\nkwik_tun_active_tcp %d\n"+
+				"# HELP kwik_tun_active_udp Active userspace TUN UDP NAT sessions.\n# TYPE kwik_tun_active_udp gauge\nkwik_tun_active_udp %d\n"+
+				"# HELP kwik_tun_dns_queries_total DNS queries intercepted by TUN stack.\n# TYPE kwik_tun_dns_queries_total counter\nkwik_tun_dns_queries_total %d\n"+
+				"# HELP kwik_tun_ipv6_packets_total IPv6 packets handled by TUN stack.\n# TYPE kwik_tun_ipv6_packets_total counter\nkwik_tun_ipv6_packets_total %d\n"+
+				"# HELP kwik_tun_dropped_ipv6_total Non-TCP/UDP or malformed IPv6 packets dropped.\n# TYPE kwik_tun_dropped_ipv6_total counter\nkwik_tun_dropped_ipv6_total %d\n"+
+				"# HELP kwik_sandbox_events_total Recent AI Agent Sandbox audit events retained.\n# TYPE kwik_sandbox_events_total gauge\nkwik_sandbox_events_total %d\n"+
+				"# HELP kwik_rule_reloads_total Total atomic rule reloads executed.\n# TYPE kwik_rule_reloads_total counter\nkwik_rule_reloads_total %d\n"+
+				"# HELP kwik_uptime_seconds Engine uptime in seconds.\n# TYPE kwik_uptime_seconds gauge\nkwik_uptime_seconds %d\n",
+			activeConns, totalConns, upBytes, downBytes,
+			tunTCP, tunUDP, tunDNS, tunIPv6, tunDropIPv6,
+			sbCount, e.reloadCount.Load(), int64(time.Since(e.startedAt).Seconds()),
+		)
+	})
+	mux.HandleFunc("/events", func(w http.ResponseWriter, r *http.Request) {
+		flusher, ok := w.(http.Flusher)
+		if !ok {
+			http.Error(w, "streaming unsupported", http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.Header().Set("Cache-Control", "no-cache")
+		w.Header().Set("Connection", "keep-alive")
+
+		emit := func(evt TrackerEvent) {
+			b, err := json.Marshal(evt.Data)
+			if err != nil {
+				return
+			}
+			_, _ = fmt.Fprintf(w, "event: %s\ndata: %s\n\n", evt.Type, b)
+			flusher.Flush()
+		}
+		emit(TrackerEvent{Type: "metrics", Data: e.HealthJSON()})
+
+		ch, unsub := e.tracker.Subscribe()
+		defer unsub()
+		tk := time.NewTicker(1 * time.Second)
+		defer tk.Stop()
+		for {
+			select {
+			case <-r.Context().Done():
+				return
+			case <-e.stopCh:
+				return
+			case evt, ok := <-ch:
+				if !ok {
+					return
+				}
+				emit(evt)
+			case <-tk.C:
+				emit(TrackerEvent{Type: "metrics", Data: e.HealthJSON()})
+			}
+		}
+	})
 	mux.HandleFunc("/mcp", mcp.NewServer(e).ServeHTTP)
 	mux.HandleFunc("/probe", func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
@@ -732,8 +1007,35 @@ func (e *Engine) startControlAPI(listen string) (string, error) {
 		}
 		writeJSON(w, code, res)
 	})
+	secret := e.cfg.APIAuthSecret
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Access-Control-Allow-Origin", "*")
+		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
+		w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Kwik-Secret")
+		w.Header().Set("Access-Control-Allow-Private-Network", "true")
+		if r.Method == http.MethodOptions {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		if secret != "" {
+			got := r.Header.Get("X-Kwik-Secret")
+			if got == "" {
+				if auth := r.Header.Get("Authorization"); strings.HasPrefix(strings.ToLower(auth), "bearer ") {
+					got = strings.TrimSpace(auth[7:])
+				}
+			}
+			if got == "" {
+				got = r.URL.Query().Get("secret")
+			}
+			if subtle.ConstantTimeCompare([]byte(got), []byte(secret)) != 1 {
+				writeJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": "unauthorized"})
+				return
+			}
+		}
+		mux.ServeHTTP(w, r)
+	})
 	srv := &http.Server{
-		Handler:           mux,
+		Handler:           handler,
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	go func() {
@@ -759,7 +1061,7 @@ func (e *Engine) StartTUNWithDevice(in config.Inbound, dev tun.PacketDevice) (st
 		srv, err := dns.NewServer(dns.Options{
 			FakeIP: pool,
 			ShouldFake: func(d string) bool {
-				tag := e.rt.MatchMeta(ruleset.MatchMeta{Host: d})
+				tag := e.rt.Load().MatchMeta(ruleset.MatchMeta{Host: d})
 				return tag != "direct" && tag != "block"
 			},
 		})
@@ -815,12 +1117,14 @@ func (e *Engine) startKwikr(kc *config.KwikrConfig) (string, error) {
 	kcfg.EdgePeer.AutoAcceptInbox = kc.AutoAcceptInbox
 	if kc.ExitNode != nil {
 		kcfg.ExitNode = ktp.ExitNodeConfig{
-			Enabled:        kc.ExitNode.Enabled,
-			AllowLAN:       kc.ExitNode.AllowLAN,
-			AllowLoopback:  kc.ExitNode.AllowLoopback,
-			AllowedCIDRs:   kc.ExitNode.AllowedCIDRs,
-			MaxStreams:     kc.ExitNode.MaxStreams,
-			IdleTimeoutSec: kc.ExitNode.IdleTimeoutSec,
+			Enabled:         kc.ExitNode.Enabled,
+			AllowLAN:        kc.ExitNode.AllowLAN,
+			AllowLoopback:   kc.ExitNode.AllowLoopback,
+			AllowedCIDRs:    kc.ExitNode.AllowedCIDRs,
+			MaxStreams:      kc.ExitNode.MaxStreams,
+			IdleTimeoutSec:  kc.ExitNode.IdleTimeoutSec,
+			DirectEnabled:   kc.ExitNode.DirectEnabled,
+			DirectUDPListen: kc.ExitNode.DirectUDPListen,
 		}
 	}
 	for _, g := range kc.Grants {
@@ -872,6 +1176,7 @@ func (e *Engine) startKwikr(kc *config.KwikrConfig) (string, error) {
 		return "", fmt.Errorf("kwikr listen: %w", err)
 	}
 	e.mu.Lock()
+	e.ktpSrv = srv
 	e.closers = append(e.closers, srv)
 	e.mu.Unlock()
 	log.Printf("[kwik] embedded kwikr (KTP/1) listening on http://%s (node=%q)", addr, kcfg.EdgePeer.Name)
@@ -885,6 +1190,9 @@ func (e *Engine) Close() error {
 		return nil
 	}
 	e.closed = true
+	if e.stopCh != nil {
+		close(e.stopCh)
+	}
 	closers := e.closers
 	sessions := make([]tunnelSession, 0, len(e.sessions))
 	for _, s := range e.sessions {
@@ -1089,7 +1397,7 @@ func (e *Engine) handleQUICClient(qConn quic.Connection, psk []byte, replay *kpp
 func (e *Engine) dialTargetTCP(target string, st io.ReadWriteCloser) {
 	defer st.Close()
 	if e.cfg.Route.Final != "" || len(e.cfg.Route.Rules) > 0 {
-		if e.rt.Match(target) == "block" {
+		if e.rt.Load().Match(target) == "block" {
 			return
 		}
 	}
@@ -1282,8 +1590,14 @@ func (e *Engine) dialTCPMeta(meta ruleset.MatchMeta) (io.ReadWriteCloser, error)
 	if meta.Port > 0 {
 		target = net.JoinHostPort(meta.Host, fmt.Sprintf("%d", meta.Port))
 	}
-	tag := e.rt.MatchMeta(meta)
-	return e.dialOutboundTag(context.Background(), tag, target)
+	exp := e.rt.Load().ExplainMeta(meta)
+	tag := exp.Outbound
+	raw, err := e.dialOutboundTag(context.Background(), tag, target)
+	if err != nil {
+		e.tracker.RecordError(meta.Network, meta.Host, meta.Port, meta.Protocol, tag, exp.RuleSummary, "inbound", err)
+		return nil, err
+	}
+	return e.tracker.WrapConn(raw, meta.Network, meta.Host, meta.Port, meta.Protocol, tag, exp.RuleSummary, "inbound"), nil
 }
 
 func (e *Engine) openUDP() (inbound.UDPHandler, error) {

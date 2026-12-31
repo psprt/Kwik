@@ -1,0 +1,110 @@
+{
+  // Complete reference configuration demonstrating Kwik v0.6.0-alpha.1:
+  // Gateway Mode, static DNS hosts, API secret, live rule reload,
+  // AI Agent Sandbox, and embedded KTP/1 Remote Access Suite.
+  "mode": "client",
+  "log_level": "info",
+
+  // Control API, SSE /events, Prometheus /metrics, and Streamable HTTP /mcp
+  "api_listen": "127.0.0.1:10811",
+  "api_secret": "CHANGE_ME_CONTROL_SECRET",
+
+  // Optional LAN Gateway Mode (DNS listener + dynamic toggle via /gateway)
+  "gateway": {
+    "enabled": true,
+    "dns_listen": "127.0.0.1:1053",
+    "allow_lan": true,
+    "hijack_dns": false
+  },
+
+  // Static DNS host overrides (exact or "*.suffix") + Fake-IP pool
+  "dns": {
+    "fakeip_enabled": true,
+    "fakeip_cidr": "198.18.0.0/15",
+    "upstream": "223.5.5.5:53",
+    "direct_domains": ["local", "lan"],
+    "hosts": {
+      "nas.lan": "192.168.10.20",
+      "*.dev.local": "127.0.0.1",
+      "v6.lan": "fd00::1"
+    }
+  },
+
+  // Isolated egress sandbox for local AI coding agents & MCP tools
+  "agent_sandbox": {
+    "enabled": true,
+    "listen": "127.0.0.1:10815",
+    "block_private": true,
+    "allowed_presets": ["openai", "anthropic", "github"],
+    "outbound": "direct"
+  },
+
+  // Embedded KTP/1 Private Remote Access Suite
+  "kwikr": {
+    "enabled": true,
+    "listen": "127.0.0.1:8787",
+    "auth_token": "CHANGE_ME_ADMIN_TOKEN",
+    "name": "Home Edge",
+    "join_lan": true,
+    "route_via_kwik": true,
+    "exit_node": {
+      "enabled": true,
+      "allow_lan": false,
+      "allow_loopback": false,
+      "max_streams": 128,
+      "idle_timeout_sec": 300,
+      "direct_enabled": true,
+      "direct_udp_listen": ":0"
+    },
+    "grants": [
+      {
+        "id": "laptop-ssh",
+        "secret": "CHANGE_ME_GRANT_SECRET",
+        "scopes": ["ssh", "funnel"],
+        "allowed_ports": [22, 8080],
+        "expires_at": "2027-12-31T00:00:00Z"
+      }
+    ],
+    "funnels": [
+      {
+        "name": "notes",
+        "target": "http://127.0.0.1:8080",
+        "require_auth": true,
+        "strip_prefix": true
+      }
+    ],
+    "ssh_targets": [
+      {
+        "name": "home-box",
+        "addr": "127.0.0.1:22"
+      }
+    ],
+    "wol_hosts": [
+      {
+        "name": "workstation",
+        "mac": "AA:BB:CC:DD:EE:FF",
+        "broadcast": "255.255.255.255",
+        "port": 9
+      }
+    ]
+  },
+
+  "inbounds": [
+    { "tag": "mixed-in", "type": "mixed", "listen": "127.0.0.1:10810" }
+  ],
+
+  "outbounds": [
+    { "tag": "direct", "type": "direct" },
+    { "tag": "block", "type": "block" }
+  ],
+
+  "route": {
+    "watch_config": true,
+    "rule_set_update_sec": 3600,
+    "rules": [
+      { "ip_cidr": ["127.0.0.0/8", "10.0.0.0/8", "192.168.0.0/16"], "outbound": "direct" },
+      { "domain_suffix": ["local", "lan"], "outbound": "direct" }
+    ],
+    "final": "direct"
+  }
+}

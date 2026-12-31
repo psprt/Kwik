@@ -23,17 +23,31 @@ jobs:
           cache-dependency-path: go.mod
 
       - name: Run full test suite (with race detector)
-        run: go test -v -race -timeout 60s ./...
+        run: go test -race -count=1 -timeout 120s ./...
 
-      - name: Build static binaries (Linux, macOS, Windows)
+      - name: Build CLI, Desktop GUI, and Mobile/macOS source archives
         if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
         run: |
           mkdir -p dist
-          GOOS=linux   GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o dist/kwik-linux-amd64 ./cmd/kwik
-          GOOS=linux   GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o dist/kwik-linux-arm64 ./cmd/kwik
-          GOOS=darwin  GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o dist/kwik-darwin-amd64 ./cmd/kwik
-          GOOS=darwin  GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o dist/kwik-darwin-arm64 ./cmd/kwik
-          GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o dist/kwik-windows-amd64.exe ./cmd/kwik
+          # 1. Pure CLI core binaries (English-only, zero GUI)
+          for target in "linux amd64" "linux arm64" "darwin amd64" "darwin arm64" "windows amd64" "windows arm64"; do
+            set -- $target
+            ext=""
+            if [ "$1" = "windows" ]; then ext=".exe"; fi
+            GOOS="$1" GOARCH="$2" CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o "dist/kwik-$1-$2$ext" ./cmd/kwik
+          done
+
+          # 2. Separate Desktop GUI binaries (bilingual ZH/EN, embeds web-board UI)
+          for target in "linux amd64" "linux arm64" "darwin amd64" "darwin arm64" "windows amd64" "windows arm64"; do
+            set -- $target
+            ext=""
+            if [ "$1" = "windows" ]; then ext=".exe"; fi
+            GOOS="$1" GOARCH="$2" CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o "dist/kwik-desktop-$1-$2$ext" ./clients/desktop
+          done
+
+          # 3. Android (gomobile + Kotlin VpnService) & macOS SwiftUI menu-bar source archive
+          tar -czf dist/kwik-mobile-macos-src.tar.gz clients/android clients/macos-menubar
+
           cd dist
           sha256sum kwik-* > SHA256SUMS.txt
           ls -lh
@@ -50,4 +64,12 @@ jobs:
             dist/kwik-darwin-amd64
             dist/kwik-darwin-arm64
             dist/kwik-windows-amd64.exe
+            dist/kwik-windows-arm64.exe
+            dist/kwik-desktop-linux-amd64
+            dist/kwik-desktop-linux-arm64
+            dist/kwik-desktop-darwin-amd64
+            dist/kwik-desktop-darwin-arm64
+            dist/kwik-desktop-windows-amd64.exe
+            dist/kwik-desktop-windows-arm64.exe
+            dist/kwik-mobile-macos-src.tar.gz
             dist/SHA256SUMS.txt

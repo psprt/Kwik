@@ -32,6 +32,7 @@ type Server struct {
 	ln                net.Listener
 	startedAt         time.Time
 	activeExitStreams atomic.Int64
+	directUpgraded    atomic.Int64
 	funnels           map[string]*FunnelRule
 	sshTargets        map[string]string
 }
@@ -83,6 +84,7 @@ func NewServer(cfg *Config, opts ...Option) (*Server, error) {
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/health", s.handleHealth)
+	mux.HandleFunc("/api/grants", s.handleGrants)
 	mux.HandleFunc("/api/wol", s.handleWOL)
 	mux.HandleFunc("/ws", hub.HandleWS)
 	mux.HandleFunc("/tcp", s.handleTCP)
@@ -176,7 +178,8 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		"peers":        peers,
 		"wolHosts":     wolNames,
 		"funnels":      funnelNames,
-		"sshTargets":   sshNames,
+		"sshTargets":     sshNames,
+		"directUpgraded": s.directUpgraded.Load(),
 		"capabilities": map[string]bool{
 			"tcp":          true,
 			"lanTcp":       true,
@@ -184,12 +187,99 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 			"wol":          true,
 			"exitNode":     s.cfg.ExitNode.Enabled,
 			"exitUdp":      s.cfg.ExitNode.Enabled,
+			"directUdp":    s.cfg.ExitNode.DirectEnabled,
 			"grants":       len(s.cfg.Grants) > 0,
 			"funnel":       len(s.funnels) > 0,
 			"ssh":          len(s.sshTargets) > 0,
 			"drive":        s.cfg.EdgePeer.Enabled && s.cfg.EdgePeer.DriveDir != "",
 			"inbox":        s.cfg.EdgePeer.Enabled && s.cfg.EdgePeer.InboxDir != "",
 		},
+	})
+}
+
+// MaskedGrants returns safe, secret-free grant metadata for health/control APIs.
+func (s *Server) MaskedGrants() []map[string]any {
+	now := time.Now()
+	out := make([]map[string]any, 0, len(s.cfg.Grants))
+	for i := range s.cfg.Grants {
+		g := &s.cfg.Grants[i]
+		out = append(out, map[string]any{
+			"id":           g.ID,
+			"scopes":       g.Scopes,
+			"allowedCidrs": g.AllowedCIDRs,
+			"allowedPorts": g.AllowedPorts,
+			"expiresAt":    g.ExpiresAt,
+			"expired":      g.Expired(now),
+		})
+	}
+	return out
+}
+
+// StatusSnapshot returns a combined secret-free status map suitable for control boards.
+func (s *Server) StatusSnapshot() map[string]any {
+	rooms, peers := s.hub.Stats()
+	wolNames := make([]string, 0, len(s.cfg.WOLHosts))
+	for _, h := range s.cfg.WOLHosts {
+		wolNames = append(wolNames, h.Name)
+	}
+	funnels := make([]map[string]any, 0, len(s.funnels))
+	for _, f := range s.funnels {
+		funnels = append(funnels, map[string]any{
+			"name":        f.Name,
+			"requireAuth": f.RequireAuth == nil || *f.RequireAuth,
+			"path":        FunnelPrefix + f.Name + "/",
+		})
+	}
+	sshNames := make([]string, 0, len(s.sshTargets))
+	for name := range s.sshTargets {
+		sshNames = append(sshNames, name)
+	}
+	return map[string]any{
+		"ok":             true,
+		"protocol":       "KTP/1",
+		"listen":         s.cfg.Listen,
+		"nodeName":       s.cfg.EdgePeer.Name,
+		"uptimeSec":      int64(time.Since(s.startedAt).Seconds()),
+		"rooms":          rooms,
+		"peers":          peers,
+		"wolHosts":       wolNames,
+		"funnels":        funnels,
+		"sshTargets":     sshNames,
+		"grants":         s.MaskedGrants(),
+		"activeStreams":  s.activeExitStreams.Load(),
+		"directUpgraded": s.directUpgraded.Load(),
+		"capabilities": map[string]bool{
+			"tcp":          true,
+			"lanTcp":       true,
+			"routeViaKwik": s.cfg.RouteViaKwik && s.dialTCP != nil,
+			"wol":          true,
+			"exitNode":     s.cfg.ExitNode.Enabled,
+			"exitUdp":      s.cfg.ExitNode.Enabled,
+			"directUdp":    s.cfg.ExitNode.DirectEnabled,
+			"grants":       len(s.cfg.Grants) > 0,
+			"funnel":       len(s.funnels) > 0,
+			"ssh":          len(s.sshTargets) > 0,
+			"drive":        s.cfg.EdgePeer.Enabled && s.cfg.EdgePeer.DriveDir != "",
+			"inbox":        s.cfg.EdgePeer.Enabled && s.cfg.EdgePeer.InboxDir != "",
+		},
+	}
+}
+
+func (s *Server) handleGrants(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Access-Control-Allow-Origin", "*")
+	w.Header().Set("Access-Control-Allow-Methods", "GET, OPTIONS")
+	w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Kwikr-Token")
+	if r.Method == http.MethodOptions {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	if _, ok := s.authorize(r, "*"); !ok {
+		writeJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": "unauthorized"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":     true,
+		"grants": s.MaskedGrants(),
 	})
 }
 

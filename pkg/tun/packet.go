@@ -242,3 +242,138 @@ func BuildIPv4UDP(src, dst [4]byte, srcPort, dstPort uint16, payload []byte) []b
 	binary.BigEndian.PutUint16(udp[6:8], cs)
 	return pkt
 }
+
+// IPv6Packet holds parsed fields and payload slice of an IPv6 packet.
+type IPv6Packet struct {
+	Src        [16]byte
+	Dst        [16]byte
+	NextHeader uint8
+	HopLimit   uint8
+	Payload    []byte
+}
+
+func (p IPv6Packet) SrcAddr() netip.Addr { return netip.AddrFrom16(p.Src) }
+func (p IPv6Packet) DstAddr() netip.Addr { return netip.AddrFrom16(p.Dst) }
+
+// ParseIPv6 parses an L3 IPv6 packet and safely skips Hop-by-Hop (0), Routing (43),
+// and Destination Options (60) extension headers.
+func ParseIPv6(pkt []byte) (IPv6Packet, error) {
+	if len(pkt) < 40 {
+		return IPv6Packet{}, errors.New("ipv6 packet too short")
+	}
+	if pkt[0]>>4 != 6 {
+		return IPv6Packet{}, errors.New("not an ipv6 packet")
+	}
+	payloadLen := int(binary.BigEndian.Uint16(pkt[4:6]))
+	if 40+payloadLen > len(pkt) {
+		return IPv6Packet{}, errors.New("truncated ipv6 payload")
+	}
+	var out IPv6Packet
+	next := pkt[6]
+	out.HopLimit = pkt[7]
+	copy(out.Src[:], pkt[8:24])
+	copy(out.Dst[:], pkt[24:40])
+	payload := pkt[40 : 40+payloadLen]
+
+	for range 8 {
+		switch next {
+		case 0, 43, 60: // Hop-by-Hop, Routing, Destination Options
+			if len(payload) < 2 {
+				return IPv6Packet{}, errors.New("truncated ipv6 extension header")
+			}
+			extLen := (int(payload[1]) + 1) * 8
+			if extLen > len(payload) {
+				return IPv6Packet{}, errors.New("invalid ipv6 extension header length")
+			}
+			next = payload[0]
+			payload = payload[extLen:]
+		default:
+			out.NextHeader = next
+			out.Payload = payload
+			return out, nil
+		}
+	}
+	return IPv6Packet{}, errors.New("too many ipv6 extension headers")
+}
+
+// TransportChecksum6 computes the IPv6 pseudo-header + transport checksum (RFC 8200).
+func TransportChecksum6(src, dst [16]byte, proto uint8, transport []byte) uint16 {
+	var sum uint32
+	for i := 0; i < 16; i += 2 {
+		sum += uint32(binary.BigEndian.Uint16(src[i : i+2]))
+		sum += uint32(binary.BigEndian.Uint16(dst[i : i+2]))
+	}
+	tLen := uint32(len(transport))
+	sum += (tLen >> 16) + (tLen & 0xFFFF)
+	sum += uint32(proto)
+	n := len(transport)
+	for i := 0; i+1 < n; i += 2 {
+		sum += uint32(binary.BigEndian.Uint16(transport[i : i+2]))
+	}
+	if n%2 == 1 {
+		sum += uint32(transport[n-1]) << 8
+	}
+	for (sum >> 16) != 0 {
+		sum = (sum & 0xFFFF) + (sum >> 16)
+	}
+	return ^uint16(sum)
+}
+
+// BuildIPv6TCP constructs a complete IPv6+TCP packet with a valid RFC 8200 checksum.
+func BuildIPv6TCP(src, dst [16]byte, srcPort, dstPort uint16, seq, ack uint32, flags uint8, window, mss uint16, payload []byte) []byte {
+	optLen := 0
+	if mss > 0 {
+		optLen = 4
+	}
+	tcpLen := 20 + optLen + len(payload)
+	pkt := make([]byte, 40+tcpLen)
+
+	pkt[0] = 0x60 // IPv6 version 6
+	binary.BigEndian.PutUint16(pkt[4:6], uint16(tcpLen))
+	pkt[6] = ProtoTCP
+	pkt[7] = 64
+	copy(pkt[8:24], src[:])
+	copy(pkt[24:40], dst[:])
+
+	tcp := pkt[40:]
+	binary.BigEndian.PutUint16(tcp[0:2], srcPort)
+	binary.BigEndian.PutUint16(tcp[2:4], dstPort)
+	binary.BigEndian.PutUint32(tcp[4:8], seq)
+	binary.BigEndian.PutUint32(tcp[8:12], ack)
+	tcp[12] = byte((20 + optLen) / 4 << 4)
+	tcp[13] = flags
+	binary.BigEndian.PutUint16(tcp[14:16], window)
+	if mss > 0 {
+		tcp[20] = 2
+		tcp[21] = 4
+		binary.BigEndian.PutUint16(tcp[22:24], mss)
+	}
+	copy(tcp[20+optLen:], payload)
+	binary.BigEndian.PutUint16(tcp[16:18], TransportChecksum6(src, dst, ProtoTCP, tcp))
+	return pkt
+}
+
+// BuildIPv6UDP constructs a complete IPv6+UDP packet with a valid RFC 8200 checksum.
+func BuildIPv6UDP(src, dst [16]byte, srcPort, dstPort uint16, payload []byte) []byte {
+	udpLen := 8 + len(payload)
+	pkt := make([]byte, 40+udpLen)
+
+	pkt[0] = 0x60
+	binary.BigEndian.PutUint16(pkt[4:6], uint16(udpLen))
+	pkt[6] = ProtoUDP
+	pkt[7] = 64
+	copy(pkt[8:24], src[:])
+	copy(pkt[24:40], dst[:])
+
+	udp := pkt[40:]
+	binary.BigEndian.PutUint16(udp[0:2], srcPort)
+	binary.BigEndian.PutUint16(udp[2:4], dstPort)
+	binary.BigEndian.PutUint16(udp[4:6], uint16(udpLen))
+	copy(udp[8:], payload)
+	cs := TransportChecksum6(src, dst, ProtoUDP, udp)
+	if cs == 0 {
+		cs = 0xFFFF
+	}
+	binary.BigEndian.PutUint16(udp[6:8], cs)
+	return pkt
+}

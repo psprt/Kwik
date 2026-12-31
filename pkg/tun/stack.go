@@ -33,6 +33,7 @@ type TUNStats struct {
 	ActiveTCP   int    `json:"active_tcp"`
 	ActiveUDP   int    `json:"active_udp"`
 	DNSQueries  uint64 `json:"dns_queries"`
+	IPv6Packets uint64 `json:"ipv6_packets"`
 	DroppedIPv6 uint64 `json:"dropped_ipv6"`
 }
 
@@ -47,21 +48,22 @@ type StackOptions struct {
 }
 
 type tcpKey struct {
-	srcIP   [4]byte
-	dstIP   [4]byte
+	srcIP   netip.Addr
+	dstIP   netip.Addr
 	srcPort uint16
 	dstPort uint16
 }
 
 type udpKey struct {
-	srcIP   [4]byte
+	srcIP   netip.Addr
 	srcPort uint16
 }
 
 // Stack bridges an L3 PacketDevice into Kwik's DialTCP / OpenUDP / Fake-IP DNS handlers.
 type Stack struct {
-	opts StackOptions
-	mtu  int
+	opts       StackOptions
+	mtu        int
+	pktBufPool sync.Pool
 
 	mu       sync.Mutex
 	tcpFlows map[tcpKey]*tcpFlow
@@ -71,6 +73,7 @@ type Stack struct {
 	wg       sync.WaitGroup
 
 	dnsQueries  atomic.Uint64
+	ipv6Packets atomic.Uint64
 	droppedIPv6 atomic.Uint64
 }
 
@@ -82,6 +85,7 @@ func (s *Stack) Stats() TUNStats {
 		ActiveTCP:   len(s.tcpFlows),
 		ActiveUDP:   len(s.udpNAT),
 		DNSQueries:  s.dnsQueries.Load(),
+		IPv6Packets: s.ipv6Packets.Load(),
 		DroppedIPv6: s.droppedIPv6.Load(),
 	}
 }
@@ -92,13 +96,21 @@ func NewStack(opts StackOptions) *Stack {
 	if mtu < 576 {
 		mtu = 1500
 	}
-	return &Stack{
+	st := &Stack{
 		opts:     opts,
 		mtu:      mtu,
 		tcpFlows: make(map[tcpKey]*tcpFlow),
 		udpNAT:   make(map[udpKey]*udpSession),
 		done:     make(chan struct{}),
 	}
+	bufSz := mtu + 128
+	st.pktBufPool = sync.Pool{
+		New: func() any {
+			b := make([]byte, bufSz)
+			return &b
+		},
+	}
+	return st
 }
 
 // Start begins reading L3 packets from Device in a background goroutine.
@@ -145,9 +157,29 @@ func (s *Stack) writePacket(pkt []byte) {
 	_, _ = s.opts.Device.WritePacket(pkt)
 }
 
+func buildTCPPacket(src, dst netip.Addr, srcPort, dstPort uint16, seq, ack uint32, flags uint8, window, mss uint16, payload []byte) []byte {
+	src = src.Unmap()
+	dst = dst.Unmap()
+	if src.Is6() || dst.Is6() {
+		return BuildIPv6TCP(src.As16(), dst.As16(), srcPort, dstPort, seq, ack, flags, window, mss, payload)
+	}
+	return BuildIPv4TCP(src.As4(), dst.As4(), srcPort, dstPort, seq, ack, flags, window, mss, payload)
+}
+
+func buildUDPPacket(src, dst netip.Addr, srcPort, dstPort uint16, payload []byte) []byte {
+	src = src.Unmap()
+	dst = dst.Unmap()
+	if src.Is6() || dst.Is6() {
+		return BuildIPv6UDP(src.As16(), dst.As16(), srcPort, dstPort, payload)
+	}
+	return BuildIPv4UDP(src.As4(), dst.As4(), srcPort, dstPort, payload)
+}
+
 func (s *Stack) readLoop() {
 	defer s.wg.Done()
-	buf := make([]byte, s.mtu+128)
+	bufPtr := s.pktBufPool.Get().(*[]byte)
+	defer s.pktBufPool.Put(bufPtr)
+	buf := *bufPtr
 	for {
 		n, err := s.opts.Device.ReadPacket(buf)
 		if err != nil {
@@ -156,35 +188,55 @@ func (s *Stack) readLoop() {
 		if n <= 0 {
 			continue
 		}
-		ipPkt, ver, err := ParseIPv4(buf[:n])
-		if err != nil {
-			if ver == 6 {
-				s.droppedIPv6.Add(1)
-			}
-			continue
-		}
-		switch ipPkt.Proto {
-		case ProtoTCP:
-			hdr, err := ParseTCP(ipPkt.Payload)
+		var (
+			srcIP, dstIP netip.Addr
+			proto        uint8
+			l4           []byte
+		)
+		ver := buf[0] >> 4
+		if ver == 4 {
+			ipPkt, _, err := ParseIPv4(buf[:n])
 			if err != nil {
 				continue
 			}
-			// Copy payload so buf reuse is completely race-free.
+			srcIP, dstIP, proto, l4 = ipPkt.SrcAddr(), ipPkt.DstAddr(), ipPkt.Proto, ipPkt.Payload
+		} else if ver == 6 {
+			ip6, err := ParseIPv6(buf[:n])
+			if err != nil {
+				s.droppedIPv6.Add(1)
+				continue
+			}
+			if ip6.NextHeader != ProtoTCP && ip6.NextHeader != ProtoUDP {
+				s.droppedIPv6.Add(1)
+				continue
+			}
+			s.ipv6Packets.Add(1)
+			srcIP, dstIP, proto, l4 = ip6.SrcAddr(), ip6.DstAddr(), ip6.NextHeader, ip6.Payload
+		} else {
+			continue
+		}
+
+		switch proto {
+		case ProtoTCP:
+			hdr, err := ParseTCP(l4)
+			if err != nil {
+				continue
+			}
 			var payload []byte
 			if len(hdr.Payload) > 0 {
 				payload = make([]byte, len(hdr.Payload))
 				copy(payload, hdr.Payload)
 			}
 			hdr.Payload = payload
-			s.handleTCP(ipPkt.Src, ipPkt.Dst, hdr)
+			s.handleTCP(srcIP, dstIP, hdr)
 		case ProtoUDP:
-			hdr, err := ParseUDP(ipPkt.Payload)
+			hdr, err := ParseUDP(l4)
 			if err != nil {
 				continue
 			}
 			payload := make([]byte, len(hdr.Payload))
 			copy(payload, hdr.Payload)
-			s.handleUDP(ipPkt.Src, ipPkt.Dst, hdr.SrcPort, hdr.DstPort, payload)
+			s.handleUDP(srcIP, dstIP, hdr.SrcPort, hdr.DstPort, payload)
 		}
 	}
 }
@@ -231,7 +283,7 @@ func (s *Stack) reapLoop() {
 	}
 }
 
-func (s *Stack) handleUDP(srcIP, dstIP [4]byte, srcPort, dstPort uint16, payload []byte) {
+func (s *Stack) handleUDP(srcIP, dstIP netip.Addr, srcPort, dstPort uint16, payload []byte) {
 	// Intercept DNS port 53 directly into Kwik's pure-Go Fake-IP DNS server.
 	if dstPort == 53 && s.opts.DNS != nil {
 		s.dnsQueries.Add(1)
@@ -240,7 +292,7 @@ func (s *Stack) handleUDP(srcIP, dstIP [4]byte, srcPort, dstPort uint16, payload
 			if err != nil || len(resp) == 0 {
 				return
 			}
-			pkt := BuildIPv4UDP(dstIP, srcIP, dstPort, srcPort, resp)
+			pkt := buildUDPPacket(dstIP, srcIP, dstPort, srcPort, resp)
 			s.writePacket(pkt)
 		}()
 		return
@@ -263,7 +315,7 @@ func (s *Stack) handleUDP(srcIP, dstIP [4]byte, srcPort, dstPort uint16, payload
 			stack:      s,
 			key:        key,
 			lastActive: time.Now(),
-			domToIP:    make(map[string][4]byte),
+			domToIP:    make(map[string]netip.Addr),
 		}
 		s.udpNAT[key] = sess
 		created = true
@@ -291,10 +343,9 @@ func (s *Stack) handleUDP(srcIP, dstIP [4]byte, srcPort, dstPort uint16, payload
 		go sess.recvLoop()
 	}
 
-	dstAddr := netip.AddrFrom4(dstIP)
-	targetHost := dstAddr.String()
-	if s.opts.FakeIP != nil {
-		if dom, ok := s.opts.FakeIP.Lookup(dstAddr); ok {
+	targetHost := dstIP.Unmap().String()
+	if s.opts.FakeIP != nil && dstIP.Is4() {
+		if dom, ok := s.opts.FakeIP.Lookup(dstIP); ok {
 			targetHost = dom
 		}
 	}
@@ -316,7 +367,7 @@ type udpSession struct {
 	mu         sync.Mutex
 	handler    inbound.UDPHandler
 	lastActive time.Time
-	domToIP    map[string][4]byte
+	domToIP    map[string]netip.Addr
 	closed     bool
 }
 
@@ -346,19 +397,19 @@ func (u *udpSession) recvLoop() {
 		if err != nil || port < 1 || port > 65535 {
 			continue
 		}
-		var srcIP [4]byte
+		var srcIP netip.Addr
 		u.mu.Lock()
 		u.lastActive = time.Now()
 		if mapped, ok := u.domToIP[host]; ok {
 			srcIP = mapped
-		} else if a, err := netip.ParseAddr(host); err == nil && a.Unmap().Is4() {
-			srcIP = a.Unmap().As4()
+		} else if a, err := netip.ParseAddr(host); err == nil {
+			srcIP = a.Unmap()
 		} else {
 			u.mu.Unlock()
 			continue
 		}
 		u.mu.Unlock()
-		pkt := BuildIPv4UDP(srcIP, u.key.srcIP, uint16(port), u.key.srcPort, data)
+		pkt := buildUDPPacket(srcIP, u.key.srcIP, uint16(port), u.key.srcPort, data)
 		u.stack.writePacket(pkt)
 	}
 }
@@ -412,7 +463,7 @@ type tcpFlow struct {
 	onceClose sync.Once
 }
 
-func (s *Stack) handleTCP(srcIP, dstIP [4]byte, hdr TCPHeader) {
+func (s *Stack) handleTCP(srcIP, dstIP netip.Addr, hdr TCPHeader) {
 	key := tcpKey{
 		srcIP:   srcIP,
 		dstIP:   dstIP,
@@ -441,9 +492,13 @@ func (s *Stack) handleTCP(srcIP, dstIP [4]byte, hdr TCPHeader) {
 		var issBuf [4]byte
 		_, _ = rand.Read(issBuf[:])
 		iss := binary.BigEndian.Uint32(issBuf[:])
-		mss := s.mtu - 40
-		if mss > 1460 {
-			mss = 1460
+		hdrOverhead := 40
+		if key.dstIP.Is6() || key.srcIP.Is6() {
+			hdrOverhead = 60
+		}
+		mss := s.mtu - hdrOverhead
+		if mss > 1440 {
+			mss = 1440
 		}
 		if hdr.MSS > 0 && int(hdr.MSS) < mss {
 			mss = int(hdr.MSS)
@@ -466,7 +521,7 @@ func (s *Stack) handleTCP(srcIP, dstIP [4]byte, hdr TCPHeader) {
 		s.tcpFlows[key] = f
 		s.mu.Unlock()
 
-		synAck := BuildIPv4TCP(key.dstIP, key.srcIP, key.dstPort, key.srcPort, iss, f.rcvNxt, TCPSYN|TCPACK, defaultRecvWindow, uint16(mss), nil)
+		synAck := buildTCPPacket(key.dstIP, key.srcIP, key.dstPort, key.srcPort, iss, f.rcvNxt, TCPSYN|TCPACK, defaultRecvWindow, uint16(mss), nil)
 		s.writePacket(synAck)
 		go f.retxLoop()
 		go s.serveTCPFlow(f)
@@ -516,7 +571,7 @@ func (f *tcpFlow) onSegment(hdr TCPHeader) {
 
 	// Handle duplicate SYN while waiting for final handshake ACK
 	if hdr.Flags&TCPSYN != 0 && !f.established {
-		synAck := BuildIPv4TCP(f.key.dstIP, f.key.srcIP, f.key.dstPort, f.key.srcPort, f.sndUna, f.rcvNxt, TCPSYN|TCPACK, defaultRecvWindow, uint16(f.peerMSS), nil)
+		synAck := buildTCPPacket(f.key.dstIP, f.key.srcIP, f.key.dstPort, f.key.srcPort, f.sndUna, f.rcvNxt, TCPSYN|TCPACK, defaultRecvWindow, uint16(f.peerMSS), nil)
 		f.mu.Unlock()
 		f.stack.writePacket(synAck)
 		return
@@ -555,7 +610,7 @@ func (f *tcpFlow) onSegment(hdr TCPHeader) {
 	f.mu.Unlock()
 
 	if sendAck || reAck {
-		pkt := BuildIPv4TCP(f.key.dstIP, f.key.srcIP, f.key.dstPort, f.key.srcPort, sndNxt, ackToSend, TCPACK, defaultRecvWindow, 0, nil)
+		pkt := buildTCPPacket(f.key.dstIP, f.key.srcIP, f.key.dstPort, f.key.srcPort, sndNxt, ackToSend, TCPACK, defaultRecvWindow, 0, nil)
 		f.stack.writePacket(pkt)
 	}
 	if remove {
@@ -627,7 +682,7 @@ func (f *tcpFlow) Write(p []byte) (int, error) {
 		})
 		f.mu.Unlock()
 
-		pkt := BuildIPv4TCP(f.key.dstIP, f.key.srcIP, f.key.dstPort, f.key.srcPort, seq, ack, TCPPSH|TCPACK, defaultRecvWindow, 0, chunk)
+		pkt := buildTCPPacket(f.key.dstIP, f.key.srcIP, f.key.dstPort, f.key.srcPort, seq, ack, TCPPSH|TCPACK, defaultRecvWindow, 0, chunk)
 		f.stack.writePacket(pkt)
 		total += chunkLen
 		p = p[chunkLen:]
@@ -655,7 +710,7 @@ func (f *tcpFlow) Close() error {
 		f.rxCond.Broadcast()
 		f.mu.Unlock()
 
-		pkt := BuildIPv4TCP(f.key.dstIP, f.key.srcIP, f.key.dstPort, f.key.srcPort, seq, ack, TCPFIN|TCPACK, defaultRecvWindow, 0, nil)
+		pkt := buildTCPPacket(f.key.dstIP, f.key.srcIP, f.key.dstPort, f.key.srcPort, seq, ack, TCPFIN|TCPACK, defaultRecvWindow, 0, nil)
 		f.stack.writePacket(pkt)
 		close(f.retxStop)
 		f.stack.removeTCPFlow(f.key)
@@ -706,7 +761,7 @@ func (f *tcpFlow) retxLoop() {
 				return
 			}
 			for _, seg := range resend {
-				pkt := BuildIPv4TCP(f.key.dstIP, f.key.srcIP, f.key.dstPort, f.key.srcPort, seg.seq, ack, seg.flags, defaultRecvWindow, 0, seg.payload)
+				pkt := buildTCPPacket(f.key.dstIP, f.key.srcIP, f.key.dstPort, f.key.srcPort, seg.seq, ack, seg.flags, defaultRecvWindow, 0, seg.payload)
 				f.stack.writePacket(pkt)
 			}
 		}
@@ -724,21 +779,21 @@ func (s *Stack) serveTCPFlow(f *tcpFlow) {
 	if s.opts.DialTCP == nil {
 		return
 	}
-	dstAddr := netip.AddrFrom4(f.key.dstIP)
+	dstAddr := f.key.dstIP.Unmap()
 	meta := ruleset.MatchMeta{
 		Host:    dstAddr.String(),
 		IP:      dstAddr,
 		Port:    f.key.dstPort,
 		Network: "tcp",
 	}
-	if s.opts.FakeIP != nil {
+	if s.opts.FakeIP != nil && dstAddr.Is4() {
 		if dom, ok := s.opts.FakeIP.Lookup(dstAddr); ok {
 			meta.Host = dom
 		}
 	}
 
 	var clientConn io.ReadWriteCloser = f
-	if s.opts.Sniff && netip.AddrFrom4(f.key.dstIP).String() == meta.Host {
+	if s.opts.Sniff && dstAddr.String() == meta.Host {
 		peek, err := f.ReadPeekTimeout(400 * time.Millisecond)
 		if err != nil && len(peek) == 0 {
 			return

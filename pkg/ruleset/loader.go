@@ -43,7 +43,7 @@ func LoadFile(path, format string) (*RuleSet, error) {
 	return Parse(data, format)
 }
 
-// Parse parses raw rule-set bytes in "binary" (.srs), "list" (Clash/Surge), or "source" (JSON/JSONC).
+// Parse parses raw rule-set bytes in "binary" (.srs), "list" (text rule list), or "source" (JSON/JSONC).
 func Parse(data []byte, format string) (*RuleSet, error) {
 	switch strings.ToLower(strings.TrimSpace(format)) {
 	case "binary", "srs":
@@ -94,7 +94,7 @@ func LoadRemote(rawURL, format, cachePath string, timeout time.Duration) (*RuleS
 	return nil, err
 }
 
-// ParseList parses Clash/Surge text rule lists (DOMAIN, DOMAIN-SUFFIX, DOMAIN-KEYWORD,
+// ParseList parses text rule lists (DOMAIN, DOMAIN-SUFFIX, DOMAIN-KEYWORD,
 // IP-CIDR, IP-CIDR6, DST-PORT, "+.example.com", bare domains, or bare CIDRs).
 func ParseList(r io.Reader) (*RuleSet, error) {
 	var (
@@ -147,7 +147,7 @@ func ParseList(r io.Reader) (*RuleSet, error) {
 			}
 			continue
 		}
-		// Bare Clash payload entries: "+.example.com", ".example.com", CIDR, or domain
+		// Bare payload entries: "+.example.com", ".example.com", CIDR, or domain
 		if strings.HasPrefix(line, "+.") {
 			suffixes = append(suffixes, strings.TrimPrefix(line, "+."))
 		} else if strings.HasPrefix(line, ".") {

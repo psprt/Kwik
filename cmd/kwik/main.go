@@ -84,7 +84,7 @@ func main() {
 		if err != nil {
 			log.Fatalf("quick URI error: %v", err)
 		}
-		runEngine(cfg)
+		runEngine(cfg, "")
 	case "test":
 		fs := flag.NewFlagSet("test", flag.ExitOnError)
 		cfgPath := fs.String("c", "", "path to JSONC config file")
@@ -251,6 +251,10 @@ func main() {
 		fmt.Printf("OK: mode=%s inbounds=%d outbounds=%d rule_sets=%d rules=%d final=%s kwikr=%v\n",
 			cfg.Mode, len(cfg.Inbounds), len(cfg.Outbounds), len(cfg.Route.RuleSets), len(cfg.Route.Rules), cfg.Route.Final,
 			cfg.Kwikr != nil && cfg.Kwikr.Enabled)
+	case "ctl":
+		runCtlCommand(os.Args[2:])
+	case "top":
+		runTopCommand(os.Args[2:])
 	case "run":
 		fs := flag.NewFlagSet("run", flag.ExitOnError)
 		cfgPath := fs.String("c", "", "path to JSONC config file")
@@ -262,7 +266,7 @@ func main() {
 		if err != nil {
 			log.Fatalf("load config: %v", err)
 		}
-		runEngine(cfg)
+		runEngine(cfg, *cfgPath)
 	default:
 		printUsage()
 		os.Exit(1)
@@ -302,15 +306,20 @@ func buildClientConfigFromURI(uri, listen string) (*config.Config, error) {
 	return cfg, nil
 }
 
-func runEngine(cfg *config.Config) {
+func runEngine(cfg *config.Config, cfgPath string) {
 	eng, err := engine.New(cfg)
 	if err != nil {
 		log.Fatalf("init engine: %v", err)
+	}
+	if cfgPath != "" {
+		eng.SetConfigPath(cfgPath)
 	}
 	bound, err := eng.Start()
 	if err != nil {
 		log.Fatalf("start engine: %v", err)
 	}
+	stopReload := setupReloadSignal(eng)
+	defer stopReload()
 	for tag, addr := range bound {
 		log.Printf("[kwik] started %s inbound %q on %s", cfg.Mode, tag, addr)
 	}
@@ -323,7 +332,9 @@ func runEngine(cfg *config.Config) {
 
 func printUsage() {
 	fmt.Println("Usage: kwik <command> [options]")
-	fmt.Println("  run -c <config.jsonc>          Start Kwik client or server")
+	fmt.Println("  run -c <config.jsonc>          Start Kwik client or server (SIGHUP reloads rules)")
+	fmt.Println("  ctl [-api url] <action>        Live control (status, conns, kill, logs, reload, select, gateway, metrics, probe)")
+	fmt.Println("  top [-api url] [-interval 1s]  Live terminal traffic & connection monitor")
 	fmt.Println("  test (-c cfg | -u uri) [opts]  Probe outbound latency/IP or test route match")
 	fmt.Println("  quick -u <uri> [-l addr]       Start local mixed proxy straight from a node URI (default :10810)")
 	fmt.Println("  import-uri [-listen addr] <uri> Convert a node URI into JSONC client config")

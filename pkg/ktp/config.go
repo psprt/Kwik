@@ -31,15 +31,17 @@ type EdgePeerConfig struct {
 	MaxUploadBytes  int64    `json:"maxUploadBytes"`
 }
 
-// ExitNodeConfig configures KTP Egress (归家出口节点) — an authenticated, E2EE
+// ExitNodeConfig configures KTP Egress — an authenticated, E2EE
 // multi-stream egress proxy exposed at /ktp-exit.
 type ExitNodeConfig struct {
-	Enabled        bool     `json:"enabled"`
-	AllowLAN       bool     `json:"allowLan"`
-	AllowLoopback  bool     `json:"allowLoopback"`
-	AllowedCIDRs   []string `json:"allowedCidrs,omitempty"`
-	MaxStreams     int      `json:"maxStreams"`
-	IdleTimeoutSec int      `json:"idleTimeoutSec"`
+	Enabled         bool     `json:"enabled"`
+	AllowLAN        bool     `json:"allowLan"`
+	AllowLoopback   bool     `json:"allowLoopback"`
+	AllowedCIDRs    []string `json:"allowedCidrs,omitempty"`
+	MaxStreams      int      `json:"maxStreams"`
+	IdleTimeoutSec  int      `json:"idleTimeoutSec"`
+	DirectEnabled   bool     `json:"directEnabled"`
+	DirectUDPListen string   `json:"directUdpListen,omitempty"`
 }
 
 // Config configures the embedded Kwikr (KTP/1) Hub, EdgePeer, WOL, /tcp gateway, and KTP Egress.

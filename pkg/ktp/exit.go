@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -40,9 +41,10 @@ var exitBufPool = sync.Pool{
 
 // ExitHello is the client→server handshake JSON payload carried in ExitMsgHello.
 type ExitHello struct {
-	PubKey  map[string]any `json:"pubKey"`
-	Target  string         `json:"target,omitempty"`  // required for network="tcp"; optional for "udp"
-	Network string         `json:"network,omitempty"` // "tcp" (default) or "udp"
+	PubKey       map[string]any `json:"pubKey"`
+	Target       string         `json:"target,omitempty"`       // required for network="tcp"; optional for "udp"
+	Network      string         `json:"network,omitempty"`      // "tcp" (default) or "udp"
+	RequestDirect bool          `json:"requestDirect,omitempty"` // ask server to offer a KTP Direct UDP candidate
 }
 
 // ExitReady is the server→client handshake JSON payload carried in ExitMsgReady.
@@ -51,6 +53,8 @@ type ExitReady struct {
 	PubKey     map[string]any `json:"pubKey,omitempty"`
 	SAS        string         `json:"sas,omitempty"`
 	RemoteAddr string         `json:"remoteAddr,omitempty"`
+	DirectUDP  string         `json:"directUdp,omitempty"` // optional server UDP candidate for KTP Direct upgrade
+	SessionID  string         `json:"sessionId,omitempty"` // 16-byte hex session ID for KTP Direct probe
 	Error      string         `json:"error,omitempty"`
 }
 
@@ -210,17 +214,19 @@ func (s *Server) handleExitInfo(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":            true,
-		"protocol":      "KTP/1-Egress",
-		"enabled":       s.cfg.ExitNode.Enabled,
-		"udp":           s.cfg.ExitNode.Enabled,
-		"nodeName":      s.cfg.EdgePeer.Name,
-		"allowLan":      s.cfg.ExitNode.AllowLAN,
-		"allowLoopback": s.cfg.ExitNode.AllowLoopback,
-		"maxStreams":    s.cfg.ExitNode.MaxStreams,
-		"activeStreams": s.activeExitStreams.Load(),
-		"routeViaKwik":  s.cfg.RouteViaKwik && s.dialTCP != nil,
-		"uptimeSec":     int64(time.Since(s.startedAt).Seconds()),
+		"ok":             true,
+		"protocol":       "KTP/1-Egress",
+		"enabled":        s.cfg.ExitNode.Enabled,
+		"udp":            s.cfg.ExitNode.Enabled,
+		"directUdp":      s.cfg.ExitNode.DirectEnabled,
+		"directUpgraded": s.directUpgraded.Load(),
+		"nodeName":       s.cfg.EdgePeer.Name,
+		"allowLan":       s.cfg.ExitNode.AllowLAN,
+		"allowLoopback":  s.cfg.ExitNode.AllowLoopback,
+		"maxStreams":     s.cfg.ExitNode.MaxStreams,
+		"activeStreams":  s.activeExitStreams.Load(),
+		"routeViaKwik":   s.cfg.RouteViaKwik && s.dialTCP != nil,
+		"uptimeSec":      int64(time.Since(s.startedAt).Seconds()),
 	})
 }
 
@@ -311,19 +317,44 @@ func (s *Server) handleExitNode(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = ws.conn.SetDeadline(time.Time{})
 
+	var directCand *DirectChannel
+	var directAddr, directSID string
+	if hello.RequestDirect && s.cfg.ExitNode.DirectEnabled {
+		if sid, serr := NewDirectSessionID(); serr == nil {
+			listen := s.cfg.ExitNode.DirectUDPListen
+			if listen == "" {
+				listen = ":0"
+			}
+			if dc, derr := NewDirectChannel(listen, sid, sc); derr == nil {
+				directCand = dc
+				directSID = sid
+				directAddr = ResolveDirectAdvertiseAddr(dc.LocalAddr(), r.Host)
+			}
+		}
+	}
+
 	if err := WriteExitJSON(wsW, ExitMsgReady, ExitReady{
 		OK:         true,
 		PubKey:     sJWK,
 		SAS:        sas,
 		RemoteAddr: resolvedAddr,
+		DirectUDP:  directAddr,
+		SessionID:  directSID,
 	}); err != nil {
+		if directCand != nil {
+			_ = directCand.Close()
+		}
 		_ = targetConn.Close()
 		return
 	}
 
 	var closeOnce sync.Once
+	var directActive atomic.Bool
 	teardown := func() {
 		closeOnce.Do(func() {
+			if directCand != nil {
+				_ = directCand.Close()
+			}
 			_ = targetConn.Close()
 			_ = ws.Close(1000, "")
 		})
@@ -334,7 +365,34 @@ func (s *Server) handleExitNode(w http.ResponseWriter, r *http.Request) {
 	nonce := NewCounterNonce()
 	idleTimeout := time.Duration(s.cfg.ExitNode.IdleTimeoutSec) * time.Second
 
-	// target → encrypted KTP/1 → client
+	if directCand != nil {
+		go func() {
+			if err := directCand.AcceptServer(600 * time.Millisecond); err != nil {
+				_ = directCand.Close()
+				return
+			}
+			directActive.Store(true)
+			s.directUpgraded.Add(1)
+			for {
+				plain, rerr := directCand.RecvData(idleTimeout)
+				if rerr != nil {
+					directActive.Store(false)
+					return
+				}
+				if len(plain) > 0 {
+					if tc, ok := targetConn.(interface{ SetWriteDeadline(time.Time) error }); ok && idleTimeout > 0 {
+						_ = tc.SetWriteDeadline(time.Now().Add(idleTimeout))
+					}
+					if err := writeAll(targetConn, plain); err != nil {
+						teardown()
+						return
+					}
+				}
+			}
+		}()
+	}
+
+	// target → encrypted KTP/1 (Direct UDP if upgraded, else WebSocket) → client
 	go func() {
 		defer teardown()
 		bufPtr := exitBufPool.Get().(*[]byte)
@@ -347,6 +405,15 @@ func (s *Server) handleExitNode(w http.ResponseWriter, r *http.Request) {
 			}
 			n, rerr := targetConn.Read(buf)
 			if n > 0 {
+				if directActive.Load() && directCand != nil {
+					if err := directCand.SendData(buf[:n]); err == nil {
+						if rerr != nil {
+							return
+						}
+						continue
+					}
+					directActive.Store(false)
+				}
 				seq++
 				if err := WriteExitDataFrameCipher(wsW, sc, txID, seq, nonce, buf[:n]); err != nil {
 					return
@@ -362,6 +429,12 @@ func (s *Server) handleExitNode(w http.ResponseWriter, r *http.Request) {
 	for {
 		plain, rerr := ReadExitDataFrameCipher(wsR, sc)
 		if rerr != nil {
+			if directActive.Load() {
+				// Keep connection alive on direct UDP until direct loop exits.
+				for directActive.Load() {
+					time.Sleep(50 * time.Millisecond)
+				}
+			}
 			return
 		}
 		if len(plain) > 0 {

@@ -11,15 +11,26 @@ import (
 
 // Config represents the top-level JSONC configuration for Kwik.
 type Config struct {
-	Mode         string              `json:"mode"`                    // "client" or "server"
-	LogLevel     string              `json:"log_level"`               // "debug", "info", "warn", "error"
-	APIListen    string              `json:"api_listen,omitempty"`    // optional control/test/MCP HTTP API (e.g. "127.0.0.1:10811")
-	AgentSandbox *AgentSandboxConfig `json:"agent_sandbox,omitempty"` // isolated proxy inbound for local AI agents
-	DNS          *DNSConfig          `json:"dns,omitempty"`
-	Kwikr        *KwikrConfig        `json:"kwikr,omitempty"`
-	Inbounds     []Inbound           `json:"inbounds"`
-	Outbounds    []Outbound          `json:"outbounds"`
-	Route        Route               `json:"route"`
+	Mode          string              `json:"mode"`                    // "client" or "server"
+	LogLevel      string              `json:"log_level"`               // "debug", "info", "warn", "error"
+	APIListen     string              `json:"api_listen,omitempty"`    // optional control/test/MCP HTTP API (e.g. "127.0.0.1:10811")
+	APIAuthSecret string              `json:"api_secret,omitempty"`    // optional bearer/header secret protecting control API
+	Gateway       *GatewayConfig      `json:"gateway,omitempty"`       // optional LAN gateway mode (DNS + routed proxy)
+	AgentSandbox  *AgentSandboxConfig `json:"agent_sandbox,omitempty"` // isolated proxy inbound for local AI agents
+	DNS           *DNSConfig          `json:"dns,omitempty"`
+	Kwikr         *KwikrConfig        `json:"kwikr,omitempty"`
+	Inbounds      []Inbound           `json:"inbounds"`
+	Outbounds     []Outbound          `json:"outbounds"`
+	Route         Route               `json:"route"`
+}
+
+// GatewayConfig enables LAN Gateway Mode (serving DNS on the LAN + forwarding routed traffic).
+type GatewayConfig struct {
+	Enabled      bool   `json:"enabled"`
+	DNSListen    string `json:"dns_listen,omitempty"`    // defaults to ":1053" when enabled
+	AllowLAN     bool   `json:"allow_lan,omitempty"`
+	HijackDNS    bool   `json:"hijack_dns,omitempty"`
+	LANInterface string `json:"lan_interface,omitempty"`
 }
 
 // AgentSandboxConfig runs an isolated mixed proxy inbound for local AI agents (e.g. Claude Code / MCP).
@@ -40,12 +51,13 @@ func (a *AgentSandboxConfig) ShouldBlockPrivate() bool {
 	return *a.BlockPrivate
 }
 
-// DNSConfig configures the pure-Go Fake-IP DNS resolver used by TUN and routing.
+// DNSConfig configures the pure-Go Fake-IP DNS resolver used by TUN, Gateway Mode, and routing.
 type DNSConfig struct {
-	FakeIPEnabled bool     `json:"fakeip_enabled"`
-	FakeIPCIDR    string   `json:"fakeip_cidr,omitempty"`    // defaults to "198.18.0.0/15"
-	Upstream      string   `json:"upstream,omitempty"`       // e.g. "223.5.5.5:53"
-	DirectDomains []string `json:"direct_domains,omitempty"` // never Fake-IP these suffixes
+	FakeIPEnabled bool              `json:"fakeip_enabled"`
+	FakeIPCIDR    string            `json:"fakeip_cidr,omitempty"`    // defaults to "198.18.0.0/15"
+	Upstream      string            `json:"upstream,omitempty"`       // e.g. "223.5.5.5:53"
+	DirectDomains []string          `json:"direct_domains,omitempty"` // never Fake-IP these suffixes
+	Hosts         map[string]string `json:"hosts,omitempty"`          // static domain or "*.suffix" -> IPv4/IPv6
 }
 
 // WOLHost configures a Wake-on-LAN target on the embedded Kwikr edge node.
@@ -57,14 +69,16 @@ type WOLHost struct {
 	IP        string `json:"ip,omitempty"`
 }
 
-// KwikrExitNodeConfig enables KTP Egress (归家出口节点) on the embedded KTP/1 server.
+// KwikrExitNodeConfig enables KTP Egress on the embedded KTP/1 server.
 type KwikrExitNodeConfig struct {
-	Enabled        bool     `json:"enabled"`
-	AllowLAN       bool     `json:"allow_lan,omitempty"`
-	AllowLoopback  bool     `json:"allow_loopback,omitempty"`
-	AllowedCIDRs   []string `json:"allowed_cidrs,omitempty"`
-	MaxStreams     int      `json:"max_streams,omitempty"`
-	IdleTimeoutSec int      `json:"idle_timeout_sec,omitempty"`
+	Enabled         bool     `json:"enabled"`
+	AllowLAN        bool     `json:"allow_lan,omitempty"`
+	AllowLoopback   bool     `json:"allow_loopback,omitempty"`
+	AllowedCIDRs    []string `json:"allowed_cidrs,omitempty"`
+	MaxStreams      int      `json:"max_streams,omitempty"`
+	IdleTimeoutSec  int      `json:"idle_timeout_sec,omitempty"`
+	DirectEnabled   bool     `json:"direct_enabled,omitempty"`
+	DirectUDPListen string   `json:"direct_udp_listen,omitempty"`
 }
 
 // KwikrGrantConfig configures a scoped, optionally expiring KTP Grants token.
@@ -181,9 +195,11 @@ type Outbound struct {
 
 // Route configures rule-based traffic dispatch and optional external rule-sets.
 type Route struct {
-	RuleSets []RuleSetConfig `json:"rule_set,omitempty"`
-	Rules    []Rule          `json:"rules"`
-	Final    string          `json:"final"`
+	RuleSets         []RuleSetConfig `json:"rule_set,omitempty"`
+	Rules            []Rule          `json:"rules"`
+	Final            string          `json:"final"`
+	RuleSetUpdateSec int             `json:"rule_set_update_sec,omitempty"` // periodic remote rule-set refresh interval (seconds)
+	WatchConfig      bool            `json:"watch_config,omitempty"`        // poll config file mtime for live rule reload
 }
 
 // RuleSetConfig declares a local or remote rule-set (binary .srs, .list, or JSONC source).
@@ -383,9 +399,24 @@ func (c *Config) Validate() error {
 	if len(c.Inbounds) == 0 && (c.Kwikr == nil || !c.Kwikr.Enabled) && (c.AgentSandbox == nil || !c.AgentSandbox.Enabled) {
 		return errors.New("at least one inbound (or enabled kwikr / agent_sandbox section) is required")
 	}
-	if c.DNS != nil && c.DNS.FakeIPCIDR != "" {
-		if _, err := netip.ParsePrefix(c.DNS.FakeIPCIDR); err != nil {
-			return fmt.Errorf("dns.fakeip_cidr invalid %q: %w", c.DNS.FakeIPCIDR, err)
+	if c.DNS != nil {
+		if c.DNS.FakeIPCIDR != "" {
+			if _, err := netip.ParsePrefix(c.DNS.FakeIPCIDR); err != nil {
+				return fmt.Errorf("dns.fakeip_cidr invalid %q: %w", c.DNS.FakeIPCIDR, err)
+			}
+		}
+		for host, ipStr := range c.DNS.Hosts {
+			if strings.TrimSpace(host) == "" {
+				return errors.New("dns.hosts key cannot be empty")
+			}
+			if _, err := netip.ParseAddr(strings.TrimSpace(ipStr)); err != nil {
+				return fmt.Errorf("dns.hosts[%q] invalid IP %q: %w", host, ipStr, err)
+			}
+		}
+	}
+	if c.Gateway != nil && c.Gateway.Enabled && c.Gateway.DNSListen != "" {
+		if !strings.Contains(c.Gateway.DNSListen, ":") {
+			return fmt.Errorf("gateway.dns_listen invalid %q: expected host:port or :port", c.Gateway.DNSListen)
 		}
 	}
 

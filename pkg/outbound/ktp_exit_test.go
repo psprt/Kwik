@@ -175,3 +175,115 @@ func TestKTPExitOutboundEndToEndAndSSRF(t *testing.T) {
 		t.Fatal("expected unknown SSH target rejected")
 	}
 }
+
+func TestKTPDirectUpgradeAndFallback(t *testing.T) {
+	echoLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer echoLn.Close()
+	go func() {
+		for {
+			c, err := echoLn.Accept()
+			if err != nil {
+				return
+			}
+			go func(conn net.Conn) {
+				defer conn.Close()
+				_, _ = io.Copy(conn, conn)
+			}(c)
+		}
+	}()
+
+	// 1. Direct UDP enabled -> upgrades cleanly on loopback
+	cfg := ktp.DefaultConfig()
+	cfg.Listen = "127.0.0.1:0"
+	cfg.AuthToken = "dir-tok"
+	cfg.ExitNode = ktp.ExitNodeConfig{
+		Enabled:       true,
+		AllowLoopback: true,
+		DirectEnabled: true,
+		MaxStreams:    16,
+	}
+	srv, err := ktp.NewServer(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr, err := srv.Start()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+
+	ob, err := NewKTPExitOutbound(KTPExitOptions{
+		Tag:          "direct-exit",
+		Server:       addr,
+		Token:        "dir-tok",
+		EnableDirect: true,
+		Outer:        transport.OuterOptions{Transport: "ws"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	conn, err := ob.DialTCP(ctx, echoLn.Addr().String())
+	if err != nil {
+		t.Fatalf("direct DialTCP failed: %v", err)
+	}
+	defer conn.Close()
+	kc, ok := conn.(*ktpExitConn)
+	if !ok || !kc.IsDirect() {
+		t.Fatalf("expected KTP Direct UDP upgrade to succeed on loopback")
+	}
+	msg := []byte("hello-over-ktp-direct-udp")
+	if _, err := conn.Write(msg); err != nil {
+		t.Fatal(err)
+	}
+	got := make([]byte, len(msg))
+	if _, err := io.ReadFull(conn, got); err != nil || !bytes.Equal(got, msg) {
+		t.Fatalf("direct echo mismatch: got=%q err=%v", got, err)
+	}
+
+	// 2. Direct UDP disabled on server -> client gracefully falls back to WebSocket relay
+	fbCfg := ktp.DefaultConfig()
+	fbCfg.Listen = "127.0.0.1:0"
+	fbCfg.AuthToken = "fb-tok"
+	fbCfg.ExitNode = ktp.ExitNodeConfig{
+		Enabled:       true,
+		AllowLoopback: true,
+		DirectEnabled: false,
+	}
+	fbSrv, err := ktp.NewServer(fbCfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fbAddr, err := fbSrv.Start()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer fbSrv.Close()
+
+	fbOB, _ := NewKTPExitOutbound(KTPExitOptions{
+		Tag:          "fb-exit",
+		Server:       fbAddr,
+		Token:        "fb-tok",
+		EnableDirect: true,
+		Outer:        transport.OuterOptions{Transport: "ws"},
+	})
+	fbConn, err := fbOB.DialTCP(ctx, echoLn.Addr().String())
+	if err != nil {
+		t.Fatalf("fallback DialTCP failed: %v", err)
+	}
+	defer fbConn.Close()
+	if fkc, ok := fbConn.(*ktpExitConn); !ok || fkc.IsDirect() {
+		t.Fatalf("expected fallback to WS relay when direct disabled")
+	}
+	if _, err := fbConn.Write(msg); err != nil {
+		t.Fatal(err)
+	}
+	got2 := make([]byte, len(msg))
+	if _, err := io.ReadFull(fbConn, got2); err != nil || !bytes.Equal(got2, msg) {
+		t.Fatalf("fallback echo mismatch: got=%q err=%v", got2, err)
+	}
+}

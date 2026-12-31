@@ -18,6 +18,8 @@ type Backend interface {
 	SelectOutbound(group, outbound string) error
 	CompileNLRule(intent string) (any, error)
 	SandboxAuditJSON(limit int) any
+	ConnectionsJSON() any
+	ReloadRulesJSON(ctx context.Context) (any, error)
 }
 
 // Server implements a zero-dependency MCP JSON-RPC 2.0 server over stdio and Streamable HTTP.
@@ -119,6 +121,16 @@ func toolDefinitions() []toolDef {
 					"limit": map[string]any{"type": "integer", "description": "Maximum number of recent events (default 50)"},
 				},
 			},
+		},
+		{
+			Name:        "kwik_connections",
+			Description: "List active connections and cumulative TX/RX byte counters.",
+			InputSchema: map[string]any{"type": "object", "properties": map[string]any{}},
+		},
+		{
+			Name:        "kwik_reload_rules",
+			Description: "Atomically reload route rules and external rule-sets with zero connection drop.",
+			InputSchema: map[string]any{"type": "object", "properties": map[string]any{}},
 		},
 	}
 }
@@ -292,6 +304,14 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 			args.Limit = 50
 		}
 		return s.backend.SandboxAuditJSON(args.Limit), false
+	case "kwik_connections":
+		return s.backend.ConnectionsJSON(), false
+	case "kwik_reload_rules":
+		res, err := s.backend.ReloadRulesJSON(ctx)
+		if err != nil {
+			return map[string]any{"ok": false, "error": err.Error()}, true
+		}
+		return res, false
 	default:
 		return map[string]any{"error": fmt.Sprintf("unknown tool %q", name)}, true
 	}

@@ -1,0 +1,300 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light" data-lang="zh">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>Kwik Board — Control &amp; Observability Console</title>
+  <meta name="description" content="Static bilingual control and observability console for Kwik core daemons." />
+  <meta name="theme-color" id="metaTheme" content="#F7F6F2" />
+  <link rel="icon" type="image/svg+xml" href="favicon.svg" />
+  <script>
+    (function () {
+      try {
+        var t = localStorage.getItem('kwik_board_theme');
+        var dark = t ? t === 'dark' : window.matchMedia('(prefers-color-scheme: dark)').matches;
+        document.documentElement.setAttribute('data-theme', dark ? 'dark' : 'light');
+        var m = document.getElementById('metaTheme');
+        if (m) m.setAttribute('content', dark ? '#0B0D12' : '#F7F6F2');
+        var l = localStorage.getItem('kwik_board_lang');
+        if (l === 'en' || l === 'zh') {
+          document.documentElement.setAttribute('data-lang', l);
+          document.documentElement.lang = l === 'zh' ? 'zh-CN' : 'en';
+        }
+      } catch (_) {}
+    })();
+  </script>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand-wrap">
+        <img src="favicon.svg" alt="Kwik" class="brand-logo" width="26" height="26" />
+        <span class="brand-title">Kwik Board</span>
+        <span class="status-pill" id="connPill">
+          <span class="status-dot" id="connDot"></span>
+          <span id="connLabel" data-zh>未连接</span>
+          <span id="connLabelEn" data-en>Disconnected</span>
+        </span>
+      </div>
+
+      <div class="top-actions">
+        <button class="pill-btn" id="btnDesktopCfg" type="button" hidden>
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
+          <span data-zh>配置</span><span data-en>Config</span>
+        </button>
+        <button class="pill-btn" id="btnProfiles" type="button">
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+          <span data-zh>节点管理</span><span data-en>Backends</span>
+        </button>
+        <button class="pill-btn" id="btnLang" type="button" title="Language">
+          <span data-zh>EN</span><span data-en>中文</span>
+        </button>
+        <button class="pill-btn sq" id="btnTheme" type="button" aria-label="Theme">
+          <svg class="ico-moon" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+          <svg class="ico-sun" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- Connection Bar -->
+    <section class="conn-bar card">
+      <div class="conn-inputs">
+        <label class="field">
+          <span data-zh>控制 API 地址</span><span data-en>Control API URL</span>
+          <input id="inpApi" type="url" value="http://127.0.0.1:10811" placeholder="http://127.0.0.1:10811" />
+        </label>
+        <label class="field field-sm">
+          <span data-zh>密钥 (可选)</span><span data-en>Secret (optional)</span>
+          <input id="inpSecret" type="password" placeholder="api_secret" autocomplete="off" />
+        </label>
+      </div>
+      <div class="conn-btns">
+        <button class="btn primary" id="btnConnect" type="button">
+          <span data-zh>连接</span><span data-en>Connect</span>
+        </button>
+        <button class="btn" id="btnDemo" type="button">
+          <span data-zh>演示预览</span><span data-en>Preview Demo</span>
+        </button>
+      </div>
+    </section>
+
+    <!-- Navigation Tabs -->
+    <nav class="tabs" role="tablist">
+      <button class="tab active" data-tab="overview" type="button">
+        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+        <span data-zh>概览</span><span data-en>Overview</span>
+      </button>
+      <button class="tab" data-tab="traffic" type="button">
+        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+        <span data-zh>实时流量</span><span data-en>Traffic</span>
+      </button>
+      <button class="tab" data-tab="policies" type="button">
+        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><circle cx="6" cy="6" r="3"/><circle cx="18" cy="6" r="3"/><circle cx="12" cy="18" r="3"/><path d="M6 9v3a3 3 0 0 0 3 3h6a3 3 0 0 0 3-3V9"/></svg>
+        <span data-zh>策略与路由</span><span data-en>Policies</span>
+      </button>
+      <button class="tab" data-tab="ktp" type="button">
+        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="10" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+        <span data-zh>远程访问 (KTP/1)</span><span data-en>Remote (KTP/1)</span>
+      </button>
+      <button class="tab" data-tab="sandbox" type="button">
+        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+        <span data-zh>AI 沙箱审计</span><span data-en>AI Sandbox</span>
+      </button>
+    </nav>
+
+    <!-- TAB: OVERVIEW -->
+    <section class="panel active" id="tab-overview">
+      <div class="stat-grid">
+        <div class="card stat">
+          <div class="stat-label"><span data-zh>实时上行 / 下行</span><span data-en>Live TX / RX Rate</span></div>
+          <div class="stat-val mono" id="stRate">0 B/s · 0 B/s</div>
+          <div class="stat-sub mono" id="stTotal">Total 0 B / 0 B</div>
+        </div>
+        <div class="card stat">
+          <div class="stat-label"><span data-zh>活跃连接</span><span data-en>Active Connections</span></div>
+          <div class="stat-val mono" id="stConns">0</div>
+          <div class="stat-sub mono" id="stConnsSub">0 total observed</div>
+        </div>
+        <div class="card stat">
+          <div class="stat-label"><span data-zh>TUN / IPv6 / DNS</span><span data-en>TUN / IPv6 / DNS</span></div>
+          <div class="stat-val mono" id="stTun">0 / 0</div>
+          <div class="stat-sub mono" id="stTunSub">DNS 0 · IPv6 pkts 0</div>
+        </div>
+        <div class="card stat">
+          <div class="stat-label"><span data-zh>内核状态</span><span data-en>Core Status</span></div>
+          <div class="stat-val mono" id="stVer">—</div>
+          <div class="stat-sub mono" id="stUptime">uptime 0s · reloads 0</div>
+        </div>
+      </div>
+
+      <div class="card chart-card">
+        <div class="card-head">
+          <div>
+            <h3><span data-zh>实时吞吐波形</span><span data-en>Real-time Throughput</span></h3>
+            <div class="muted"><span data-zh>TX（主色）/ RX（青色），每 1s 采样（SSE /events）</span><span data-en>TX (accent) / RX (teal), sampled every 1s via SSE /events</span></div>
+          </div>
+          <div class="row-actions">
+            <button class="btn" id="btnToggleGateway" type="button">
+              <span data-zh>网关模式: 关</span><span data-en>Gateway: OFF</span>
+            </button>
+            <button class="btn primary" id="btnReloadRules" type="button">
+              <span data-zh>热重载规则</span><span data-en>Reload Rules</span>
+            </button>
+          </div>
+        </div>
+        <canvas id="sparkCanvas" width="900" height="190"></canvas>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <h3><span data-zh>Prometheus 指标快照 (/metrics)</span><span data-en>Prometheus Metrics (/metrics)</span></h3>
+          <button class="btn" id="btnRefreshMetrics" type="button"><span data-zh>刷新</span><span data-en>Refresh</span></button>
+        </div>
+        <pre class="code-box mono" id="metricsBox"># Connect to a Kwik daemon or click "Preview Demo"</pre>
+      </div>
+    </section>
+
+    <!-- TAB: TRAFFIC -->
+    <section class="panel" id="tab-traffic">
+      <div class="card">
+        <div class="card-head">
+          <h3><span data-zh>活跃连接</span><span data-en>Active Connections</span></h3>
+          <div class="row-actions">
+            <input class="search-inp" id="connFilter" type="search" placeholder="Filter host / outbound…" />
+            <button class="btn danger" id="btnKillAll" type="button"><span data-zh>全部断开</span><span data-en>Kill All</span></button>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>ID</th><th>NET</th><th>TARGET</th><th>OUTBOUND</th><th>TX</th><th>RX</th><th>AGE</th><th></th></tr></thead>
+            <tbody id="connBody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <h3><span data-zh>请求检查器 (/requests + SSE)</span><span data-en>Request Inspector (/requests + SSE)</span></h3>
+          <button class="btn" id="btnRefreshReq" type="button"><span data-zh>刷新</span><span data-en>Refresh</span></button>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>TIME</th><th>STATUS</th><th>TARGET</th><th>OUTBOUND</th><th>RULE</th><th>BYTES</th></tr></thead>
+            <tbody id="reqBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB: POLICIES -->
+    <section class="panel" id="tab-policies">
+      <div class="group-grid" id="groupGrid"></div>
+
+      <div class="two-col">
+        <div class="card">
+          <div class="card-head"><h3><span data-zh>路由解释器 (/explain)</span><span data-en>Route Explainer (/explain)</span></h3></div>
+          <div class="inline-form">
+            <input id="expHost" type="text" value="api.openai.com" placeholder="host" />
+            <input id="expPort" type="number" value="443" style="max-width:90px;" />
+            <button class="btn primary" id="btnExplain" type="button"><span data-zh>查询</span><span data-en>Explain</span></button>
+          </div>
+          <pre class="code-box mono" id="expOut"></pre>
+        </div>
+
+        <div class="card">
+          <div class="card-head"><h3><span data-zh>自然语言规则编译 (/nl-rule)</span><span data-en>NL Rule Compiler (/nl-rule)</span></h3></div>
+          <div class="inline-form">
+            <input id="nlIntent" type="text" value="route github through direct" placeholder="e.g. block UDP 443" />
+            <button class="btn primary" id="btnNL" type="button"><span data-zh>编译</span><span data-en>Compile</span></button>
+          </div>
+          <pre class="code-box mono" id="nlOut"></pre>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB: KTP -->
+    <section class="panel" id="tab-ktp">
+      <div class="card">
+        <div class="card-head">
+          <h3><span data-zh>KTP/1 远程访问能力</span><span data-en>KTP/1 Remote Access Capabilities</span></h3>
+          <button class="btn" id="btnRefreshKtp" type="button"><span data-zh>刷新</span><span data-en>Refresh</span></button>
+        </div>
+        <div class="chip-row" id="ktpCaps"></div>
+      </div>
+
+      <div class="two-col">
+        <div class="card">
+          <div class="card-head"><h3>KTP Grants (ACL)</h3></div>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>ID</th><th>SCOPES</th><th>CIDRS / PORTS</th><th>EXPIRY</th></tr></thead>
+              <tbody id="ktpGrantsBody"></tbody>
+            </table>
+          </div>
+        </div>
+        <div class="card">
+          <div class="card-head"><h3>KTP Funnel &amp; KTP Shell</h3></div>
+          <div id="ktpFunnelList" class="stack-list"></div>
+          <div id="ktpSshList" class="stack-list" style="margin-top:12px;"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB: SANDBOX -->
+    <section class="panel" id="tab-sandbox">
+      <div class="card">
+        <div class="card-head">
+          <h3><span data-zh>AI Agent Sandbox 审计日志</span><span data-en>AI Agent Sandbox Audit Log</span></h3>
+          <div class="row-actions">
+            <input class="search-inp" id="sbFilter" type="search" placeholder="Filter target / reason…" />
+            <button class="btn" id="btnRefreshSb" type="button"><span data-zh>刷新</span><span data-en>Refresh</span></button>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>TIME</th><th>DECISION</th><th>TARGET</th><th>REASON</th></tr></thead>
+            <tbody id="sbBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Backend Profiles Modal -->
+  <div class="modal-backdrop" id="modalProfiles" hidden>
+    <div class="modal card">
+      <div class="card-head">
+        <h3><span data-zh>管理后端节点</span><span data-en>Manage Backends</span></h3>
+        <button class="btn" id="closeProfiles" type="button"><span data-zh>关闭</span><span data-en>Close</span></button>
+      </div>
+      <div class="inline-form">
+        <input id="profName" type="text" placeholder="Label (e.g. Home NAS)" />
+        <input id="profUrl" type="url" placeholder="http://127.0.0.1:10811" />
+        <input id="profSecret" type="password" placeholder="secret" style="max-width:130px;" />
+        <button class="btn primary" id="btnAddProf" type="button"><span data-zh>保存</span><span data-en>Save</span></button>
+      </div>
+      <div id="profList" class="stack-list" style="margin-top:12px;"></div>
+    </div>
+  </div>
+
+  <!-- Desktop Embedded Config Editor Modal -->
+  <div class="modal-backdrop" id="modalCfg" hidden>
+    <div class="modal card modal-lg">
+      <div class="card-head">
+        <h3><span data-zh>编辑 JSONC 配置并热重载</span><span data-en>Edit JSONC Config &amp; Reload</span></h3>
+        <button class="btn" id="closeCfg" type="button"><span data-zh>关闭</span><span data-en>Close</span></button>
+      </div>
+      <textarea id="cfgEditor" class="cfg-textarea mono" spellcheck="false"></textarea>
+      <div class="row-actions" style="justify-content:flex-end;margin-top:10px;">
+        <button class="btn primary" id="btnSaveCfg" type="button"><span data-zh>保存并应用</span><span data-en>Save &amp; Reload</span></button>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast" id="toast" hidden></div>
+  <script src="app.js"></script>
+</body>
+</html>

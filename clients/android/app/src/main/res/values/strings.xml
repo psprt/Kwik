@@ -1,0 +1,8 @@
+<resources>
+    <string name="app_name">Kwik</string>
+    <string name="status_stopped">Status: Stopped</string>
+    <string name="status_running">Status: Running (VpnService)</string>
+    <string name="btn_start">Start</string>
+    <string name="btn_stop">Stop</string>
+    <string name="btn_health">Check Health</string>
+</resources>
