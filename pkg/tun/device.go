@@ -15,6 +15,24 @@ type PacketDevice interface {
 	Close() error
 }
 
+// TUNOptions configures cross-platform TUN creation.
+type TUNOptions struct {
+	Name    string
+	MTU     int
+	VNetHdr bool // Linux opt-in IFF_VNET_HDR (GSO/GRO framing); ignored elsewhere
+}
+
+// RouteOptions configures cross-platform TUN addressing and policy routing.
+type RouteOptions struct {
+	Name         string
+	CIDR         string
+	MTU          int
+	AutoRoute    bool
+	RoutingMark  uint32   // Linux SO_MARK bypass mark
+	RouteTable   int      // Linux policy-routing table ID
+	ExcludeCIDRs []string // CIDRs excluded from auto_route
+}
+
 // PipeDevice is an in-memory bidirectional L3 packet device for unprivileged testing.
 type PipeDevice struct {
 	name   string

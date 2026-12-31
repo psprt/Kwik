@@ -193,6 +193,12 @@
         updateGatewayBtn();
       } catch (_) {}
     });
+    es.addEventListener('mode', (e) => {
+      try {
+        const m = JSON.parse(e.data);
+        renderModes(m.mode, m.modes);
+      } catch (_) {}
+    });
     es.onerror = () => setConnState('err', 'SSE 重连中', 'SSE Reconnecting');
     es.onopen = () => setConnState('ok', '已连接', 'Connected');
     state.es = es;
@@ -203,6 +209,32 @@
     $('btnToggleGateway').innerHTML = state.gatewayOn
       ? '<span data-zh>网关模式: 开</span><span data-en>Gateway: ON</span>'
       : '<span data-zh>网关模式: 关</span><span data-en>Gateway: OFF</span>';
+  }
+
+  function renderModes(activeMode, modes) {
+    const wrap = $('modeButtons');
+    if (!wrap) return;
+    const list = Array.isArray(modes) && modes.length ? modes : ['rule', 'global', 'direct'];
+    const cur = String(activeMode || 'rule').trim().toLowerCase();
+    wrap.innerHTML = list.map((m) => {
+      const lbl = String(m || '').trim();
+      const disp = /^[a-z]/.test(lbl) && lbl === lbl.toLowerCase() ? lbl[0].toUpperCase() + lbl.slice(1) : lbl;
+      const cls = lbl.toLowerCase() === cur ? 'btn primary' : 'btn';
+      return `<button class="${cls}" type="button" data-kwik-mode="${esc(lbl)}">${esc(disp)}</button>`;
+    }).join('');
+    wrap.querySelectorAll('[data-kwik-mode]').forEach((btn) => {
+      btn.onclick = async () => {
+        const mode = btn.dataset.kwikMode;
+        if (!mode || state.demo || !state.connected) return;
+        try {
+          const r = await apiFetch('/mode', { method: 'POST', body: JSON.stringify({ mode }) });
+          renderModes(r?.mode || mode, r?.modes || list);
+          toast(`Mode: ${r?.mode || mode}`);
+        } catch (err) {
+          toast(err.message);
+        }
+      };
+    });
   }
 
   function renderHealth(h) {
@@ -229,6 +261,7 @@
     $('stUptime').textContent = `uptime ${h.uptime_sec || 0}s · reloads ${h.reload_count || 0}`;
     state.gatewayOn = Boolean(h.gateway_active);
     updateGatewayBtn();
+    renderModes(h.outbound_mode, h.outbound_modes);
     renderGroups(h.groups || []);
     drawSpark();
   }

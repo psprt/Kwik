@@ -136,7 +136,8 @@
             <h3><span data-zh>实时吞吐波形</span><span data-en>Real-time Throughput</span></h3>
             <div class="muted"><span data-zh>TX（主色）/ RX（青色），每 1s 采样（SSE /events）</span><span data-en>TX (accent) / RX (teal), sampled every 1s via SSE /events</span></div>
           </div>
-          <div class="row-actions">
+          <div class="row-actions" style="flex-wrap:wrap;">
+            <div id="modeButtons" style="display:flex;gap:6px;flex-wrap:wrap;"></div>
             <button class="btn" id="btnToggleGateway" type="button">
               <span data-zh>网关模式: 关</span><span data-en>Gateway: OFF</span>
             </button>

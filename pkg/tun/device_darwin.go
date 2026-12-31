@@ -154,6 +154,16 @@ func ConfigureInterface(name, cidr string, mtu int, autoRoute bool) error {
 	return nil
 }
 
+// OpenTUNWithOptions opens a macOS utun device (Linux-only options ignored).
+func OpenTUNWithOptions(opts TUNOptions) (PacketDevice, error) {
+	return OpenTUN(opts.Name, opts.MTU)
+}
+
+// ConfigureInterfaceWithOptions configures a macOS utun interface (Linux-only options ignored).
+func ConfigureInterfaceWithOptions(opts RouteOptions) error {
+	return ConfigureInterface(opts.Name, opts.CIDR, opts.MTU, opts.AutoRoute)
+}
+
 // OpenLinuxTUN returns an error on macOS (kept for callers referencing the legacy name).
 func OpenLinuxTUN(name string, mtu int) (PacketDevice, error) {
 	return OpenTUN(name, mtu)

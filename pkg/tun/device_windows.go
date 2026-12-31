@@ -259,6 +259,16 @@ func ConfigureInterface(name, cidr string, mtu int, autoRoute bool) error {
 	return nil
 }
 
+// OpenTUNWithOptions opens a Windows Wintun adapter (Linux-only options ignored).
+func OpenTUNWithOptions(opts TUNOptions) (PacketDevice, error) {
+	return OpenTUN(opts.Name, opts.MTU)
+}
+
+// ConfigureInterfaceWithOptions configures a Windows Wintun adapter (Linux-only options ignored).
+func ConfigureInterfaceWithOptions(opts RouteOptions) error {
+	return ConfigureInterface(opts.Name, opts.CIDR, opts.MTU, opts.AutoRoute)
+}
+
 // OpenLinuxTUN delegates to OpenTUN on Windows.
 func OpenLinuxTUN(name string, mtu int) (PacketDevice, error) {
 	return OpenTUN(name, mtu)

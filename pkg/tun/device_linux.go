@@ -56,9 +56,31 @@ func OpenTUN(name string, mtu int) (PacketDevice, error) {
 	return OpenLinuxTUN(name, mtu)
 }
 
+// OpenTUNWithOptions opens a Linux TUN device honoring VNetHdr when supported.
+func OpenTUNWithOptions(opts TUNOptions) (PacketDevice, error) {
+	return OpenLinuxTUNWithOptions(LinuxTUNOptions{
+		Name:    opts.Name,
+		MTU:     opts.MTU,
+		VNetHdr: opts.VNetHdr,
+	})
+}
+
 // ConfigureInterface configures address, MTU, link state, and optional routes on Linux.
 func ConfigureInterface(name, cidr string, mtu int, autoRoute bool) error {
 	return ConfigureLinuxInterface(name, cidr, mtu, autoRoute)
+}
+
+// ConfigureInterfaceWithOptions configures Linux addressing and policy-routing table exclusion.
+func ConfigureInterfaceWithOptions(opts RouteOptions) error {
+	return ConfigureLinuxRoutes(LinuxRouteOptions{
+		Name:         opts.Name,
+		CIDR:         opts.CIDR,
+		MTU:          opts.MTU,
+		AutoRoute:    opts.AutoRoute,
+		RoutingMark:  opts.RoutingMark,
+		RouteTable:   opts.RouteTable,
+		ExcludeCIDRs: opts.ExcludeCIDRs,
+	})
 }
 
 // OpenLinuxTUN creates or attaches a Layer-3 Linux TUN device via /dev/net/tun (IFF_TUN|IFF_NO_PI).

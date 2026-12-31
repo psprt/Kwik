@@ -420,13 +420,25 @@ func (e *Engine) Start() (map[string]string, error) {
 				log.Printf("[kwik] warning: tproxy auto_firewall skipped: %v", err)
 			}
 		case "tun":
-			dev, err := tun.OpenTUN(in.InterfaceName, in.MTU)
+			dev, err := tun.OpenTUNWithOptions(tun.TUNOptions{
+				Name:    in.InterfaceName,
+				MTU:     in.MTU,
+				VNetHdr: in.VNetHdr,
+			})
 			if err != nil {
 				_ = e.Close()
 				return nil, err
 			}
 			if in.Inet4Address != "" {
-				if err := tun.ConfigureInterface(dev.Name(), in.Inet4Address, in.MTU, in.AutoRoute); err != nil {
+				if err := tun.ConfigureInterfaceWithOptions(tun.RouteOptions{
+					Name:         dev.Name(),
+					CIDR:         in.Inet4Address,
+					MTU:          in.MTU,
+					AutoRoute:    in.AutoRoute,
+					RoutingMark:  e.cfg.Route.RoutingMark,
+					RouteTable:   in.RouteTable,
+					ExcludeCIDRs: in.ExcludeCIDRs,
+				}); err != nil {
 					_ = dev.Close()
 					_ = e.Close()
 					return nil, err
