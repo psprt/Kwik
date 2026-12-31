@@ -31,14 +31,56 @@ func (p IPv4Packet) DstAddr() netip.Addr { return netip.AddrFrom4(p.Dst) }
 
 // TCPHeader holds parsed fields and payload slice of a TCP segment.
 type TCPHeader struct {
-	SrcPort uint16
-	DstPort uint16
-	Seq     uint32
-	Ack     uint32
-	Flags   uint8
-	Window  uint16
-	MSS     uint16
-	Payload []byte
+	SrcPort       uint16
+	DstPort       uint16
+	Seq           uint32
+	Ack           uint32
+	Flags         uint8
+	Window        uint16
+	MSS           uint16
+	WScale        int  // RFC 7323 Window Scale shift (0..14), or -1 if absent
+	SACKPermitted bool // RFC 2018 SACK-Permitted option present
+	Payload       []byte
+}
+
+// TCPOptions encodes TCP handshake options for BuildIPv4TCPOpts / BuildIPv6TCPOpts.
+type TCPOptions struct {
+	MSS           uint16
+	WScale        int  // >= 0 emits RFC 7323 Window Scale option (capped at 14)
+	SACKPermitted bool // emits SACK-Permitted option
+}
+
+func encodeTCPOptions(opts TCPOptions) []byte {
+	var raw [16]byte
+	n := 0
+	if opts.MSS > 0 {
+		raw[n] = 2 // MSS
+		raw[n+1] = 4
+		binary.BigEndian.PutUint16(raw[n+2:n+4], opts.MSS)
+		n += 4
+	}
+	if opts.SACKPermitted {
+		raw[n] = 4 // SACK Permitted
+		raw[n+1] = 2
+		n += 2
+	}
+	if opts.WScale >= 0 {
+		ws := opts.WScale
+		if ws > 14 {
+			ws = 14
+		}
+		raw[n] = 3 // Window Scale
+		raw[n+1] = 3
+		raw[n+2] = byte(ws)
+		n += 3
+	}
+	for n%4 != 0 {
+		raw[n] = 1 // NOP padding
+		n++
+	}
+	out := make([]byte, n)
+	copy(out, raw[:n])
+	return out
 }
 
 // UDPHeader holds parsed fields and payload slice of a UDP datagram.
@@ -93,9 +135,10 @@ func ParseTCP(seg []byte) (TCPHeader, error) {
 		Ack:     binary.BigEndian.Uint32(seg[8:12]),
 		Flags:   seg[13],
 		Window:  binary.BigEndian.Uint16(seg[14:16]),
+		WScale:  -1,
 		Payload: seg[dataOff:],
 	}
-	// Parse TCP options for MSS (kind=2)
+	// Parse TCP options: MSS (kind=2), Window Scale (kind=3), SACK Permitted (kind=4)
 	for i := 20; i < dataOff; {
 		kind := seg[i]
 		if kind == 0 { // End of option list
@@ -112,8 +155,23 @@ func ParseTCP(seg []byte) (TCPHeader, error) {
 		if optLen < 2 || i+optLen > dataOff {
 			break
 		}
-		if kind == 2 && optLen == 4 {
-			h.MSS = binary.BigEndian.Uint16(seg[i+2 : i+4])
+		switch kind {
+		case 2:
+			if optLen == 4 {
+				h.MSS = binary.BigEndian.Uint16(seg[i+2 : i+4])
+			}
+		case 3:
+			if optLen == 3 {
+				ws := int(seg[i+2])
+				if ws > 14 {
+					ws = 14
+				}
+				h.WScale = ws
+			}
+		case 4:
+			if optLen == 2 {
+				h.SACKPermitted = true
+			}
 		}
 		i += optLen
 	}
@@ -176,10 +234,13 @@ func TransportChecksum(src, dst [4]byte, proto uint8, transport []byte) uint16 {
 
 // BuildIPv4TCP constructs a complete IPv4+TCP packet with valid checksums.
 func BuildIPv4TCP(src, dst [4]byte, srcPort, dstPort uint16, seq, ack uint32, flags uint8, window, mss uint16, payload []byte) []byte {
-	optLen := 0
-	if mss > 0 {
-		optLen = 4
-	}
+	return BuildIPv4TCPOpts(src, dst, srcPort, dstPort, seq, ack, flags, window, TCPOptions{MSS: mss, WScale: -1}, payload)
+}
+
+// BuildIPv4TCPOpts constructs an IPv4+TCP packet including RFC 7323 Window Scale and SACK options.
+func BuildIPv4TCPOpts(src, dst [4]byte, srcPort, dstPort uint16, seq, ack uint32, flags uint8, window uint16, opts TCPOptions, payload []byte) []byte {
+	optBytes := encodeTCPOptions(opts)
+	optLen := len(optBytes)
 	tcpLen := 20 + optLen + len(payload)
 	totalLen := 20 + tcpLen
 	pkt := make([]byte, totalLen)
@@ -203,10 +264,8 @@ func BuildIPv4TCP(src, dst [4]byte, srcPort, dstPort uint16, seq, ack uint32, fl
 	tcp[12] = byte((20 + optLen) / 4 << 4)
 	tcp[13] = flags
 	binary.BigEndian.PutUint16(tcp[14:16], window)
-	if mss > 0 {
-		tcp[20] = 2 // MSS option kind
-		tcp[21] = 4 // length
-		binary.BigEndian.PutUint16(tcp[22:24], mss)
+	if optLen > 0 {
+		copy(tcp[20:20+optLen], optBytes)
 	}
 	copy(tcp[20+optLen:], payload)
 	binary.BigEndian.PutUint16(tcp[16:18], TransportChecksum(src, dst, ProtoTCP, tcp))
@@ -321,10 +380,13 @@ func TransportChecksum6(src, dst [16]byte, proto uint8, transport []byte) uint16
 
 // BuildIPv6TCP constructs a complete IPv6+TCP packet with a valid RFC 8200 checksum.
 func BuildIPv6TCP(src, dst [16]byte, srcPort, dstPort uint16, seq, ack uint32, flags uint8, window, mss uint16, payload []byte) []byte {
-	optLen := 0
-	if mss > 0 {
-		optLen = 4
-	}
+	return BuildIPv6TCPOpts(src, dst, srcPort, dstPort, seq, ack, flags, window, TCPOptions{MSS: mss, WScale: -1}, payload)
+}
+
+// BuildIPv6TCPOpts constructs an IPv6+TCP packet including RFC 7323 Window Scale and SACK options.
+func BuildIPv6TCPOpts(src, dst [16]byte, srcPort, dstPort uint16, seq, ack uint32, flags uint8, window uint16, opts TCPOptions, payload []byte) []byte {
+	optBytes := encodeTCPOptions(opts)
+	optLen := len(optBytes)
 	tcpLen := 20 + optLen + len(payload)
 	pkt := make([]byte, 40+tcpLen)
 
@@ -343,10 +405,8 @@ func BuildIPv6TCP(src, dst [16]byte, srcPort, dstPort uint16, seq, ack uint32, f
 	tcp[12] = byte((20 + optLen) / 4 << 4)
 	tcp[13] = flags
 	binary.BigEndian.PutUint16(tcp[14:16], window)
-	if mss > 0 {
-		tcp[20] = 2
-		tcp[21] = 4
-		binary.BigEndian.PutUint16(tcp[22:24], mss)
+	if optLen > 0 {
+		copy(tcp[20:20+optLen], optBytes)
 	}
 	copy(tcp[20+optLen:], payload)
 	binary.BigEndian.PutUint16(tcp[16:18], TransportChecksum6(src, dst, ProtoTCP, tcp))

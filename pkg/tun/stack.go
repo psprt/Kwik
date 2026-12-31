@@ -21,6 +21,8 @@ import (
 
 const (
 	defaultRecvWindow = 65535
+	localWScale       = 6                 // RFC 7323 shift=6 -> ~4 MiB effective receive window
+	maxRecvWindow     = 65535 << 6        // 4,194,240 bytes
 	tcpRTO            = 200 * time.Millisecond
 	tcpMaxRetries     = 5
 	udpIdleTimeout    = 60 * time.Second
@@ -158,12 +160,16 @@ func (s *Stack) writePacket(pkt []byte) {
 }
 
 func buildTCPPacket(src, dst netip.Addr, srcPort, dstPort uint16, seq, ack uint32, flags uint8, window, mss uint16, payload []byte) []byte {
+	return buildTCPPacketOpts(src, dst, srcPort, dstPort, seq, ack, flags, window, TCPOptions{MSS: mss, WScale: -1}, payload)
+}
+
+func buildTCPPacketOpts(src, dst netip.Addr, srcPort, dstPort uint16, seq, ack uint32, flags uint8, window uint16, opts TCPOptions, payload []byte) []byte {
 	src = src.Unmap()
 	dst = dst.Unmap()
 	if src.Is6() || dst.Is6() {
-		return BuildIPv6TCP(src.As16(), dst.As16(), srcPort, dstPort, seq, ack, flags, window, mss, payload)
+		return BuildIPv6TCPOpts(src.As16(), dst.As16(), srcPort, dstPort, seq, ack, flags, window, opts, payload)
 	}
-	return BuildIPv4TCP(src.As4(), dst.As4(), srcPort, dstPort, seq, ack, flags, window, mss, payload)
+	return BuildIPv4TCPOpts(src.As4(), dst.As4(), srcPort, dstPort, seq, ack, flags, window, opts, payload)
 }
 
 func buildUDPPacket(src, dst netip.Addr, srcPort, dstPort uint16, payload []byte) []byte {
@@ -447,8 +453,11 @@ type tcpFlow struct {
 	rcvNxt    uint32
 	sndNxt    uint32
 	sndUna    uint32
-	peerMSS   int
-	established  bool
+	peerMSS       int
+	localScale    int  // negotiated RFC 7323 receive window scale shift (0 or localWScale)
+	peerScale     int  // peer advertised window scale shift
+	sackPermitted bool
+	established   bool
 	peerFIN      bool
 	localFIN     bool
 	aborted      bool
@@ -506,22 +515,39 @@ func (s *Stack) handleTCP(srcIP, dstIP netip.Addr, hdr TCPHeader) {
 		if mss < 536 {
 			mss = 536
 		}
+		lScale := 0
+		pScale := 0
+		if hdr.WScale >= 0 {
+			lScale = localWScale
+			pScale = hdr.WScale
+		}
 		f = &tcpFlow{
-			stack:        s,
-			key:          key,
-			rcvNxt:       hdr.Seq + 1,
-			sndUna:       iss,
-			sndNxt:       iss + 1,
-			peerMSS:      mss,
-			lastActivity: time.Now(),
-			ackNotify:    make(chan struct{}, 1),
-			retxStop:     make(chan struct{}),
+			stack:         s,
+			key:           key,
+			rcvNxt:        hdr.Seq + 1,
+			sndUna:        iss,
+			sndNxt:        iss + 1,
+			peerMSS:       mss,
+			localScale:    lScale,
+			peerScale:     pScale,
+			sackPermitted: hdr.SACKPermitted,
+			lastActivity:  time.Now(),
+			ackNotify:     make(chan struct{}, 1),
+			retxStop:      make(chan struct{}),
 		}
 		f.rxCond = sync.NewCond(&f.mu)
 		s.tcpFlows[key] = f
 		s.mu.Unlock()
 
-		synAck := buildTCPPacket(key.dstIP, key.srcIP, key.dstPort, key.srcPort, iss, f.rcvNxt, TCPSYN|TCPACK, defaultRecvWindow, uint16(mss), nil)
+		wsOpt := -1
+		if lScale > 0 {
+			wsOpt = lScale
+		}
+		synAck := buildTCPPacketOpts(key.dstIP, key.srcIP, key.dstPort, key.srcPort, iss, f.rcvNxt, TCPSYN|TCPACK, defaultRecvWindow, TCPOptions{
+			MSS:           uint16(mss),
+			WScale:        wsOpt,
+			SACKPermitted: f.sackPermitted,
+		}, nil)
 		s.writePacket(synAck)
 		go f.retxLoop()
 		go s.serveTCPFlow(f)
@@ -530,6 +556,25 @@ func (s *Stack) handleTCP(srcIP, dstIP netip.Addr, hdr TCPHeader) {
 	s.mu.Unlock()
 
 	f.onSegment(hdr)
+}
+
+func (f *tcpFlow) advWindowLocked() uint16 {
+	if f.localScale <= 0 {
+		avail := defaultRecvWindow - f.rxBuf.Len()
+		if avail < 0 {
+			avail = 0
+		}
+		return uint16(avail)
+	}
+	avail := maxRecvWindow - f.rxBuf.Len()
+	if avail < 0 {
+		avail = 0
+	}
+	scaled := avail >> f.localScale
+	if scaled > defaultRecvWindow {
+		scaled = defaultRecvWindow
+	}
+	return uint16(scaled)
 }
 
 func (f *tcpFlow) onSegment(hdr TCPHeader) {
@@ -571,7 +616,15 @@ func (f *tcpFlow) onSegment(hdr TCPHeader) {
 
 	// Handle duplicate SYN while waiting for final handshake ACK
 	if hdr.Flags&TCPSYN != 0 && !f.established {
-		synAck := buildTCPPacket(f.key.dstIP, f.key.srcIP, f.key.dstPort, f.key.srcPort, f.sndUna, f.rcvNxt, TCPSYN|TCPACK, defaultRecvWindow, uint16(f.peerMSS), nil)
+		wsOpt := -1
+		if f.localScale > 0 {
+			wsOpt = f.localScale
+		}
+		synAck := buildTCPPacketOpts(f.key.dstIP, f.key.srcIP, f.key.dstPort, f.key.srcPort, f.sndUna, f.rcvNxt, TCPSYN|TCPACK, f.advWindowLocked(), TCPOptions{
+			MSS:           uint16(f.peerMSS),
+			WScale:        wsOpt,
+			SACKPermitted: f.sackPermitted,
+		}, nil)
 		f.mu.Unlock()
 		f.stack.writePacket(synAck)
 		return
@@ -607,10 +660,11 @@ func (f *tcpFlow) onSegment(hdr TCPHeader) {
 	}
 
 	sndNxt := f.sndNxt
+	advWin := f.advWindowLocked()
 	f.mu.Unlock()
 
 	if sendAck || reAck {
-		pkt := buildTCPPacket(f.key.dstIP, f.key.srcIP, f.key.dstPort, f.key.srcPort, sndNxt, ackToSend, TCPACK, defaultRecvWindow, 0, nil)
+		pkt := buildTCPPacket(f.key.dstIP, f.key.srcIP, f.key.dstPort, f.key.srcPort, sndNxt, ackToSend, TCPACK, advWin, 0, nil)
 		f.stack.writePacket(pkt)
 	}
 	if remove {
@@ -673,6 +727,7 @@ func (f *tcpFlow) Write(p []byte) (int, error) {
 		copy(chunk, p[:chunkLen])
 		seq := f.sndNxt
 		ack := f.rcvNxt
+		advWin := f.advWindowLocked()
 		f.sndNxt += uint32(chunkLen)
 		f.unacked = append(f.unacked, unackedSeg{
 			seq:     seq,
@@ -682,7 +737,7 @@ func (f *tcpFlow) Write(p []byte) (int, error) {
 		})
 		f.mu.Unlock()
 
-		pkt := buildTCPPacket(f.key.dstIP, f.key.srcIP, f.key.dstPort, f.key.srcPort, seq, ack, TCPPSH|TCPACK, defaultRecvWindow, 0, chunk)
+		pkt := buildTCPPacket(f.key.dstIP, f.key.srcIP, f.key.dstPort, f.key.srcPort, seq, ack, TCPPSH|TCPACK, advWin, 0, chunk)
 		f.stack.writePacket(pkt)
 		total += chunkLen
 		p = p[chunkLen:]

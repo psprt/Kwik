@@ -52,7 +52,7 @@ func runCtlCommand(args []string) {
 	base := strings.TrimRight(*api, "/")
 	rest := fs.Args()
 	if len(rest) == 0 {
-		log.Fatal("usage: kwik ctl [-api url] [-secret tok] <status|conns|kill <id>|logs|reload|select <group> <member>|gateway [on|off]|metrics|probe <outbound>>")
+		log.Fatal("usage: kwik ctl [-api url] [-secret tok] <status|mode [name]|conns|kill <id>|logs|reload|select <group> <member>|gateway [on|off]|metrics|probe <outbound>>")
 	}
 
 	client := &http.Client{Timeout: 12 * time.Second}
@@ -65,6 +65,12 @@ func runCtlCommand(args []string) {
 	switch action {
 	case "status", "health":
 		data, code, err = apiRequest(client, http.MethodGet, base+"/health", *secret, nil)
+	case "mode":
+		if len(rest) == 1 {
+			data, code, err = apiRequest(client, http.MethodGet, base+"/mode", *secret, nil)
+		} else {
+			data, code, err = apiRequest(client, http.MethodPost, base+"/mode", *secret, map[string]string{"mode": rest[1]})
+		}
 	case "conns", "connections":
 		data, code, err = apiRequest(client, http.MethodGet, base+"/connections", *secret, nil)
 	case "kill":

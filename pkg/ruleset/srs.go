@@ -52,11 +52,12 @@ const (
 
 // MatchMeta describes a connection/packet to match against rules and rule-sets.
 type MatchMeta struct {
-	Host     string
-	IP       netip.Addr
-	Port     uint16
-	Network  string // "tcp" or "udp"
-	Protocol string // "tls", "http", "quic", etc.
+	Host         string
+	IP           netip.Addr
+	Port         uint16
+	Network      string // "tcp" or "udp"
+	Protocol     string // "tls", "http", "quic", etc.
+	OutboundMode string // active global outbound mode (e.g. "rule", "global", "direct", custom)
 }
 
 // Stats summarizes the compiled contents of a RuleSet.

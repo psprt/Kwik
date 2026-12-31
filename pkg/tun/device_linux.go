@@ -7,13 +7,18 @@ import (
 	"os"
 	"os/exec"
 	"strconv"
+	"strings"
 	"unsafe"
 
 	"golang.org/x/sys/unix"
 )
 
-const iffNoPI = 0x1000
-const iffTUN = 0x0001
+const (
+	iffNoPI    = 0x1000
+	iffTUN     = 0x0001
+	iffVNetHdr = 0x4000
+	vnetHdrLen = 10
+)
 
 type linuxIfreq struct {
 	name  [unix.IFNAMSIZ]byte
@@ -21,10 +26,29 @@ type linuxIfreq struct {
 	pad   [22]byte
 }
 
+// LinuxTUNOptions configures Linux /dev/net/tun creation.
+type LinuxTUNOptions struct {
+	Name    string
+	MTU     int
+	VNetHdr bool // Enable virtio_net_hdr framing (GSO/GRO fast path); falls back automatically if unsupported
+}
+
+// LinuxRouteOptions configures interface addressing and policy-routing table exclusion.
+type LinuxRouteOptions struct {
+	Name         string
+	CIDR         string
+	MTU          int
+	AutoRoute    bool
+	RoutingMark  uint32
+	RouteTable   int
+	ExcludeCIDRs []string
+}
+
 type linuxTUN struct {
-	file *os.File
-	name string
-	mtu  int
+	file    *os.File
+	name    string
+	mtu     int
+	vnetHdr bool
 }
 
 // OpenTUN creates or attaches a Layer-3 TUN interface on Linux via /dev/net/tun.
@@ -38,11 +62,17 @@ func ConfigureInterface(name, cidr string, mtu int, autoRoute bool) error {
 }
 
 // OpenLinuxTUN creates or attaches a Layer-3 Linux TUN device via /dev/net/tun (IFF_TUN|IFF_NO_PI).
-// Requires CAP_NET_ADMIN (or root) on Linux.
 func OpenLinuxTUN(name string, mtu int) (PacketDevice, error) {
+	return OpenLinuxTUNWithOptions(LinuxTUNOptions{Name: name, MTU: mtu})
+}
+
+// OpenLinuxTUNWithOptions opens a Linux TUN device with optional IFF_VNET_HDR framing.
+func OpenLinuxTUNWithOptions(opts LinuxTUNOptions) (PacketDevice, error) {
+	name := opts.Name
 	if name == "" {
 		name = "kwik0"
 	}
+	mtu := opts.MTU
 	if mtu <= 0 {
 		mtu = 1500
 	}
@@ -50,42 +80,117 @@ func OpenLinuxTUN(name string, mtu int) (PacketDevice, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open /dev/net/tun: %w", err)
 	}
+	useVNet := false
+	flags := uint16(iffTUN | iffNoPI)
 	var ifr linuxIfreq
 	copy(ifr.name[:], name)
-	ifr.flags = iffTUN | iffNoPI
-
-	_, _, errno := unix.Syscall(unix.SYS_IOCTL, uintptr(fd), uintptr(unix.TUNSETIFF), uintptr(unsafe.Pointer(&ifr)))
-	if errno != 0 {
-		_ = unix.Close(fd)
-		return nil, fmt.Errorf("ioctl TUNSETIFF %q: %w", name, errno)
+	if opts.VNetHdr {
+		ifr.flags = flags | iffVNetHdr
+		if _, _, errno := unix.Syscall(unix.SYS_IOCTL, uintptr(fd), uintptr(unix.TUNSETIFF), uintptr(unsafe.Pointer(&ifr))); errno == 0 {
+			useVNet = true
+		} else {
+			// Fall back cleanly to standard L3 TUN framing if kernel lacks vnet_hdr support.
+			ifr = linuxIfreq{}
+			copy(ifr.name[:], name)
+			ifr.flags = flags
+			if _, _, errno2 := unix.Syscall(unix.SYS_IOCTL, uintptr(fd), uintptr(unix.TUNSETIFF), uintptr(unsafe.Pointer(&ifr))); errno2 != 0 {
+				_ = unix.Close(fd)
+				return nil, fmt.Errorf("ioctl TUNSETIFF %q: %w", name, errno2)
+			}
+		}
+	} else {
+		ifr.flags = flags
+		if _, _, errno := unix.Syscall(unix.SYS_IOCTL, uintptr(fd), uintptr(unix.TUNSETIFF), uintptr(unsafe.Pointer(&ifr))); errno != 0 {
+			_ = unix.Close(fd)
+			return nil, fmt.Errorf("ioctl TUNSETIFF %q: %w", name, errno)
+		}
 	}
 	actualName := unix.ByteSliceToString(ifr.name[:])
 	f := os.NewFile(uintptr(fd), "/dev/net/tun")
-	return &linuxTUN{file: f, name: actualName, mtu: mtu}, nil
+	return &linuxTUN{file: f, name: actualName, mtu: mtu, vnetHdr: useVNet}, nil
 }
 
-func (t *linuxTUN) Name() string                      { return t.name }
-func (t *linuxTUN) MTU() int                          { return t.mtu }
-func (t *linuxTUN) ReadPacket(buf []byte) (int, error) { return t.file.Read(buf) }
-func (t *linuxTUN) WritePacket(pkt []byte) (int, error) { return t.file.Write(pkt) }
-func (t *linuxTUN) Close() error                      { return t.file.Close() }
+func (t *linuxTUN) Name() string { return t.name }
+func (t *linuxTUN) MTU() int     { return t.mtu }
+func (t *linuxTUN) ReadPacket(buf []byte) (int, error) {
+	if !t.vnetHdr {
+		return t.file.Read(buf)
+	}
+	tmp := make([]byte, len(buf)+vnetHdrLen)
+	n, err := t.file.Read(tmp)
+	if err != nil {
+		return 0, err
+	}
+	if n <= vnetHdrLen {
+		return 0, nil
+	}
+	return copy(buf, tmp[vnetHdrLen:n]), nil
+}
+func (t *linuxTUN) WritePacket(pkt []byte) (int, error) {
+	if !t.vnetHdr {
+		return t.file.Write(pkt)
+	}
+	tmp := make([]byte, vnetHdrLen+len(pkt))
+	copy(tmp[vnetHdrLen:], pkt)
+	n, err := t.file.Write(tmp)
+	if err != nil {
+		return 0, err
+	}
+	if n <= vnetHdrLen {
+		return 0, nil
+	}
+	return n - vnetHdrLen, nil
+}
+func (t *linuxTUN) Close() error { return t.file.Close() }
 
-// ConfigureLinuxInterface configures IPv4 address, MTU, link state, and optional routes via `ip`.
-// Requires CAP_NET_ADMIN.
+// ConfigureLinuxInterface configures IPv4 address, MTU, link state, and optional split /1 routes.
 func ConfigureLinuxInterface(name, cidr string, mtu int, autoRoute bool) error {
+	return ConfigureLinuxRoutes(LinuxRouteOptions{
+		Name:      name,
+		CIDR:      cidr,
+		MTU:       mtu,
+		AutoRoute: autoRoute,
+	})
+}
+
+// ConfigureLinuxRoutes configures addressing and either policy-routing table exclusion
+// (when RoutingMark or RouteTable is specified) or legacy split /1 default routes.
+func ConfigureLinuxRoutes(opts LinuxRouteOptions) error {
+	mtu := opts.MTU
 	if mtu <= 0 {
 		mtu = 1500
 	}
 	cmds := [][]string{
-		{"ip", "addr", "replace", cidr, "dev", name},
-		{"ip", "link", "set", "dev", name, "mtu", strconv.Itoa(mtu), "up"},
+		{"ip", "addr", "replace", opts.CIDR, "dev", opts.Name},
+		{"ip", "link", "set", "dev", opts.Name, "mtu", strconv.Itoa(mtu), "up"},
 	}
-	if autoRoute {
-		// Split default route into two /1 routes to avoid overwriting the host's default route.
-		cmds = append(cmds,
-			[]string{"ip", "route", "replace", "0.0.0.0/1", "dev", name},
-			[]string{"ip", "route", "replace", "128.0.0.0/1", "dev", name},
-		)
+	if opts.AutoRoute {
+		if opts.RouteTable > 0 || opts.RoutingMark > 0 {
+			table := opts.RouteTable
+			if table == 0 {
+				table = 200
+			}
+			tableStr := strconv.Itoa(table)
+			cmds = append(cmds,
+				[]string{"ip", "route", "replace", "default", "dev", opts.Name, "table", tableStr},
+			)
+			for _, cidr := range opts.ExcludeCIDRs {
+				c := strings.TrimSpace(cidr)
+				if c != "" {
+					cmds = append(cmds, []string{"ip", "rule", "add", "to", c, "lookup", "main", "priority", "9000"})
+				}
+			}
+			if opts.RoutingMark > 0 {
+				cmds = append(cmds, []string{"ip", "rule", "add", "not", "fwmark", fmt.Sprintf("0x%x", opts.RoutingMark), "lookup", tableStr, "priority", "10000"})
+			} else {
+				cmds = append(cmds, []string{"ip", "rule", "add", "lookup", tableStr, "priority", "10000"})
+			}
+		} else {
+			cmds = append(cmds,
+				[]string{"ip", "route", "replace", "0.0.0.0/1", "dev", opts.Name},
+				[]string{"ip", "route", "replace", "128.0.0.0/1", "dev", opts.Name},
+			)
+		}
 	}
 	for _, args := range cmds {
 		cmd := exec.Command(args[0], args[1:]...)

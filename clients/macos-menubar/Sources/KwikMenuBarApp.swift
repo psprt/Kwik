@@ -57,7 +57,7 @@ struct KwikMenuBarApp: App {
     @StateObject private var model = KwikAPIModel()
 
     var body: some Scene {
-        MenuBarExtra("Kwik", systemImage: "network") {
+        MenuBarExtra("Kwik", systemImage: "hexagon") {
             VStack(alignment: .leading, spacing: 10) {
                 Text(model.status?.ok == true
                      ? "\(model.t("已连接", "Connected")) · \(model.status?.version ?? "")"

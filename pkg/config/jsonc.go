@@ -17,6 +17,7 @@ type Config struct {
 	APIAuthSecret string              `json:"api_secret,omitempty"`    // optional bearer/header secret protecting control API
 	Gateway       *GatewayConfig      `json:"gateway,omitempty"`       // optional LAN gateway mode (DNS + routed proxy)
 	AgentSandbox  *AgentSandboxConfig `json:"agent_sandbox,omitempty"` // isolated proxy inbound for local AI agents
+	EBPF          *EBPFConfig         `json:"ebpf,omitempty"`          // optional Linux eBPF tc/cgroup fast-path probe/config
 	DNS           *DNSConfig          `json:"dns,omitempty"`
 	Kwikr         *KwikrConfig        `json:"kwikr,omitempty"`
 	Inbounds      []Inbound           `json:"inbounds"`
@@ -24,13 +25,35 @@ type Config struct {
 	Route         Route               `json:"route"`
 }
 
+// DHCPConfig configures an optional pure-Go DHCPv4 server for Desktop Gateway Mode.
+type DHCPConfig struct {
+	Enabled    bool   `json:"enabled"`
+	Interface  string `json:"interface,omitempty"`
+	Listen     string `json:"listen,omitempty"`      // defaults to ":67"
+	RangeStart string `json:"range_start,omitempty"` // e.g. "192.168.100.100"
+	RangeEnd   string `json:"range_end,omitempty"`   // e.g. "192.168.100.200"
+	SubnetMask string `json:"subnet_mask,omitempty"` // defaults to "255.255.255.0"
+	GatewayIP  string `json:"gateway_ip,omitempty"`  // router option (opt 3)
+	DNSIP      string `json:"dns_ip,omitempty"`      // DNS option (opt 6)
+	LeaseSec   uint32 `json:"lease_sec,omitempty"`   // defaults to 3600
+}
+
+// EBPFConfig configures optional Linux eBPF tc/cgroup direct-bypass fast path (kernel 5.8+ with BTF).
+// On older kernels (e.g. OpenWrt 21 kernel 5.4), Kwik gracefully falls back to iptables/nftables.
+type EBPFConfig struct {
+	Enabled      bool   `json:"enabled"`
+	Interface    string `json:"interface,omitempty"`
+	BypassDirect bool   `json:"bypass_direct,omitempty"`
+}
+
 // GatewayConfig enables LAN Gateway Mode (serving DNS on the LAN + forwarding routed traffic).
 type GatewayConfig struct {
-	Enabled      bool   `json:"enabled"`
-	DNSListen    string `json:"dns_listen,omitempty"`    // defaults to ":1053" when enabled
-	AllowLAN     bool   `json:"allow_lan,omitempty"`
-	HijackDNS    bool   `json:"hijack_dns,omitempty"`
-	LANInterface string `json:"lan_interface,omitempty"`
+	Enabled      bool        `json:"enabled"`
+	DNSListen    string      `json:"dns_listen,omitempty"` // defaults to ":1053" when enabled
+	AllowLAN     bool        `json:"allow_lan,omitempty"`
+	HijackDNS    bool        `json:"hijack_dns,omitempty"`
+	LANInterface string      `json:"lan_interface,omitempty"`
+	DHCP         *DHCPConfig `json:"dhcp,omitempty"`
 }
 
 // AgentSandboxConfig runs an isolated mixed proxy inbound for local AI agents (e.g. Claude Code / MCP).
@@ -155,12 +178,20 @@ type Inbound struct {
 	Reality   RealityConfig `json:"reality,omitempty"`
 
 	// TUN-specific options (type == "tun")
-	InterfaceName string `json:"interface_name,omitempty"` // defaults to "kwik0"
-	Inet4Address  string `json:"inet4_address,omitempty"`  // defaults to "172.24.0.1/30"
-	MTU           int    `json:"mtu,omitempty"`            // defaults to 1500
-	AutoRoute     bool   `json:"auto_route,omitempty"`
-	StrictRoute   bool   `json:"strict_route,omitempty"`
-	Sniff         bool   `json:"sniff,omitempty"`
+	InterfaceName string   `json:"interface_name,omitempty"` // defaults to "kwik0"
+	Inet4Address  string   `json:"inet4_address,omitempty"`  // defaults to "172.24.0.1/30"
+	MTU           int      `json:"mtu,omitempty"`            // defaults to 1500
+	AutoRoute     bool     `json:"auto_route,omitempty"`
+	StrictRoute   bool     `json:"strict_route,omitempty"`
+	Sniff         bool     `json:"sniff,omitempty"`
+	VNetHdr       bool     `json:"vnet_hdr,omitempty"`      // Linux IFF_VNET_HDR (GSO/GRO framing)
+	RouteTable    int      `json:"route_table,omitempty"`   // Linux policy-routing table ID (e.g. 200)
+	ExcludeCIDRs  []string `json:"exclude_cidrs,omitempty"` // CIDRs excluded from auto_route/auto_firewall
+
+	// Transparent proxy options (type == "redirect" | "tproxy")
+	Network      string `json:"network,omitempty"`       // "tcp", "udp", or "both"
+	AutoFirewall string `json:"auto_firewall,omitempty"` // "", "auto", "nftables", "iptables", "none"
+	TProxyMark   uint32 `json:"tproxy_mark,omitempty"`   // Linux fwmark for TPROXY policy routing
 }
 
 // Outbound configures an upstream dialer or routing group:
@@ -195,6 +226,9 @@ type Outbound struct {
 
 // Route configures rule-based traffic dispatch and optional external rule-sets.
 type Route struct {
+	OutboundMode     string          `json:"outbound_mode,omitempty"`       // initial global mode: "rule" (default), "global", "direct", or custom
+	OutboundModes    []string        `json:"outbound_modes,omitempty"`      // optional extra custom modes shown in control plane
+	RoutingMark      uint32          `json:"routing_mark,omitempty"`        // Linux SO_MARK applied to outbound sockets to prevent routing loops
 	RuleSets         []RuleSetConfig `json:"rule_set,omitempty"`
 	Rules            []Rule          `json:"rules"`
 	Final            string          `json:"final"`
@@ -218,8 +252,9 @@ type Rule struct {
 	Mode          string   `json:"mode,omitempty"` // "and" or "or" (for logical rules)
 	Rules         []Rule   `json:"rules,omitempty"`
 	RuleSet       []string `json:"rule_set,omitempty"`
-	Network       []string `json:"network,omitempty"`  // "tcp", "udp"
-	Protocol      []string `json:"protocol,omitempty"` // "tls", "http", "quic"
+	Network       []string `json:"network,omitempty"`       // "tcp", "udp"
+	Protocol      []string `json:"protocol,omitempty"`      // "tls", "http", "quic"
+	OutboundMode  []string `json:"outbound_mode,omitempty"` // match active runtime outbound mode (e.g. ["rule"], ["home"])
 	Domain        []string `json:"domain,omitempty"`
 	DomainSuffix  []string `json:"domain_suffix,omitempty"`
 	DomainKeyword []string `json:"domain_keyword,omitempty"`
@@ -419,6 +454,22 @@ func (c *Config) Validate() error {
 			return fmt.Errorf("gateway.dns_listen invalid %q: expected host:port or :port", c.Gateway.DNSListen)
 		}
 	}
+	if c.Gateway != nil && c.Gateway.DHCP != nil && c.Gateway.DHCP.Enabled {
+		d := c.Gateway.DHCP
+		for _, pair := range []struct{ name, val string }{
+			{"range_start", d.RangeStart},
+			{"range_end", d.RangeEnd},
+			{"subnet_mask", d.SubnetMask},
+			{"gateway_ip", d.GatewayIP},
+			{"dns_ip", d.DNSIP},
+		} {
+			if pair.val != "" {
+				if addr, err := netip.ParseAddr(pair.val); err != nil || !addr.Is4() {
+					return fmt.Errorf("gateway.dhcp.%s invalid IPv4 %q", pair.name, pair.val)
+				}
+			}
+		}
+	}
 
 	outTags := make(map[string]bool)
 	for i, o := range c.Outbounds {
@@ -537,6 +588,22 @@ func (c *Config) Validate() error {
 		}
 		switch in.Type {
 		case "mixed":
+		case "redirect", "tproxy":
+			switch strings.ToLower(in.Network) {
+			case "", "tcp", "udp", "both":
+			default:
+				return fmt.Errorf("inbound %q (%s): invalid network %q (expected tcp, udp, or both)", in.Tag, in.Type, in.Network)
+			}
+			switch strings.ToLower(in.AutoFirewall) {
+			case "", "auto", "nftables", "iptables", "none":
+			default:
+				return fmt.Errorf("inbound %q (%s): invalid auto_firewall %q", in.Tag, in.Type, in.AutoFirewall)
+			}
+			for _, cidr := range in.ExcludeCIDRs {
+				if _, err := netip.ParsePrefix(cidr); err != nil {
+					return fmt.Errorf("inbound %q (%s): invalid exclude_cidr %q: %w", in.Tag, in.Type, cidr, err)
+				}
+			}
 		case "tun":
 			if in.Inet4Address != "" {
 				if _, err := netip.ParsePrefix(in.Inet4Address); err != nil {
@@ -545,6 +612,11 @@ func (c *Config) Validate() error {
 			}
 			if in.MTU < 0 || in.MTU > 65535 {
 				return fmt.Errorf("inbound %q (tun): invalid mtu %d", in.Tag, in.MTU)
+			}
+			for _, cidr := range in.ExcludeCIDRs {
+				if _, err := netip.ParsePrefix(cidr); err != nil {
+					return fmt.Errorf("inbound %q (tun): invalid exclude_cidr %q: %w", in.Tag, cidr, err)
+				}
 			}
 		case "kpp":
 			if in.PSK == "" {

@@ -7,6 +7,7 @@ import (
 
 	"github.com/psprt/kwik/pkg/config"
 	"github.com/psprt/kwik/pkg/dns"
+	"github.com/psprt/kwik/pkg/gateway"
 	"github.com/psprt/kwik/pkg/ruleset"
 )
 
@@ -95,6 +96,38 @@ func (e *Engine) startGateway(gc *config.GatewayConfig) (string, error) {
 	e.closers = append(e.closers, pc)
 	e.mu.Unlock()
 	e.gatewayActive.Store(true)
+	if gc.DHCP != nil && gc.DHCP.Enabled {
+		var opts gateway.DHCPOptions
+		opts.Listen = gc.DHCP.Listen
+		opts.LeaseSec = gc.DHCP.LeaseSec
+		if gc.DHCP.RangeStart != "" {
+			opts.RangeStart, _ = netip.ParseAddr(gc.DHCP.RangeStart)
+		}
+		if gc.DHCP.RangeEnd != "" {
+			opts.RangeEnd, _ = netip.ParseAddr(gc.DHCP.RangeEnd)
+		}
+		if gc.DHCP.SubnetMask != "" {
+			opts.SubnetMask, _ = netip.ParseAddr(gc.DHCP.SubnetMask)
+		}
+		if gc.DHCP.GatewayIP != "" {
+			opts.GatewayIP, _ = netip.ParseAddr(gc.DHCP.GatewayIP)
+		}
+		if gc.DHCP.DNSIP != "" {
+			opts.DNSIP, _ = netip.ParseAddr(gc.DHCP.DNSIP)
+		}
+		ds, derr := gateway.NewDHCPServer(opts)
+		if derr != nil {
+			log.Printf("[kwik] warning: gateway dhcp init failed: %v", derr)
+		} else if daddr, serr := ds.Start(); serr != nil {
+			log.Printf("[kwik] warning: gateway dhcp listen failed: %v", serr)
+		} else {
+			e.mu.Lock()
+			e.dhcpSrv = ds
+			e.closers = append(e.closers, ds)
+			e.mu.Unlock()
+			log.Printf("[kwik] gateway mode DHCPv4 listening on udp://%s", daddr)
+		}
+	}
 	log.Printf("[kwik] gateway mode DNS listening on udp://%s (allow_lan=%v hijack_dns=%v)", pc.LocalAddr().String(), gc.AllowLAN, gc.HijackDNS)
 	return "udp://" + pc.LocalAddr().String(), nil
 }

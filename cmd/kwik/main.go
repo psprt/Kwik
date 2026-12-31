@@ -25,7 +25,7 @@ import (
 	"github.com/psprt/kwik/pkg/transport"
 )
 
-const version = "0.6.1-alpha.2 (KPP/1 + Multi-Protocol + Cross-Platform TUN + SRS + KTP/1 Suite + MCP + Sandbox)"
+const version = "0.6.1-alpha.3 (KPP/1 + Multi-Protocol + Cross-Platform TUN + SRS + KTP/1 Suite + MCP + Sandbox)"
 
 func main() {
 	if len(os.Args) < 2 {
@@ -255,6 +255,8 @@ func main() {
 		runCtlCommand(os.Args[2:])
 	case "top":
 		runTopCommand(os.Args[2:])
+	case "bench":
+		runBenchCommand(os.Args[2:])
 	case "run":
 		fs := flag.NewFlagSet("run", flag.ExitOnError)
 		cfgPath := fs.String("c", "", "path to JSONC config file")
@@ -333,8 +335,9 @@ func runEngine(cfg *config.Config, cfgPath string) {
 func printUsage() {
 	fmt.Println("Usage: kwik <command> [options]")
 	fmt.Println("  run -c <config.jsonc>          Start Kwik client or server (SIGHUP reloads rules)")
-	fmt.Println("  ctl [-api url] <action>        Live control (status, conns, kill, logs, reload, select, gateway, metrics, probe)")
+	fmt.Println("  ctl [-api url] <action>        Live control (status, mode, conns, kill, logs, reload, select, gateway, metrics, probe)")
 	fmt.Println("  top [-api url] [-interval 1s]  Live terminal traffic & connection monitor")
+	fmt.Println("  bench [-mb 32]                 Run local loopback throughput benchmark (splice TCP & TUN)")
 	fmt.Println("  test (-c cfg | -u uri) [opts]  Probe outbound latency/IP or test route match")
 	fmt.Println("  quick -u <uri> [-l addr]       Start local mixed proxy straight from a node URI (default :10810)")
 	fmt.Println("  import-uri [-listen addr] <uri> Convert a node URI into JSONC client config")

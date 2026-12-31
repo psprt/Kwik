@@ -22,6 +22,7 @@ type compiledRule struct {
 	ruleSetTags   []string
 	networks      map[string]bool
 	protocols     map[string]bool
+	outboundModes map[string]bool
 	domainMatcher *ruleset.SuccinctDomainMatcher
 	keywords      []string
 	regexes       []*regexp.Regexp
@@ -112,6 +113,15 @@ func compileRule(r config.Rule, sets map[string]*ruleset.RuleSet) (compiledRule,
 			cr.protocols[strings.ToLower(p)] = true
 		}
 	}
+	if len(r.OutboundMode) > 0 {
+		cr.outboundModes = make(map[string]bool, len(r.OutboundMode))
+		for _, m := range r.OutboundMode {
+			m = strings.ToLower(strings.TrimSpace(m))
+			if m != "" {
+				cr.outboundModes[m] = true
+			}
+		}
+	}
 	if len(r.Domain) > 0 || len(r.DomainSuffix) > 0 {
 		cr.domainMatcher = ruleset.NewSuccinctDomainMatcher(r.Domain, r.DomainSuffix)
 	}
@@ -182,6 +192,9 @@ func buildRuleSummary(r config.Rule) string {
 	}
 	if len(r.Protocol) > 0 {
 		parts = append(parts, "proto="+strings.Join(r.Protocol, ","))
+	}
+	if len(r.OutboundMode) > 0 {
+		parts = append(parts, "outbound_mode="+strings.Join(r.OutboundMode, ","))
 	}
 	if len(r.Port) > 0 {
 		parts = append(parts, fmt.Sprintf("port(%d)", len(r.Port)))
@@ -256,6 +269,12 @@ func (cr *compiledRule) matchDefaultDetail(meta ruleset.MatchMeta) (bool, string
 	if len(cr.protocols) > 0 {
 		hasAny = true
 		if meta.Protocol == "" || !cr.protocols[meta.Protocol] {
+			return false, ""
+		}
+	}
+	if len(cr.outboundModes) > 0 {
+		hasAny = true
+		if meta.OutboundMode == "" || !cr.outboundModes[meta.OutboundMode] {
 			return false, ""
 		}
 	}
@@ -370,6 +389,7 @@ func (rt *Router) ExplainMeta(meta ruleset.MatchMeta) ExplainResult {
 	meta.Host = strings.ToLower(strings.TrimSuffix(meta.Host, "."))
 	meta.Network = strings.ToLower(meta.Network)
 	meta.Protocol = strings.ToLower(meta.Protocol)
+	meta.OutboundMode = strings.ToLower(strings.TrimSpace(meta.OutboundMode))
 	if !meta.IP.IsValid() && meta.Host != "" {
 		if parsed, err := netip.ParseAddr(meta.Host); err == nil {
 			meta.IP = parsed

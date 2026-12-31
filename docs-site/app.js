@@ -15,7 +15,7 @@ const UI_TEXT = {
     copy: '复制',
     copied: '已复制',
     noMatch: '无匹配条目',
-    footLeft: '<strong>Kwik</strong> · v0.6.1-alpha.2 · Technical Reference Manual',
+    footLeft: '<strong>Kwik</strong> · v0.6.1-alpha.3 · Technical Reference Manual',
     footRight: 'MIT License · Pre-release 0.x',
     switchTo: 'EN'
   },
@@ -26,7 +26,7 @@ const UI_TEXT = {
     copy: 'Copy',
     copied: 'Copied',
     noMatch: 'No matching entries',
-    footLeft: '<strong>Kwik</strong> · v0.6.1-alpha.2 · Technical Reference Manual',
+    footLeft: '<strong>Kwik</strong> · v0.6.1-alpha.3 · Technical Reference Manual',
     footRight: 'MIT License · Pre-release 0.x',
     switchTo: '中文'
   }
@@ -91,7 +91,7 @@ const HERO_SVG = `
   <circle cx="20" cy="22" r="3" fill="var(--line-strong)"/>
   <circle cx="31" cy="22" r="3" fill="var(--line-strong)"/>
   <circle cx="42" cy="22" r="3" fill="var(--line-strong)"/>
-  <text x="56" y="25.5" font-family="ui-monospace,Consolas,monospace" font-size="9.5" fill="var(--muted)">kwik v0.6.1-alpha.2 · data / control plane</text>
+  <text x="56" y="25.5" font-family="ui-monospace,Consolas,monospace" font-size="9.5" fill="var(--muted)">kwik v0.6.1-alpha.3 · data / control plane</text>
 
   <rect x="18" y="56" width="90" height="30" rx="7" fill="var(--surface)" stroke="var(--line)"/>
   <text x="63" y="74.5" text-anchor="middle" font-family="ui-monospace,Consolas,monospace" font-size="8.2" font-weight="600" fill="var(--ink)">mixed :10810</text>
@@ -126,12 +126,12 @@ function getPages(lang) {
       isHome: true,
       title: zh ? '概览与架构' : 'Overview & Architecture',
       lead: zh
-        ? 'Kwik v0.6.1-alpha.2 技术参考手册：基于纯 Go（CGO_ENABLED=0）的自托管网络工作台、可观测性网关、AI Agent 出口沙箱与 KTP/1 远程访问内核。'
-        : 'Kwik v0.6.1-alpha.2 technical reference manual: pure-Go (CGO_ENABLED=0) self-hosted network workbench, observability gateway, AI agent egress sandbox, and KTP/1 remote access kernel.',
+        ? 'Kwik v0.6.1-alpha.3 技术参考手册：基于纯 Go（CGO_ENABLED=0）的自托管网络工作台、可观测性网关、AI Agent 出口沙箱与 KTP/1 远程访问内核。'
+        : 'Kwik v0.6.1-alpha.3 technical reference manual: pure-Go (CGO_ENABLED=0) self-hosted network workbench, observability gateway, AI agent egress sandbox, and KTP/1 remote access kernel.',
       html: `
         <div class="hero-card">
           <div>
-            <div class="hero-eyebrow">REFERENCE MANUAL · V0.6.1-ALPHA.2</div>
+            <div class="hero-eyebrow">REFERENCE MANUAL · V0.6.1-ALPHA.3</div>
             <div class="hero-title-row">
               <img src="icon.svg" alt="Kwik logo" width="38" height="38" style="border-radius:10px;display:block;box-shadow:0 2px 8px rgba(0,0,0,0.16);" />
               <h1>Kwik</h1>
@@ -185,7 +185,7 @@ function getPages(lang) {
         ? '命令行核心、桌面 GUI 与 Android APK 独立分发，所有二进制均附带 SHA-256 校验清单。'
         : 'CLI core binaries, Desktop GUI bundles, and the Android APK ship as distinct release assets verified by SHA-256 checksums.',
       html: `
-        <h2>${zh ? '发布产物（v0.6.1-alpha.2）' : 'Release Assets (v0.6.1-alpha.2)'}</h2>
+        <h2>${zh ? '发布产物（v0.6.1-alpha.3）' : 'Release Assets (v0.6.1-alpha.3)'}</h2>
         <div class="table-card"><table>
           <thead><tr><th>${zh ? '分类' : 'Track'}</th><th>${zh ? '文件名' : 'Assets'}</th><th>${zh ? '规格说明' : 'Details'}</th></tr></thead>
           <tbody>
@@ -248,11 +248,12 @@ function getPages(lang) {
           ['api_secret', 'string', OPT('""'), zh ? '控制 API 鉴权密钥（常量时间比对 <code>X-Kwik-Secret</code>、<code>Authorization: Bearer</code> 或 <code>?secret=</code>）。' : 'Optional control API secret verified in constant time via <code>X-Kwik-Secret</code>, <code>Bearer</code>, or <code>?secret=</code>.'],
           ['gateway', 'GatewayConfig', OPT('disabled'), zh ? '局域网网关模式配置，见下表。' : 'LAN Gateway Mode configuration (see below).'],
           ['agent_sandbox', 'object', OPT('disabled'), zh ? '隔离混合代理入站，见 <a href="#inbounds">Inbounds</a>。' : 'Isolated agent egress proxy (see <a href="#inbounds">Inbounds</a>).'],
+          ['ebpf', 'EBPFConfig', OPT('disabled'), zh ? '可选 Linux 5.8+ eBPF BTF/tc 直连快路径探测（旧内核自动回退 <code>iptables/nftables</code>）。' : 'Optional Linux 5.8+ eBPF BTF/tc fast-path probe (gracefully falls back on older kernels).'],
           ['dns', 'DNSConfig', OPT('auto'), zh ? '静态 hosts 与 Fake-IP DNS 配置，见 <a href="#dns">DNS</a>。' : 'Static hosts &amp; Fake-IP DNS config (see <a href="#dns">DNS</a>).'],
           ['kwikr', 'KwikrConfig', OPT('disabled'), zh ? '内嵌 KTP/1 子系统配置，见 <a href="#ktp">KTP/1</a>。' : 'Embedded KTP/1 subsystem config (see <a href="#ktp">KTP/1</a>).'],
-          ['inbounds', 'Inbound[]', REQ, zh ? '入站监听或 TUN 列表；<code>tag</code> 必须全局唯一。' : 'Inbounds list; <code>tag</code> must be unique.'],
+          ['inbounds', 'Inbound[]', REQ, zh ? '入站监听列表（<code>mixed</code> / <code>tun</code> / <code>redirect</code> / <code>tproxy</code> / <code>kpp</code>）；<code>tag</code> 唯一。' : 'Inbounds list (<code>mixed</code>, <code>tun</code>, <code>redirect</code>, <code>tproxy</code>, <code>kpp</code>); unique <code>tag</code>.'],
           ['outbounds', 'Outbound[]', REQ, zh ? '出站或策略组列表；<code>tag</code> 必须全局唯一。' : 'Outbounds/groups list; <code>tag</code> must be unique.'],
-          ['route', 'Route', REQ, zh ? '规则集、规则数组、兜底出站与热重载策略。' : 'Rule-sets, ordered rules, <code>final</code> tag, and reload policy.']
+          ['route', 'Route', REQ, zh ? '全局出站模式（<code>outbound_mode</code> / <code>outbound_modes</code>）、<code>routing_mark</code>、规则集、规则与热重载。' : 'Global outbound modes (<code>outbound_mode</code> / <code>outbound_modes</code>), <code>routing_mark</code>, rules, and reload policy.']
         ], lang)}
 
         <h2>${zh ? 'gateway 对象字段' : 'gateway Object Fields'}</h2>
@@ -261,7 +262,8 @@ function getPages(lang) {
           ['dns_listen', 'string', OPT('":1053"'), zh ? 'UDP DNS 监听地址（需含 <code>:port</code>）。' : 'UDP DNS listener address (<code>host:port</code> or <code>:port</code>).'],
           ['allow_lan', 'bool', OPT('false'), zh ? '允许局域网客户端接入标记。' : 'Allow LAN client flag.'],
           ['hijack_dns', 'bool', OPT('false'), zh ? 'DNS 劫持策略标记。' : 'DNS hijack policy flag.'],
-          ['lan_interface', 'string', OPT('""'), zh ? '绑定的局域网网卡名（可选）。' : 'Optional LAN interface name.']
+          ['lan_interface', 'string', OPT('""'), zh ? '绑定的局域网网卡名（可选）。' : 'Optional LAN interface name.'],
+          ['dhcp', 'DHCPConfig', OPT('disabled'), zh ? '可选纯 Go RFC 2131 DHCPv4 服务（桌面旁路由使用；OpenWrt 保持关闭以免冲突 <code>dnsmasq</code>）。' : 'Optional pure-Go RFC 2131 DHCPv4 server (leave disabled on OpenWrt routers using <code>dnsmasq</code>).']
         ], lang)}
 
         <h2>${zh ? 'Validate() 校验约束' : 'Validate() Invariants'}</h2>
@@ -282,7 +284,7 @@ function getPages(lang) {
         <h2>${zh ? '公共字段' : 'Common Fields'}</h2>
         ${fieldTable([
           ['tag', 'string', REQ, zh ? '入站唯一标识符。' : 'Unique inbound tag.'],
-          ['type', 'string', REQ, '<code>"mixed"</code>, <code>"tun"</code>, or <code>"kpp"</code>.'],
+          ['type', 'string', REQ, '<code>"mixed"</code>, <code>"tun"</code>, <code>"redirect"</code>, <code>"tproxy"</code>, or <code>"kpp"</code>.'],
           ['listen', 'string', zh ? '除 tun 外必填' : 'req except tun', zh ? 'TCP/UDP 监听地址（<code>host:port</code> 或 <code>:port</code>）。' : 'Listen address (<code>host:port</code> or <code>:port</code>).']
         ], lang)}
 
@@ -295,11 +297,24 @@ function getPages(lang) {
           ['interface_name', 'string', OPT('"kwik0"'), zh ? '虚拟网卡名称。' : 'TUN interface name.'],
           ['inet4_address', 'string', OPT('"172.24.0.1/30"'), zh ? '网卡 IPv4 CIDR 地址。' : 'Interface IPv4 CIDR.'],
           ['mtu', 'int', OPT('1500'), zh ? '有效范围 <code>0..65535</code>（<code>0</code> 使用默认 1500）。' : 'Range <code>0..65535</code> (<code>0</code> defaults to 1500).'],
-          ['auto_route', 'bool', OPT('false'), zh ? '自动配置分流默认路由（Linux 需 <code>CAP_NET_ADMIN</code>，macOS 需 <code>root</code>，Windows 需管理员与 <code>wintun.dll</code>）。' : 'Install split default routes automatically.'],
+          ['auto_route', 'bool', OPT('false'), zh ? '自动配置分流默认路由（指定 <code>route_table</code> / <code>routing_mark</code> 时走策略路由表排除，否则走 <code>/1</code>）。' : 'Install policy-routing table exclusion when <code>route_table</code>/<code>routing_mark</code> is set, else split <code>/1</code> routes.'],
+          ['vnet_hdr', 'bool', OPT('false'), zh ? 'Linux 可选 <code>IFF_VNET_HDR</code> 帧头（内核不支持时自动回退标准 L3 TUN）。' : 'Optional Linux <code>IFF_VNET_HDR</code> framing (auto-fallback if unsupported).'],
+          ['route_table', 'int', OPT('200'), zh ? 'Linux 策略路由表编号。' : 'Linux policy-routing table ID.'],
+          ['exclude_cidrs', 'string[]', OPT('[]'), zh ? '从 <code>auto_route</code> / <code>auto_firewall</code> 排除的 CIDR 列表。' : 'CIDRs bypassed from <code>auto_route</code> / <code>auto_firewall</code>.'],
           ['strict_route', 'bool', OPT('false'), zh ? '严格路由约束标志。' : 'Strict route enforcement flag.'],
           ['sniff', 'bool', OPT('false'), zh ? '启用 TLS ClientHello / HTTP Host / QUIC v1 Initial SNI 嗅探。' : 'Enable TLS/HTTP/QUIC SNI sniffing.']
         ], lang)}
-        <p>${zh ? '实时计数（<code>active_tcp</code>、<code>active_udp</code>、<code>dns_queries</code>、<code>ipv6_packets</code>、<code>dropped_ipv6</code>）通过 <code>GET /health</code> 与 <code>GET /metrics</code> 输出。' : 'Live counters (<code>active_tcp</code>, <code>active_udp</code>, <code>dns_queries</code>, <code>ipv6_packets</code>, <code>dropped_ipv6</code>) are exposed via <code>/health</code> and <code>/metrics</code>.'}</p>
+        <p>${zh ? '用户态 TCP 栈已支持 RFC 7323 窗口缩放（<code>WScale=6</code>，有效接收窗口 4 MiB）与 SACK Permitted 协商，并通过 <code>GET /health</code> / <code>GET /metrics</code> 暴露实时计数。' : 'The userspace TCP stack negotiates RFC 7323 Window Scaling (<code>WScale=6</code>, 4 MiB effective receive window) and SACK-Permitted, exposing counters via <code>/health</code> and <code>/metrics</code>.'}</p>
+
+        <h2>${zh ? '2b. redirect / tproxy — Linux 零拷贝透明代理' : '2b. redirect / tproxy — Linux Zero-Copy Transparent Proxy'}</h2>
+        <div class="spec-section-meta">pkg/inbound · pkg/fw · splice(2) · SO_MARK · nftables (OpenWrt 22+) · iptables (OpenWrt 21)</div>
+        ${fieldTable([
+          ['network', 'string', OPT('"both"'), zh ? '<code>"tcp"</code>、<code>"udp"</code> 或 <code>"both"</code>（<code>redirect</code> 为 TCP，<code>tproxy</code> 支持 TCP/UDP）。' : '<code>"tcp"</code>, <code>"udp"</code>, or <code>"both"</code>.'],
+          ['auto_firewall', 'string', OPT('"auto"'), zh ? '<code>"auto"</code>（现代 Linux/OpenWrt 22+ 走 <code>nftables</code>，OpenWrt 21 自动降级 <code>iptables</code>）、<code>"nftables"</code>、<code>"iptables"</code> 或 <code>"none"</code>；退出时自动清理规则。' : '<code>"auto"</code> (<code>nftables</code> on OpenWrt 22+, <code>iptables</code> fallback on OpenWrt 21), <code>"nftables"</code>, <code>"iptables"</code>, or <code>"none"</code>; cleaned up on shutdown.'],
+          ['tproxy_mark', 'uint32', OPT('1'), zh ? 'TPROXY 策略路由标记（配合 <code>route_table</code> 默认 100）。' : 'TPROXY fwmark for policy routing (default table 100).'],
+          ['route.routing_mark', 'uint32', OPT('0'), zh ? '应用到 Kwik 自身出站 socket 的 Linux <code>SO_MARK</code>，避免回环。' : 'Linux <code>SO_MARK</code> applied to outbound sockets to prevent routing loops.']
+        ], lang)}
+        ${code('jsonc', '{\n  "inbounds": [\n    { "tag": "tp-in", "type": "tproxy", "listen": "0.0.0.0:10813", "network": "both", "auto_firewall": "auto", "tproxy_mark": 1, "route_table": 100 }\n  ],\n  "route": { "outbound_mode": "rule", "outbound_modes": ["home-lab"], "routing_mark": 255, "rules": [], "final": "direct" }\n}')}
 
         <h2>3. kpp — ${zh ? 'KPP/1 服务端入站' : 'KPP/1 Server Inbound'}</h2>
         ${fieldTable([

@@ -22,6 +22,9 @@ import (
 
 	"github.com/psprt/kwik/pkg/config"
 	"github.com/psprt/kwik/pkg/dns"
+	"github.com/psprt/kwik/pkg/ebpf"
+	"github.com/psprt/kwik/pkg/fw"
+	"github.com/psprt/kwik/pkg/gateway"
 	"github.com/psprt/kwik/pkg/inbound"
 	"github.com/psprt/kwik/pkg/kpp"
 	"github.com/psprt/kwik/pkg/ktp"
@@ -92,9 +95,13 @@ type Engine struct {
 	dnsSrv        *dns.Server
 	tracker       *ConnTracker
 	ktpSrv        *ktp.Server
-	gatewayDNS    net.PacketConn
-	gatewayActive atomic.Bool
-	startedAt     time.Time
+	gatewayDNS         net.PacketConn
+	gatewayActive      atomic.Bool
+	dhcpSrv            *gateway.DHCPServer
+	ebpfMgr            *ebpf.Manager
+	fwManagers         []*fw.Manager
+	activeOutboundMode atomic.Value // string ("rule", "global", "direct", or custom)
+	startedAt          time.Time
 	reloadCount   atomic.Uint64
 	lastReloadAt  atomic.Value
 	lastReloadErr atomic.Value
@@ -132,6 +139,9 @@ func loadRuleSets(rcs []config.RuleSetConfig) (map[string]*ruleset.RuleSet, erro
 }
 
 func New(cfg *config.Config) (*Engine, error) {
+	if cfg.Route.RoutingMark > 0 {
+		outbound.SetDefaultRoutingMark(cfg.Route.RoutingMark)
+	}
 	sets, err := loadRuleSets(cfg.Route.RuleSets)
 	if err != nil {
 		return nil, err
@@ -302,6 +312,18 @@ func New(cfg *config.Config) (*Engine, error) {
 		outbounds: outs,
 		groups:    groups,
 	}
+	initMode := strings.TrimSpace(cfg.Route.OutboundMode)
+	if initMode == "" {
+		initMode = "rule"
+	}
+	eng.activeOutboundMode.Store(initMode)
+	if cfg.EBPF != nil && cfg.EBPF.Enabled {
+		eng.ebpfMgr = ebpf.NewManager(ebpf.Config{
+			Enabled:      cfg.EBPF.Enabled,
+			Interface:    cfg.EBPF.Interface,
+			BypassDirect: cfg.EBPF.BypassDirect,
+		})
+	}
 	eng.rt.Store(rt)
 	if dnsSrv != nil {
 		// Rebind ShouldFake closure to Engine.rt so hot-reloads take effect for Fake-IP DNS too.
@@ -367,6 +389,36 @@ func (e *Engine) Start() (map[string]string, error) {
 				return nil, err
 			}
 			bound[in.Tag] = addr
+		case "redirect":
+			srv := inbound.NewRedirectServer(in.Listen, e.dialTCPTarget)
+			addr, err := srv.Listen()
+			if err != nil {
+				_ = e.Close()
+				return nil, err
+			}
+			e.mu.Lock()
+			e.closers = append(e.closers, srv)
+			e.mu.Unlock()
+			log.Printf("[kwik] redirect inbound %q listening on %s", in.Tag, addr)
+			bound[in.Tag] = addr
+			if err := e.maybeApplyFirewall(in, addr, fw.ModeRedirect); err != nil {
+				log.Printf("[kwik] warning: redirect auto_firewall skipped: %v", err)
+			}
+		case "tproxy":
+			srv := inbound.NewTProxyServer(in.Listen, in.Network, e.dialTCPTarget, e.openUDP)
+			addr, err := srv.Listen()
+			if err != nil {
+				_ = e.Close()
+				return nil, err
+			}
+			e.mu.Lock()
+			e.closers = append(e.closers, srv)
+			e.mu.Unlock()
+			log.Printf("[kwik] tproxy inbound %q (%s) listening on %s", in.Tag, in.Network, addr)
+			bound[in.Tag] = addr
+			if err := e.maybeApplyFirewall(in, addr, fw.ModeTProxy); err != nil {
+				log.Printf("[kwik] warning: tproxy auto_firewall skipped: %v", err)
+			}
 		case "tun":
 			dev, err := tun.OpenTUN(in.InterfaceName, in.MTU)
 			if err != nil {
@@ -455,9 +507,140 @@ func (e *Engine) MatchRoute(host string, port uint16, network, protocol string) 
 	})
 }
 
+// OutboundMode returns the active runtime global outbound mode ("rule", "global", "direct", or custom).
+func (e *Engine) OutboundMode() string {
+	if v, ok := e.activeOutboundMode.Load().(string); ok && v != "" {
+		return v
+	}
+	return "rule"
+}
+
+// OutboundModes returns the ordered list of available outbound modes (built-in + configured + rule-referenced).
+func (e *Engine) OutboundModes() []string {
+	seen := make(map[string]bool)
+	var out []string
+	add := func(m string) {
+		m = strings.TrimSpace(m)
+		if m == "" {
+			return
+		}
+		k := strings.ToLower(m)
+		if seen[k] {
+			return
+		}
+		seen[k] = true
+		out = append(out, m)
+	}
+	for _, b := range []string{"rule", "global", "direct"} {
+		add(b)
+	}
+	for _, m := range e.cfg.Route.OutboundModes {
+		add(m)
+	}
+	for _, r := range e.cfg.Route.Rules {
+		for _, m := range r.OutboundMode {
+			add(m)
+		}
+	}
+	add(e.OutboundMode())
+	return out
+}
+
+// SetOutboundMode switches the active runtime outbound mode and broadcasts an SSE event.
+func (e *Engine) SetOutboundMode(mode string) error {
+	m := strings.TrimSpace(mode)
+	if m == "" {
+		return errors.New("outbound mode cannot be empty")
+	}
+	for _, cand := range e.OutboundModes() {
+		if strings.EqualFold(cand, m) {
+			m = cand
+			break
+		}
+	}
+	e.activeOutboundMode.Store(m)
+	if e.tracker != nil {
+		e.tracker.Publish(TrackerEvent{Type: "mode", Data: map[string]any{"mode": m, "modes": e.OutboundModes()}})
+	}
+	return nil
+}
+
+func (e *Engine) resolveRoute(meta ruleset.MatchMeta) router.ExplainResult {
+	mode := e.OutboundMode()
+	meta.OutboundMode = mode
+	rt := e.rt.Load()
+	exp := rt.ExplainMeta(meta)
+	low := strings.ToLower(mode)
+	switch low {
+	case "rule":
+		return exp
+	case "direct":
+		if exp.Matched && strings.Contains(exp.RuleSummary, "outbound_mode=") {
+			return exp
+		}
+		return router.ExplainResult{Outbound: "direct", Matched: true, RuleIndex: -1, RuleSummary: "mode:direct"}
+	case "global":
+		if exp.Matched && strings.Contains(exp.RuleSummary, "outbound_mode=") {
+			return exp
+		}
+		target := e.cfg.Route.Final
+		if target == "" {
+			target = "direct"
+		}
+		return router.ExplainResult{Outbound: target, Matched: true, RuleIndex: -1, RuleSummary: "mode:global"}
+	default:
+		if exp.Matched {
+			return exp
+		}
+		for _, o := range e.cfg.Outbounds {
+			if strings.EqualFold(o.Tag, mode) {
+				return router.ExplainResult{Outbound: o.Tag, Matched: true, RuleIndex: -1, RuleSummary: "mode:" + mode}
+			}
+		}
+		return exp
+	}
+}
+
+func (e *Engine) maybeApplyFirewall(in config.Inbound, boundAddr string, mode fw.Mode) error {
+	af := strings.ToLower(strings.TrimSpace(in.AutoFirewall))
+	if af == "none" {
+		return nil
+	}
+	_, portStr, err := net.SplitHostPort(boundAddr)
+	if err != nil {
+		return err
+	}
+	port, err := strconv.Atoi(portStr)
+	if err != nil || port <= 0 {
+		return fmt.Errorf("invalid bound port in %q", boundAddr)
+	}
+	be := fw.BackendAuto
+	if af != "" {
+		be = fw.Backend(af)
+	}
+	mgr, err := fw.Apply(fw.Options{
+		Backend:      be,
+		Mode:         mode,
+		Port:         port,
+		Network:      in.Network,
+		RoutingMark:  e.cfg.Route.RoutingMark,
+		TProxyMark:   in.TProxyMark,
+		RouteTable:   in.RouteTable,
+		ExcludeCIDRs: in.ExcludeCIDRs,
+	})
+	if err != nil {
+		return err
+	}
+	e.mu.Lock()
+	e.fwManagers = append(e.fwManagers, mgr)
+	e.closers = append(e.closers, mgr)
+	e.mu.Unlock()
+	return nil
+}
+
 // ExplainRoute implements mcp.Backend and returns structured routing match details.
 func (e *Engine) ExplainRoute(host string, port uint16, network, protocol string) any {
-	exp := e.rt.Load().ExplainMeta(ruleset.MatchMeta{
+	exp := e.resolveRoute(ruleset.MatchMeta{
 		Host:     host,
 		Port:     port,
 		Network:  network,
@@ -511,12 +694,20 @@ func (e *Engine) HealthJSON() any {
 	if e.cfg.Kwikr != nil && e.cfg.Kwikr.Enabled {
 		kwikrListen = e.cfg.Kwikr.Listen
 	}
+	var fwStatuses []fw.Status
+	for _, fm := range e.fwManagers {
+		fwStatuses = append(fwStatuses, fm.Status())
+	}
+	ebpfSt := e.ebpfMgr.Status()
+	dhcpActive := e.dhcpSrv != nil
 	e.mu.Unlock()
 	activeConns, totalConns, upBytes, downBytes := e.tracker.Totals()
 	return map[string]any{
 		"ok":                 true,
-		"version":            "0.6.1-alpha.2",
+		"version":            "0.6.1-alpha.3",
 		"mode":               e.cfg.Mode,
+		"outbound_mode":      e.OutboundMode(),
+		"outbound_modes":     e.OutboundModes(),
 		"uptime_sec":         int64(time.Since(e.startedAt).Seconds()),
 		"inbounds":           ins,
 		"outbounds":          outs,
@@ -524,6 +715,9 @@ func (e *Engine) HealthJSON() any {
 		"tun_stats":          tunStats,
 		"sandbox_active":     sbActive,
 		"gateway_active":     e.gatewayActive.Load(),
+		"dhcp_active":        dhcpActive,
+		"firewall":           fwStatuses,
+		"ebpf":               ebpfSt,
 		"reload_count":       e.reloadCount.Load(),
 		"active_connections": activeConns,
 		"total_connections":  totalConns,
@@ -604,13 +798,13 @@ func (e *Engine) dialOutboundTagDepth(ctx context.Context, tag, target string, d
 		if tag == "block" {
 			return nil, fmt.Errorf("blocked by rule: %s", target)
 		}
-		return (&net.Dialer{Timeout: 8 * time.Second}).DialContext(ctx, "tcp", target)
+		return outbound.NewDialer(8*time.Second).DialContext(ctx, "tcp", target)
 	}
 	switch out.Type {
 	case "block":
 		return nil, fmt.Errorf("blocked by outbound %q: %s", out.Tag, target)
 	case "direct":
-		return (&net.Dialer{Timeout: 8 * time.Second}).DialContext(ctx, "tcp", target)
+		return outbound.NewDialer(8*time.Second).DialContext(ctx, "tcp", target)
 	case "kpp":
 		sess, err := e.getOrDialKPP(out)
 		if err != nil {
@@ -904,6 +1098,72 @@ func (e *Engine) startControlAPI(listen string) (string, error) {
 		}
 		writeJSON(w, http.StatusOK, st)
 	})
+	mux.HandleFunc("/mode", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "mode": e.OutboundMode(), "modes": e.OutboundModes()})
+			return
+		}
+		if r.Method != http.MethodPost {
+			writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "GET or POST required"})
+			return
+		}
+		var req struct {
+			Mode string `json:"mode"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid json"})
+			return
+		}
+		if err := e.SetOutboundMode(req.Mode); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "mode": e.OutboundMode(), "modes": e.OutboundModes()})
+	})
+	mux.HandleFunc("/configs", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPatch {
+			var patch struct {
+				Mode     string `json:"mode"`
+				LogLevel string `json:"log-level"`
+			}
+			if err := json.NewDecoder(io.LimitReader(r.Body, 8192)).Decode(&patch); err != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid json"})
+				return
+			}
+			if strings.TrimSpace(patch.Mode) != "" {
+				if err := e.SetOutboundMode(patch.Mode); err != nil {
+					writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+					return
+				}
+			}
+			if strings.TrimSpace(patch.LogLevel) != "" {
+				e.mu.Lock()
+				e.cfg.LogLevel = strings.ToLower(strings.TrimSpace(patch.LogLevel))
+				e.mu.Unlock()
+			}
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"mode":      e.OutboundMode(),
+			"mode-list": e.OutboundModes(),
+			"allow-lan": e.cfg.Gateway != nil && e.cfg.Gateway.AllowLAN,
+			"log-level": e.cfg.LogLevel,
+			"gateway":   e.gatewayActive.Load(),
+		})
+	})
+	mux.HandleFunc("/ebpf/status", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, http.StatusOK, e.ebpfMgr.Status())
+	})
+	mux.HandleFunc("/firewall/status", func(w http.ResponseWriter, _ *http.Request) {
+		e.mu.Lock()
+		fwStatuses := make([]fw.Status, 0, len(e.fwManagers))
+		for _, fm := range e.fwManagers {
+			fwStatuses = append(fwStatuses, fm.Status())
+		}
+		e.mu.Unlock()
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "managers": fwStatuses})
+	})
 	mux.HandleFunc("/ktp/status", func(w http.ResponseWriter, _ *http.Request) {
 		e.mu.Lock()
 		srv := e.ktpSrv
@@ -1010,7 +1270,7 @@ func (e *Engine) startControlAPI(listen string) (string, error) {
 	secret := e.cfg.APIAuthSecret
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Access-Control-Allow-Origin", "*")
-		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
+		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
 		w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Kwik-Secret")
 		w.Header().Set("Access-Control-Allow-Private-Network", "true")
 		if r.Method == http.MethodOptions {
@@ -1401,7 +1661,7 @@ func (e *Engine) dialTargetTCP(target string, st io.ReadWriteCloser) {
 			return
 		}
 	}
-	up, err := net.DialTimeout("tcp", target, 8*time.Second)
+	up, err := outbound.NewDialer(8*time.Second).Dial("tcp", target)
 	if err != nil {
 		return
 	}
@@ -1590,7 +1850,7 @@ func (e *Engine) dialTCPMeta(meta ruleset.MatchMeta) (io.ReadWriteCloser, error)
 	if meta.Port > 0 {
 		target = net.JoinHostPort(meta.Host, fmt.Sprintf("%d", meta.Port))
 	}
-	exp := e.rt.Load().ExplainMeta(meta)
+	exp := e.resolveRoute(meta)
 	tag := exp.Outbound
 	raw, err := e.dialOutboundTag(context.Background(), tag, target)
 	if err != nil {
@@ -1678,19 +1938,5 @@ func (b *quicUDPBridge) RecvFrom() (string, []byte, error) {
 func (b *quicUDPBridge) Close() error { return b.u.Close() }
 
 func pipeBidirectional(a, b io.ReadWriteCloser) {
-	var wg sync.WaitGroup
-	wg.Add(2)
-	go func() {
-		defer wg.Done()
-		_, _ = io.Copy(b, a)
-		if tc, ok := b.(*net.TCPConn); ok {
-			_ = tc.CloseWrite()
-		}
-	}()
-	go func() {
-		defer wg.Done()
-		_, _ = io.Copy(a, b)
-		_ = a.Close()
-	}()
-	wg.Wait()
+	inbound.RelayBidirectional(a, b)
 }

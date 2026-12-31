@@ -17,7 +17,7 @@ type fakeBackend struct {
 }
 
 func (f *fakeBackend) HealthJSON() any {
-	return map[string]any{"ok": true, "version": "0.6.1-alpha.2"}
+	return map[string]any{"ok": true, "version": "0.6.1-alpha.3"}
 }
 func (f *fakeBackend) ExplainRoute(host string, port uint16, netw, proto string) any {
 	return map[string]any{"host": host, "port": port, "network": netw, "protocol": proto, "outbound": "proxy", "rule_index": 0}
