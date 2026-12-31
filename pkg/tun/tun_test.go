@@ -6,7 +6,9 @@ import (
 	"io"
 	"net"
 	"net/netip"
+	"os"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -296,4 +298,82 @@ func readUDPFrom(dev PacketDevice, dstPort uint16, to time.Duration) (UDPHeader,
 		}
 	}
 	return UDPHeader{}, io.ErrUnexpectedEOF
+}
+
+func TestUTUNHeaderHelpersAndFDDevice(t *testing.T) {
+	// 1. Prepend / Strip IPv4 and IPv6 headers
+	v4 := BuildIPv4TCP([4]byte{10, 0, 0, 1}, [4]byte{1, 1, 1, 1}, 40000, 443, 1, 0, TCPSYN, 65535, 1400, nil)
+	framed, err := PrependUTUNHeader(nil, v4, DefaultDarwinAFInet, DefaultDarwinAFInet6)
+	if err != nil {
+		t.Fatalf("PrependUTUNHeader IPv4 failed: %v", err)
+	}
+	payload, af, err := StripUTUNHeader(framed)
+	if err != nil || af != DefaultDarwinAFInet || !bytes.Equal(payload, v4) {
+		t.Fatalf("StripUTUNHeader IPv4 mismatch: af=%d err=%v", af, err)
+	}
+
+	v6 := []byte{0x60, 0, 0, 0, 0, 0, 6, 64}
+	framed6, err := PrependUTUNHeader(framed, v6, DefaultDarwinAFInet, DefaultDarwinAFInet6)
+	if err != nil {
+		t.Fatalf("PrependUTUNHeader IPv6 failed: %v", err)
+	}
+	payload6, af6, err := StripUTUNHeader(framed6)
+	if err != nil || af6 != DefaultDarwinAFInet6 || !bytes.Equal(payload6, v6) {
+		t.Fatalf("StripUTUNHeader IPv6 mismatch: af=%d err=%v", af6, err)
+	}
+
+	if _, _, err := StripUTUNHeader([]byte{0, 0, 0, 2}); err == nil {
+		t.Fatal("expected error for short utun frame")
+	}
+	if _, err := PrependUTUNHeader(nil, []byte{0x50, 0}, DefaultDarwinAFInet, DefaultDarwinAFInet6); err == nil {
+		t.Fatal("expected error for unsupported IP version")
+	}
+
+	// 2. OpenFromFD with 4-byte AF header framing via pipe/socketpair
+	fds, err := syscall.Socketpair(syscall.AF_UNIX, syscall.SOCK_DGRAM, 0)
+	if err != nil {
+		t.Fatalf("Socketpair failed: %v", err)
+	}
+	devA, err := OpenFromFD(fds[0], "utun-test-a", 1500, true)
+	if err != nil {
+		_ = syscall.Close(fds[0])
+		_ = syscall.Close(fds[1])
+		t.Fatalf("OpenFromFD A failed: %v", err)
+	}
+	defer devA.Close()
+	peerFile := os.NewFile(uintptr(fds[1]), "utun-test-b")
+	defer peerFile.Close()
+
+	if _, err := devA.WritePacket(v4); err != nil {
+		t.Fatalf("devA.WritePacket failed: %v", err)
+	}
+	rawBuf := make([]byte, 2048)
+	n, err := peerFile.Read(rawBuf)
+	if err != nil {
+		t.Fatalf("peerFile.Read failed: %v", err)
+	}
+	got, gotAF, err := StripUTUNHeader(rawBuf[:n])
+	if err != nil || gotAF != DefaultDarwinAFInet || !bytes.Equal(got, v4) {
+		t.Fatalf("framed write mismatch: gotAF=%d len=%d err=%v", gotAF, len(got), err)
+	}
+
+	if _, err := peerFile.Write(rawBuf[:n]); err != nil {
+		t.Fatalf("peerFile.Write failed: %v", err)
+	}
+	readBuf := make([]byte, 2048)
+	rn, err := devA.ReadPacket(readBuf)
+	if err != nil || !bytes.Equal(readBuf[:rn], v4) {
+		t.Fatalf("devA.ReadPacket mismatch: n=%d err=%v", rn, err)
+	}
+
+	// 3. Socket protector callback
+	defer SetSocketProtector(nil)
+	var protectedFD int
+	SetSocketProtector(func(fd int) error {
+		protectedFD = fd
+		return nil
+	})
+	if err := ProtectSocketFD(42); err != nil || protectedFD != 42 {
+		t.Fatalf("ProtectSocketFD mismatch: fd=%d err=%v", protectedFD, err)
+	}
 }

@@ -110,7 +110,7 @@ const PAGES = {
           <tr><td><strong>AnyTLS v2</strong></td><td><code>pkg/outbound/anytls.go</code></td><td>Yes</td><td>Yes (UoT v2)</td><td>SHA-256 认证、动态填充方案与 MD5 协商、<code>cmdSYN</code> / <code>cmdPSH</code> 多路复用</td></tr>
           <tr><td><strong>TUIC v5</strong></td><td><code>pkg/outbound/tuic.go</code></td><td>Yes</td><td>Yes</td><td>RFC 5705 EKM 认证，<code>native</code> (datagram) / <code>quic</code> (uni-stream) 分片 UDP 转发</td></tr>
           <tr><td><strong>Hysteria2</strong></td><td><code>pkg/outbound/hysteria2.go</code></td><td>Yes</td><td>Yes</td><td>HTTP/3 <code>POST /auth</code> (HTTP 233)，<code>0x401</code> varint TCP 流与分片 QUIC datagram</td></tr>
-          <tr><td><strong>TUN + Fake-IP</strong></td><td><code>pkg/tun</code>, <code>pkg/dns</code></td><td>Yes</td><td>Yes</td><td>纯 Go 用户态 TCP/UDP 状态机（无 gVisor），支持 Linux <code>/dev/net/tun</code> 与 <code>PipeDevice</code>，默认池 <code>198.18.0.0/15</code></td></tr>
+          <tr><td><strong>TUN + Fake-IP</strong></td><td><code>pkg/tun</code>, <code>pkg/dns</code></td><td>Yes</td><td>Yes</td><td>纯 Go 用户态 TCP/UDP 状态机（无 gVisor），支持 Linux <code>/dev/net/tun</code>、macOS <code>utun</code>、Windows <code>wintun.dll</code> 动态加载、<code>OpenFromFD</code> 与 <code>PipeDevice</code>，默认池 <code>198.18.0.0/15</code></td></tr>
           <tr><td><strong>RuleSet / Sniff</strong></td><td><code>pkg/ruleset</code>, <code>pkg/router</code>, <code>pkg/sniff</code></td><td>—</td><td>—</td><td>二进制 <code>.srs</code> v1–v3 编解码、<code>.list</code>、JSONC source，Succinct 域名后缀 Trie，IPv4/IPv6 合并区间二分检索，TLS / HTTP / QUIC Initial SNI 提取</td></tr>
           <tr><td><strong>Kwikr (KTP/1)</strong></td><td><code>pkg/ktp</code></td><td>WS / E2EE</td><td>—</td><td>可选进程内 P-256 ECDH + AES-256-GCM 边缘节点，提供 <code>/ws</code>、<code>/tcp</code>、<code>/api/health</code>、<code>/api/wol</code></td></tr>
           <tr><td><strong>Control / MCP</strong></td><td><code>pkg/engine</code>, <code>pkg/mcp</code>, <code>pkg/nlrule</code></td><td>HTTP / stdio</td><td>—</td><td>控制 API（<code>/health</code>、<code>/explain</code>、<code>/probe</code>、<code>/select</code>、<code>/nl-rule</code>、<code>/sandbox/audit</code>）与 MCP <code>2024-11-05</code></td></tr>
@@ -232,12 +232,12 @@ const PAGES = {
       ${code('jsonc', '{ "tag": "mixed-in", "type": "mixed", "listen": "127.0.0.1:10810" }')}
 
       <h2>2. tun — 纯 Go L3 虚拟网卡入站</h2>
-      <div class="spec-section-meta">实现：pkg/tun · 无 gVisor 依赖 · 支持 Linux /dev/net/tun 与 PipeDevice</div>
+      <div class="spec-section-meta">实现：pkg/tun · 无 gVisor / CGo 依赖 · 支持 Linux /dev/net/tun、macOS utun、Windows wintun.dll、OpenFromFD 与 PipeDevice</div>
       ${fieldTable([
         ['interface_name', 'string', OPT('"kwik0"'), 'TUN 网卡名称。'],
         ['inet4_address', 'string', OPT('"172.24.0.1/30"'), '网卡 IPv4 CIDR 地址。'],
         ['mtu', 'int', OPT('1500'), '最大传输单元，有效范围 <code>0..65535</code>（<code>0</code> 使用默认 1500）。'],
-        ['auto_route', 'bool', OPT('false'), '启用后自动配置默认路由至 TUN 接口（Linux 需 <code>CAP_NET_ADMIN</code>）。'],
+        ['auto_route', 'bool', OPT('false'), '启用后自动通过 <code>0.0.0.0/1</code> + <code>128.0.0.0/1</code> 配置分流默认路由（Linux 需 <code>CAP_NET_ADMIN</code>，macOS 需 <code>root</code>，Windows 需管理员权限与 <code>wintun.dll</code>）。'],
         ['strict_route', 'bool', OPT('false'), '严格路由约束标志，配合系统策略路由防止流量绕过 TUN。'],
         ['sniff', 'bool', OPT('false'), '启用 TLS ClientHello / HTTP Host / QUIC v1 Initial SNI 嗅探以还原目标域名。']
       ])}

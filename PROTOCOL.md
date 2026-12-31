@@ -29,7 +29,7 @@ For interoperating with standard upstream proxy servers:
 - **Sniffer (`pkg/sniff`)**: Bounds-checked TLS ClientHello SNI parser (TCP record + raw QUIC CRYPTO frame), HTTP/1.x `Host` extractor, and RFC 9001 QUIC v1 Initial packet decryptor (HKDF-SHA256 + AES-128-ECB header protection + AES-128-GCM).
 - **Rule-Sets (`pkg/ruleset`)**: Byte-accurate pure-Go decoder/encoder for standard binary `.srs` rule-sets (v1–v3, zlib + `uvarint` rules + succinct reversed-label domain trie + merged sorted IPv4/IPv6 interval tables with big-endian `uint64` count + AdGuard matcher + logical AND/OR/invert), plus Clash/Surge `.list` and JSONC source formats.
 - **Fake-IP DNS (`pkg/dns`)**: RFC 2544 pool (`198.18.0.0/15`) with bidirectional domain↔IPv4 ring mapping; synthesizes `A` (TTL 1s) and `AAAA` NODATA for proxied domains while forwarding direct domains upstream.
-- **TUN Stack (`pkg/tun`)**: Kwik's self-owned lean pure-Go L3→stream engine (no gVisor). Handles Linux `/dev/net/tun` (`IFF_TUN | IFF_NO_PI`) and in-memory `PipeDevice` for unprivileged tests, with userspace TCP handshake/ACK/retransmission/FIN, NAT UDP session table, UDP `:53` DNS hijack, Fake-IP restoration, and SNI sniffing.
+- **TUN Stack (`pkg/tun`)**: Kwik's self-owned lean pure-Go L3→stream engine (no gVisor, no CGo). Supports Linux `/dev/net/tun` (`IFF_TUN | IFF_NO_PI`), macOS native `utun` (`PF_SYSTEM`/`SYSPROTO_CONTROL` with 4-byte `AF_INET`/`AF_INET6` framing), Windows dynamic `wintun.dll` (`syscall.NewLazyDLL`), generic `OpenFromFD` + `SetSocketProtector` hooks for mobile `VpnService`/`NetworkExtension` integration, and in-memory `PipeDevice` for unprivileged tests.
 
 ## 5. Embedded Kwikr (`KTP/1`) Subsystem (`pkg/ktp`)
 

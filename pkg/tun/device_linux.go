@@ -27,6 +27,16 @@ type linuxTUN struct {
 	mtu  int
 }
 
+// OpenTUN creates or attaches a Layer-3 TUN interface on Linux via /dev/net/tun.
+func OpenTUN(name string, mtu int) (PacketDevice, error) {
+	return OpenLinuxTUN(name, mtu)
+}
+
+// ConfigureInterface configures address, MTU, link state, and optional routes on Linux.
+func ConfigureInterface(name, cidr string, mtu int, autoRoute bool) error {
+	return ConfigureLinuxInterface(name, cidr, mtu, autoRoute)
+}
+
 // OpenLinuxTUN creates or attaches a Layer-3 Linux TUN device via /dev/net/tun (IFF_TUN|IFF_NO_PI).
 // Requires CAP_NET_ADMIN (or root) on Linux.
 func OpenLinuxTUN(name string, mtu int) (PacketDevice, error) {

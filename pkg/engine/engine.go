@@ -282,13 +282,13 @@ func (e *Engine) Start() (map[string]string, error) {
 			}
 			bound[in.Tag] = addr
 		case "tun":
-			dev, err := tun.OpenLinuxTUN(in.InterfaceName, in.MTU)
+			dev, err := tun.OpenTUN(in.InterfaceName, in.MTU)
 			if err != nil {
 				_ = e.Close()
 				return nil, err
 			}
 			if in.Inet4Address != "" {
-				if err := tun.ConfigureLinuxInterface(dev.Name(), in.Inet4Address, in.MTU, in.AutoRoute); err != nil {
+				if err := tun.ConfigureInterface(dev.Name(), in.Inet4Address, in.MTU, in.AutoRoute); err != nil {
 					_ = dev.Close()
 					_ = e.Close()
 					return nil, err
