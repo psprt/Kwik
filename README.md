@@ -17,16 +17,17 @@ Documentation (ZH / EN): **[https://kwik.psprt.workers.dev](https://kwik.psprt.w
 | **Pure-Go Dual-Stack L3 TUN** | `pkg/tun`, `pkg/sniff` | Self-owned lean pure-Go IPv4 + **IPv6** userspace TCP/UDP engine (zero gVisor/CGo) with `sync.Pool` packet buffers: Linux `/dev/net/tun`, macOS `utun`, Windows dynamic `wintun.dll`, `OpenFromFD` & `SetSocketProtector` hooks, TLS/HTTP/QUIC SNI sniffing |
 | **Modular Transport Adapters** | `pkg/kpp`, `pkg/transport`, `pkg/outbound` | Native `KPP/1` (`tls` / `reality` / `quic` / `dual` / `auto`) plus interoperable adapters for `Shadowsocks` (AEAD + SIP022 2022 + EIH), `AnyTLS v2`, `TUIC v5`, and `Hysteria2` |
 
-## Separate CLI vs GUI Distributions
+## Release Distributions (`v0.6.1-alpha.1`)
 
-- **Pure CLI Core (`cmd/kwik`, English-only, zero GUI):**
-  `kwik-linux-amd64`, `kwik-linux-arm64`, `kwik-darwin-amd64`, `kwik-darwin-arm64`, `kwik-windows-amd64.exe`, **`kwik-windows-arm64.exe`**
-- **Desktop GUI Bundle (`clients/desktop`, bilingual ZH/EN, embeds `web-board/`):**
-  `kwik-desktop-linux-amd64`, `kwik-desktop-linux-arm64`, `kwik-desktop-darwin-amd64`, `kwik-desktop-darwin-arm64`, `kwik-desktop-windows-amd64.exe`, **`kwik-desktop-windows-arm64.exe`**
-- **Mobile & Native Menu Bar Source (`kwik-mobile-macos-src.tar.gz`):**
-  - `clients/android/` — `gomobile` Go bridge (`libkwik`, tested with `-race`) + Kotlin/Material 3 `VpnService` app (ZH/EN)
-  - `clients/macos-menubar/` — Native SwiftUI macOS menu-bar companion (ZH/EN, ad-hoc signing instructions)
-- **Standalone Static Board (`web-board/`):** Bilingual warm-paper/obsidian control console with built-in Demo Mode (preview locally with `python3 -m http.server -d web-board 8090`).
+- **Core CLI (`cmd/kwik`, `CGO_ENABLED=0`, headless):**
+  `kwik-linux-amd64`, `kwik-linux-arm64`, `kwik-darwin-amd64`, `kwik-darwin-arm64`, `kwik-windows-amd64.exe`, `kwik-windows-arm64.exe`
+- **Desktop GUI (`clients/desktop`, bilingual ZH/EN, embeds `web-board/`):**
+  `kwik-desktop-linux-amd64`, `kwik-desktop-linux-arm64`, `kwik-desktop-darwin-amd64`, `kwik-desktop-darwin-arm64`, `kwik-desktop-windows-amd64.exe`, `kwik-desktop-windows-arm64.exe`
+- **Android (`clients/android`):**
+  `kwik-android-universal.apk` (signed `VpnService` app with embedded WebView board) and `libkwik.aar` (`gomobile` archive)
+- **Mobile & macOS Source (`kwik-mobile-macos-src.tar.gz`):**
+  Android Gradle project (`clients/android/`) and native SwiftUI macOS menu-bar companion (`clients/macos-menubar/`)
+- **Standalone Static Board (`web-board/`):** Bilingual control console with built-in demo mode (preview locally via `python3 -m http.server -d web-board 8090`).
 
 ## Default Port Scheme
 
@@ -40,7 +41,7 @@ Documentation (ZH / EN): **[https://kwik.psprt.workers.dev](https://kwik.psprt.w
 | `kwik-desktop` UI | `127.0.0.1:10819` | Desktop embedded control UI listener |
 | `tun` interface | `kwik0` / `172.24.0.1/30` | Pure-Go IPv4 + IPv6 L3 TUN + Fake-IP `198.18.0.0/15` |
 
-## CLI Usage (English-Only)
+## CLI Usage
 
 ```bash
 # Build slim static CLI binary

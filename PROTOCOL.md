@@ -45,7 +45,7 @@ Pure stdlib Go embedding of Kwikr's `KTP/1` edge daemon (distinct from a Layer-3
 
 ## 6. Control Plane, Observability, Hot-Reload & Sandbox (v0.6.1-alpha.1)
 
-- **Separate CLI vs GUI Artifacts**: Pure CLI `cmd/kwik` (`CGO_ENABLED=0`, English-only) supports both `"mode": "client"` and `"mode": "server"`. GUI desktop (`clients/desktop`), Android (`clients/android`), macOS menu bar (`clients/macos-menubar`), and standalone `web-board/` are separate bilingual (ZH/EN) packages.
+- **Release Distributions**: Core CLI `cmd/kwik` (`CGO_ENABLED=0`) supports both `"mode": "client"` and `"mode": "server"`. Desktop GUI (`clients/desktop`), Android (`clients/android`), macOS menu bar (`clients/macos-menubar`), and standalone `web-board/` ship as separate bilingual (ZH/EN) packages.
 - **Observability & Live Control**: `ConnTracker` tracks active streams (`/connections`, `DELETE /connections/{id}`, `POST /connections/kill`), 500-entry request ring buffer (`/requests`), SSE `/events`, Prometheus `/metrics`, CORS + Private Network Access headers, optional `api_secret` constant-time auth, plus `kwik ctl` & `kwik top`.
 - **Atomic Hot-Reload (`pkg/engine/reload.go`)**: `atomic.Pointer[router.Router]` swaps compiled rules and local/remote rule-sets with zero connection drop via `SIGHUP`, `POST /reload`, `route.watch_config`, or `route.rule_set_update_sec`.
 - **Sticky Outbound Groups (`pkg/engine/group.go`)**: `"selector"`, `"fallback"`, and `"urltest"` with per-host sticky affinity (`sticky_ttl_sec`, default 600s) and 30s failure cooldown with automatic failover.
