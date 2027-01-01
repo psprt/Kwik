@@ -34,7 +34,7 @@ func TestProfileAndOverridesAndBatchRuleSets(t *testing.T) {
 			"rules": [
 				{ "action": "sniff" },
 				{ "protocol": "dns", "action": "hijack-dns" },
-				{ "clash_mode": ["Rule", "Home"], "rule_set": "geosite-cn", "outbound": "direct" },
+				{ "outbound_mode": ["Rule", "Home"], "rule_set": "geosite-cn", "outbound": "direct" },
 				{ "network": "icmp", "outbound": "direct" },
 				{ "protocol": "quic", "action": "reject" }
 			],
@@ -64,6 +64,6 @@ func TestProfileAndOverridesAndBatchRuleSets(t *testing.T) {
 		t.Fatalf("unexpected expanded url: %s", cfg.Route.RuleSets[1].URL)
 	}
 	if len(cfg.Route.Rules[2].OutboundMode) != 2 {
-		t.Fatalf("expected clash_mode array alias length 2, got %v", cfg.Route.Rules[2].OutboundMode)
+		t.Fatalf("expected outbound_mode array length 2, got %v", cfg.Route.Rules[2].OutboundMode)
 	}
 }

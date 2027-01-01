@@ -83,13 +83,13 @@ func (e *Engine) securityWarnings() []string {
 	if e.cfg.APIListen != "" && isWildcard(e.cfg.APIListen) && e.cfg.APIAuthSecret == "" {
 		warns = append(warns, "api_listen ("+e.cfg.APIListen+") is bound to wildcard without api_secret")
 	}
-	if e.cfg.ClashAPI != nil && e.cfg.ClashAPI.ExternalController != "" && isWildcard(e.cfg.ClashAPI.ExternalController) && e.cfg.ClashAPI.Secret == "" {
-		warns = append(warns, "clash_api.external_controller ("+e.cfg.ClashAPI.ExternalController+") is bound to wildcard without secret")
+	if e.cfg.Controller != nil && e.cfg.Controller.ExternalController != "" && isWildcard(e.cfg.Controller.ExternalController) && e.cfg.Controller.Secret == "" {
+		warns = append(warns, "controller.external_controller ("+e.cfg.Controller.ExternalController+") is bound to wildcard without secret")
 	}
 	return warns
 }
 
-func (e *Engine) clashProxiesMap() map[string]any {
+func (e *Engine) controllerProxiesMap() map[string]any {
 	proxies := make(map[string]any)
 	for _, o := range e.cfg.Outbounds {
 		if g, ok := e.groups[o.Tag]; ok {
@@ -133,11 +133,11 @@ func (e *Engine) clashProxiesMap() map[string]any {
 	return proxies
 }
 
-func (e *Engine) registerClashAPI(mux *http.ServeMux, writeJSON func(http.ResponseWriter, int, any)) {
+func (e *Engine) registerControllerAPI(mux *http.ServeMux, writeJSON func(http.ResponseWriter, int, any)) {
 	// Embedded standalone Kwik Board UI (same-origin /ui/ avoids iOS Safari Mixed Content!)
 	uiDir := ""
-	if e.cfg.ClashAPI != nil {
-		uiDir = strings.TrimSpace(e.cfg.ClashAPI.ExternalUI)
+	if e.cfg.Controller != nil {
+		uiDir = strings.TrimSpace(e.cfg.Controller.ExternalUI)
 	}
 	serveBoard := func(w http.ResponseWriter, r *http.Request) {
 		if uiDir != "" && !strings.EqualFold(uiDir, "builtin") && !strings.EqualFold(uiDir, "ui") {
@@ -166,7 +166,7 @@ func (e *Engine) registerClashAPI(mux *http.ServeMux, writeJSON func(http.Respon
 	})
 	mux.HandleFunc("/ui/", serveBoard)
 
-	// Clash / Mihomo compatible endpoints
+	// Standard External Controller endpoints
 	mux.HandleFunc("/version", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{
 			"version": "Kwik " + kwikVersion,
@@ -183,7 +183,7 @@ func (e *Engine) registerClashAPI(mux *http.ServeMux, writeJSON func(http.Respon
 		writeJSON(w, http.StatusOK, map[string]any{"rules": rt.RulesSummary()})
 	})
 	mux.HandleFunc("/proxies", func(w http.ResponseWriter, _ *http.Request) {
-		writeJSON(w, http.StatusOK, map[string]any{"proxies": e.clashProxiesMap()})
+		writeJSON(w, http.StatusOK, map[string]any{"proxies": e.controllerProxiesMap()})
 	})
 	mux.HandleFunc("/proxies/", func(w http.ResponseWriter, r *http.Request) {
 		rest := strings.TrimPrefix(r.URL.Path, "/proxies/")
@@ -215,7 +215,7 @@ func (e *Engine) registerClashAPI(mux *http.ServeMux, writeJSON func(http.Respon
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
-		pm := e.clashProxiesMap()
+		pm := e.controllerProxiesMap()
 		item, ok := pm[name]
 		if !ok {
 			writeJSON(w, http.StatusNotFound, map[string]any{"message": "proxy not found"})
@@ -271,7 +271,7 @@ func (e *Engine) registerClashAPI(mux *http.ServeMux, writeJSON func(http.Respon
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 	})
-	// Surge-grade live MITM rule CRUD
+	// Live MITM rule CRUD
 	mux.HandleFunc("/mitm/rules", func(w http.ResponseWriter, r *http.Request) {
 		if e.mitm == nil {
 			writeJSON(w, http.StatusNotFound, map[string]any{"error": "mitm not configured"})

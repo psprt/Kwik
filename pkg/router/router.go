@@ -40,7 +40,7 @@ type compiledRule struct {
 	summary       string
 }
 
-// RuleView is a serialized summary of a compiled routing rule for Clash API /rules.
+// RuleView is a serialized summary of a compiled routing rule for External Controller API /rules.
 type RuleView struct {
 	Type    string `json:"type"`
 	Payload string `json:"payload"`
@@ -533,7 +533,7 @@ func (rt *Router) ExplainMeta(meta ruleset.MatchMeta) ExplainResult {
 	}
 }
 
-// RulesSummary returns compiled rule views suitable for Clash API GET /rules.
+// RulesSummary returns compiled rule views suitable for External Controller API GET /rules.
 func (rt *Router) RulesSummary() []RuleView {
 	out := make([]RuleView, 0, len(rt.rules)+1)
 	for i := range rt.rules {

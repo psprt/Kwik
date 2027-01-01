@@ -43,10 +43,10 @@
         "store_selected": { "type": "boolean", "default": true }
       }
     },
-    "clash_api": {
+    "controller": {
       "type": "object",
       "additionalProperties": false,
-      "description": "Clash/Mihomo-compatible external controller API and embedded Web UI.",
+      "description": "External Controller API and embedded Web UI.",
       "properties": {
         "external_controller": { "type": "string", "description": "Listen address (e.g. 127.0.0.1:9090 or 192.168.8.1:9090)." },
         "secret": { "type": "string" },
@@ -363,7 +363,6 @@
         "rule_set": { "$ref": "#/$defs/stringOrArray" },
         "query_type": { "$ref": "#/$defs/stringOrArray" },
         "outbound_mode": { "$ref": "#/$defs/stringOrArray" },
-        "clash_mode": { "$ref": "#/$defs/stringOrArray" },
         "inbound": { "$ref": "#/$defs/stringOrArray" },
         "invert": { "type": "boolean" },
         "action": { "type": "string", "enum": ["", "route", "predefined", "reject", "evaluate", "respond"] },
@@ -529,7 +528,6 @@
         "network": { "$ref": "#/$defs/stringOrArray" },
         "protocol": { "$ref": "#/$defs/stringOrArray" },
         "outbound_mode": { "$ref": "#/$defs/stringOrArray" },
-        "clash_mode": { "$ref": "#/$defs/stringOrArray" },
         "inbound": { "$ref": "#/$defs/stringOrArray" },
         "domain": { "$ref": "#/$defs/stringOrArray" },
         "domain_suffix": { "$ref": "#/$defs/stringOrArray" },

@@ -29,7 +29,7 @@ import (
 	"github.com/psprt/kwik/pkg/transport"
 )
 
-const version = "0.6.1-alpha.5 (KPP/1 + Full Protocols + DNS v3 + Smart Groups + MITM Diffs + Clash API + OpenWrt + MCP)"
+const version = "0.6.1-alpha.5 (KPP/1 + Full Protocols + DNS v3 + Smart Groups + MITM Diffs + Controller API + OpenWrt + MCP)"
 
 type stringSliceFlag []string
 

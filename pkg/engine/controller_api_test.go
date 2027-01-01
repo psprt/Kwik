@@ -11,11 +11,11 @@ import (
 	"github.com/psprt/kwik/pkg/config"
 )
 
-func TestClashAPICompatAndEmbeddedUI(t *testing.T) {
+func TestControllerAPICompatAndEmbeddedUI(t *testing.T) {
 	cfg, err := config.Parse([]byte(`{
 		"mode": "client",
 		"api_listen": "127.0.0.1:0",
-		"clash_api": { "external_ui": "builtin" },
+		"controller": { "external_ui": "builtin" },
 		"mitm": { "enabled": false, "hostnames": ["example.com"] },
 		"inbounds": [
 			{ "tag": "mixed-in", "type": "mixed", "listen": "127.0.0.1:0" }

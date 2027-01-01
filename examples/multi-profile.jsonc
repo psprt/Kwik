@@ -14,7 +14,7 @@
   "api_secret": "CHANGE_ME_CONTROL_SECRET",
 
   // Embedded Kwik Board served at same-origin http://<controller>/ui/
-  "clash_api": {
+  "controller": {
     "external_controller": "127.0.0.1:9090",
     "secret": "CHANGE_ME_BOARD_SECRET",
     "external_ui": "builtin",
@@ -190,8 +190,8 @@
       { "ip_is_private": true, "outbound": "direct" },
       { "domain_suffix": ["local", "lan"], "outbound": "direct" },
       { "network": "udp", "port": [443], "action": "reject" },
-      { "clash_mode": "direct", "outbound": "direct" },
-      { "clash_mode": "global", "outbound": "manual" }
+      { "outbound_mode": "direct", "outbound": "direct" },
+      { "outbound_mode": "global", "outbound": "manual" }
     ],
     "final": "smart-group"
   },
@@ -201,7 +201,7 @@
     "openwrt": {
       "low_memory": true,
       "cache_file": { "enabled": true, "path": "/tmp/kwik-cache.json" },
-      "clash_api": { "external_controller": "192.168.8.1:9090", "external_ui": "builtin" },
+      "controller": { "external_controller": "192.168.8.1:9090", "external_ui": "builtin" },
       "gateway": { "enabled": true, "dns_listen": ":1053", "allow_lan": true, "hijack_dns": true },
       "inbounds": [
         {

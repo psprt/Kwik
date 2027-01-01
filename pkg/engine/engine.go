@@ -442,8 +442,8 @@ func New(cfg *config.Config) (*Engine, error) {
 	if m := router.EvaluateSubnetRules(cfg.SubnetRules); m != "" {
 		initMode = m
 	}
-	if initMode == "" && cfg.ClashAPI != nil && cfg.ClashAPI.DefaultMode != "" {
-		initMode = cfg.ClashAPI.DefaultMode
+	if initMode == "" && cfg.Controller != nil && cfg.Controller.DefaultMode != "" {
+		initMode = cfg.Controller.DefaultMode
 	}
 	if initMode == "" {
 		initMode = "rule"
@@ -612,13 +612,13 @@ func (e *Engine) Start() (map[string]string, error) {
 		}
 		bound["api"] = addr
 	}
-	if e.cfg.ClashAPI != nil && e.cfg.ClashAPI.ExternalController != "" && e.cfg.ClashAPI.ExternalController != e.cfg.APIListen {
-		addr, err := e.startControlAPIWithSecret(e.cfg.ClashAPI.ExternalController, e.cfg.ClashAPI.Secret)
+	if e.cfg.Controller != nil && e.cfg.Controller.ExternalController != "" && e.cfg.Controller.ExternalController != e.cfg.APIListen {
+		addr, err := e.startControlAPIWithSecret(e.cfg.Controller.ExternalController, e.cfg.Controller.Secret)
 		if err != nil {
 			_ = e.Close()
 			return nil, err
 		}
-		bound["clash_api"] = addr
+		bound["controller"] = addr
 	}
 	return bound, nil
 }
@@ -1660,7 +1660,7 @@ func (e *Engine) startControlAPIWithSecret(listen, secret string) (string, error
 		}
 		writeJSON(w, code, res)
 	})
-	e.registerClashAPI(mux, writeJSON)
+	e.registerControllerAPI(mux, writeJSON)
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Access-Control-Allow-Origin", "*")
 		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")

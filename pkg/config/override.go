@@ -56,15 +56,15 @@ func (c *CacheFileConfig) ShouldStoreSelected() bool {
 	return c != nil && (c.StoreSelected == nil || *c.StoreSelected)
 }
 
-// ClashAPIConfig configures the Clash/Mihomo-compatible external controller API and optional Web UI.
-type ClashAPIConfig struct {
+// ControllerConfig configures the External Controller API and optional Web UI.
+type ControllerConfig struct {
 	ExternalController string `json:"external_controller,omitempty"`
 	Secret             string `json:"secret,omitempty"`
 	ExternalUI         string `json:"external_ui,omitempty"` // "builtin" or local filesystem path
 	DefaultMode        string `json:"default_mode,omitempty"`
 }
 
-// SubnetRule implements Surge-style automatic outbound mode switching by local subnet or interface.
+// SubnetRule implements automatic outbound mode switching by local subnet or interface.
 type SubnetRule struct {
 	CIDR         string `json:"cidr,omitempty"`
 	Interface    string `json:"interface,omitempty"`
@@ -115,7 +115,7 @@ func (rs *RuleSetConfig) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// UnmarshalJSON allows scalar-or-array fields and clash_mode alias on Rule.
+// UnmarshalJSON allows scalar-or-array fields on Rule.
 func (r *Rule) UnmarshalJSON(data []byte) error {
 	type rawRule struct {
 		Type          string     `json:"type,omitempty"`
@@ -127,7 +127,6 @@ func (r *Rule) UnmarshalJSON(data []byte) error {
 		Network       StringList `json:"network,omitempty"`
 		Protocol      StringList `json:"protocol,omitempty"`
 		OutboundMode  StringList `json:"outbound_mode,omitempty"`
-		ClashMode     StringList `json:"clash_mode,omitempty"`
 		Inbound       StringList `json:"inbound,omitempty"`
 		Domain        StringList `json:"domain,omitempty"`
 		DomainSuffix  StringList `json:"domain_suffix,omitempty"`
@@ -155,9 +154,7 @@ func (r *Rule) UnmarshalJSON(data []byte) error {
 	r.RuleSet = []string(rr.RuleSet)
 	r.Network = []string(rr.Network)
 	r.Protocol = []string(rr.Protocol)
-	modes := append([]string(nil), rr.OutboundMode...)
-	modes = append(modes, rr.ClashMode...)
-	r.OutboundMode = modes
+	r.OutboundMode = []string(rr.OutboundMode)
 	r.Inbound = []string(rr.Inbound)
 	r.Domain = []string(rr.Domain)
 	r.DomainSuffix = []string(rr.DomainSuffix)
@@ -175,7 +172,7 @@ func (r *Rule) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// UnmarshalJSON allows scalar-or-array fields and clash_mode alias on DNSRuleConfig.
+// UnmarshalJSON allows scalar-or-array fields on DNSRuleConfig.
 func (d *DNSRuleConfig) UnmarshalJSON(data []byte) error {
 	type rawDR struct {
 		Type          string          `json:"type,omitempty"`
@@ -188,7 +185,6 @@ func (d *DNSRuleConfig) UnmarshalJSON(data []byte) error {
 		RuleSet       StringList      `json:"rule_set,omitempty"`
 		QueryType     StringList      `json:"query_type,omitempty"`
 		OutboundMode  StringList      `json:"outbound_mode,omitempty"`
-		ClashMode     StringList      `json:"clash_mode,omitempty"`
 		Inbound       StringList      `json:"inbound,omitempty"`
 		Invert        bool            `json:"invert,omitempty"`
 		Action        string          `json:"action,omitempty"`
@@ -213,9 +209,7 @@ func (d *DNSRuleConfig) UnmarshalJSON(data []byte) error {
 	d.DomainRegex = []string(rr.DomainRegex)
 	d.RuleSet = []string(rr.RuleSet)
 	d.QueryType = []string(rr.QueryType)
-	modes := append([]string(nil), rr.OutboundMode...)
-	modes = append(modes, rr.ClashMode...)
-	d.OutboundMode = modes
+	d.OutboundMode = []string(rr.OutboundMode)
 	d.Inbound = []string(rr.Inbound)
 	d.Invert = rr.Invert
 	d.Action = strings.ToLower(strings.TrimSpace(rr.Action))

@@ -62,7 +62,7 @@ type TraceEvent struct {
 	Detail   string `json:"detail"`
 }
 
-// ConnTrace provides Surge-grade per-connection diagnostics.
+// ConnTrace provides detailed per-connection diagnostics.
 type ConnTrace struct {
 	ID          string       `json:"id"`
 	Network     string       `json:"network"`

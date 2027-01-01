@@ -23,7 +23,7 @@ type MemberStatus struct {
 	Score       float64 `json:"score,omitempty"`
 }
 
-// GroupStatus summarizes an outbound group's state for /health, Clash API, and MCP tools.
+// GroupStatus summarizes an outbound group's state for /health, Controller API, and MCP tools.
 type GroupStatus struct {
 	Tag                       string         `json:"tag"`
 	Type                      string         `json:"type"` // "selector" | "fallback" | "urltest" | "smart" | "load-balance"
@@ -74,7 +74,7 @@ func (mh *memberHealth) smartScore() float64 {
 	return math.Round((lat/sr+penalty)*10) / 10
 }
 
-// OutboundGroup manages selector, fallback, urltest, smart (Surge-style EWMA TTFB + success rate),
+// OutboundGroup manages selector, fallback, urltest, smart (EWMA TTFB + success rate),
 // and load-balance (round-robin / consistent-hashing) groups with optional regex filters & sticky affinity.
 type OutboundGroup struct {
 	Tag                       string

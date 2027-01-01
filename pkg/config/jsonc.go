@@ -21,9 +21,9 @@ type Config struct {
 	APIListen     string                     `json:"api_listen,omitempty"`    // optional control/test/MCP HTTP API (e.g. "127.0.0.1:10811")
 	APIAuthSecret string                     `json:"api_secret,omitempty"`    // optional bearer/header secret protecting control API
 	CacheFile     *CacheFileConfig           `json:"cache_file,omitempty"`    // optional state persistence (FakeIP, DNS cache, selected groups)
-	ClashAPI      *ClashAPIConfig            `json:"clash_api,omitempty"`     // optional Clash/Mihomo-compatible controller API & Web UI
+	Controller    *ControllerConfig          `json:"controller,omitempty"`    // optional external controller API & Web UI
 	Profiles      map[string]json.RawMessage `json:"profiles,omitempty"`      // named per-platform overrides applied via --profile <name>
-	SubnetRules   []SubnetRule               `json:"subnet_rules,omitempty"`  // Surge-style subnet/interface automatic outbound_mode rules
+	SubnetRules   []SubnetRule               `json:"subnet_rules,omitempty"`  // subnet/interface automatic outbound_mode rules
 	LowMemory     bool                       `json:"low_memory,omitempty"`    // compact caches/buffers for 512MB OpenWrt routers
 	Gateway       *GatewayConfig             `json:"gateway,omitempty"`       // optional LAN gateway mode (DNS + routed proxy)
 	AgentSandbox  *AgentSandboxConfig  `json:"agent_sandbox,omitempty"` // isolated proxy inbound for local AI agents
@@ -454,7 +454,7 @@ type Rule struct {
 	RuleSet       []string `json:"rule_set,omitempty"`
 	Network       []string `json:"network,omitempty"`       // "tcp", "udp", "icmp"
 	Protocol      []string `json:"protocol,omitempty"`      // "tls", "http", "quic", "dns"
-	OutboundMode  []string `json:"outbound_mode,omitempty"` // match active runtime outbound mode (clash_mode alias)
+	OutboundMode  []string `json:"outbound_mode,omitempty"` // match active runtime outbound mode
 	Inbound       []string `json:"inbound,omitempty"`       // match inbound tag
 	Domain        []string `json:"domain,omitempty"`
 	DomainSuffix  []string `json:"domain_suffix,omitempty"`

@@ -9,7 +9,7 @@ import (
 )
 
 // EvaluateSubnetRules inspects local active network interfaces and returns the first
-// matching Surge-style SubnetRule outbound mode (or "" if none matched).
+// matching SubnetRule outbound mode (or "" if none matched).
 func EvaluateSubnetRules(rules []config.SubnetRule) string {
 	if len(rules) == 0 {
 		return ""
