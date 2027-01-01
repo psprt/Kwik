@@ -1,21 +1,81 @@
 (function () {
   'use strict';
 
-  const API = 'http://127.0.0.1:10811';
-  const Native = window.KwikNative || null;
-  const $ = (id) => document.getElementById(id);
-  const isZh = () => document.documentElement.getAttribute('data-lang') !== 'en';
-  const t = (z, e) => (isZh() ? z : e);
-  const esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-  const fmtBytes = (n) => {
+  var API = 'http://127.0.0.1:10811';
+  var Native = window.KwikNative || null;
+  var $ = function (id) { return document.getElementById(id); };
+  var isZh = function () { return document.documentElement.getAttribute('data-lang') !== 'en'; };
+  var t = function (z, e) { return isZh() ? z : e; };
+  var esc = function (s) {
+    return String(s === null || s === undefined ? '' : s)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;');
+  };
+  var fmtBytes = function (n) {
     n = Number(n) || 0;
-    const u = ['B', 'KB', 'MB', 'GB', 'TB'];
-    let i = 0;
+    var u = ['B', 'KB', 'MB', 'GB', 'TB'];
+    var i = 0;
     while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; }
     return (i === 0 ? Math.round(n) : n.toFixed(1)) + ' ' + u[i];
   };
 
-  const state = {
+  function storeGet(key, defVal) {
+    try {
+      if (Native && Native.getPref) {
+        var nv = Native.getPref(key, '');
+        if (nv) return nv;
+      }
+    } catch (_) {}
+    try {
+      var lv = localStorage.getItem(key);
+      if (lv !== null && lv !== undefined && lv !== '') return lv;
+    } catch (_) {}
+    return defVal;
+  }
+
+  function storeSet(key, val) {
+    var s = String(val);
+    try {
+      if (Native && Native.setPref) Native.setPref(key, s);
+    } catch (_) {}
+    try {
+      localStorage.setItem(key, s);
+    } catch (_) {}
+  }
+
+  var STARTER_CONFIG = [
+    '{',
+    '  "mode": "client",',
+    '  "api_listen": "127.0.0.1:10811",',
+    '  "dns": {',
+    '    "fakeip_enabled": true',
+    '  },',
+    '  "inbounds": [',
+    '    {',
+    '      "tag": "mixed-in",',
+    '      "type": "mixed",',
+    '      "listen": "127.0.0.1:10810"',
+    '    }',
+    '  ],',
+    '  "outbounds": [',
+    '    { "tag": "direct", "type": "direct" },',
+    '    { "tag": "block", "type": "block" },',
+    '    {',
+    '      "tag": "proxy",',
+    '      "type": "selector",',
+    '      "outbounds": ["direct", "block"],',
+    '      "default": "direct"',
+    '    }',
+    '  ],',
+    '  "route": {',
+    '    "rules": [],',
+    '    "final": "proxy"',
+    '  }',
+    '}'
+  ].join('\n');
+
+  var state = {
     page: 'home',
     vpnState: 'STOPPED',
     vpnError: '',
@@ -38,43 +98,186 @@
     prevTs: 0,
   };
 
-  let toastTimer = null;
+  var toastTimer = null;
   function toast(msg) {
-    const el = $('toast');
+    var el = $('toast');
     if (!el) return;
     el.textContent = String(msg || '');
     el.classList.add('show');
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => el.classList.remove('show'), 2400);
+    toastTimer = setTimeout(function () { el.classList.remove('show'); }, 2600);
   }
 
+  window.onerror = function (msg) {
+    toast('UI Error: ' + String(msg || 'unknown'));
+    return false;
+  };
+  window.addEventListener('unhandledrejection', function (e) {
+    var r = e && e.reason ? (e.reason.message || String(e.reason)) : 'Promise rejected';
+    toast('Error: ' + r);
+  });
+
+  // Async clipboard bridge (never blocks UI thread)
+  var clipCallbacks = {};
+  var clipSeq = 0;
+  window.__kwikOnClipboard = function (reqId, text) {
+    var cb = clipCallbacks[reqId];
+    if (cb) {
+      delete clipCallbacks[reqId];
+      cb(typeof text === 'string' ? text : '');
+    }
+  };
+  function requestClipboard(cb) {
+    if (Native && Native.requestClipboard) {
+      var id = 'c' + (++clipSeq);
+      clipCallbacks[id] = cb;
+      try {
+        Native.requestClipboard(id);
+      } catch (e) {
+        delete clipCallbacks[id];
+        cb('');
+      }
+      setTimeout(function () {
+        if (clipCallbacks[id]) {
+          delete clipCallbacks[id];
+          cb('');
+        }
+      }, 1500);
+      return;
+    }
+    if (navigator.clipboard && navigator.clipboard.readText) {
+      navigator.clipboard.readText().then(function (txt) { cb(txt || ''); }, function () { cb(''); });
+      return;
+    }
+    cb('');
+  }
+
+  function stripExt(name) {
+    return String(name || '').replace(/\.(jsonc|json|txt)$/i, '').trim() || 'Imported';
+  }
+
+  function uniqueProfileName(base) {
+    var name = base;
+    var i = 2;
+    while (state.profiles.some(function (p) { return p.name === name; })) {
+      name = base + ' ' + (i++);
+    }
+    return name;
+  }
+
+  // Native file picker callback
+  window.__kwikOnPickedFile = function (name, content, err) {
+    if (err) {
+      toast(t('读取文件失败: ', 'File read failed: ') + err);
+      return;
+    }
+    if (!content) {
+      toast(t('文件内容为空', 'Selected file is empty'));
+      return;
+    }
+    var editorEl = $('sheetEditor');
+    if (editorEl && editorEl.classList.contains('open')) {
+      var nameInp = $('inpProfName');
+      if (nameInp && (!nameInp.value.trim() || /^Profile \d+$/.test(nameInp.value.trim()))) {
+        nameInp.value = stripExt(name);
+      }
+      $('inpJsonc').value = content;
+      toast(t('已载入文件: ', 'Loaded: ') + name);
+      return;
+    }
+    // Validate & save as a new active profile
+    var trimmed = content.trim();
+    if (trimmed.charAt(0) === '{') {
+      if (Native && Native.validateConfig) {
+        try {
+          var vr = JSON.parse(Native.validateConfig(content));
+          if (!vr.ok) {
+            toast(vr.error || t('配置校验失败', 'Invalid config'));
+            return;
+          }
+        } catch (e) {
+          toast(e.message || String(e));
+          return;
+        }
+      }
+      var profName = uniqueProfileName(stripExt(name));
+      if (Native && Native.saveProfile) {
+        try {
+          var sr = JSON.parse(Native.saveProfile('', profName, content));
+          if (!sr.ok) { toast(sr.error || 'Save failed'); return; }
+          state.activeProfileId = sr.id;
+        } catch (e) {
+          toast(e.message || String(e));
+          return;
+        }
+      } else {
+        var newId = 'f_' + Date.now();
+        state.profiles.push({ id: newId, name: profName, config: content });
+        state.activeProfileId = newId;
+      }
+      loadProfiles();
+      renderNodes();
+      closeSheet('sheetImport');
+      toast(t('已导入配置: ', 'Imported: ') + profName);
+      return;
+    }
+    // Otherwise treat file content as URIs / Base64 subscription
+    importInput(content);
+  };
+
   function applyTheme(pref) {
-    const p = pref || localStorage.getItem('km_theme') || 'system';
-    localStorage.setItem('km_theme', p);
-    const dark = p === 'dark' || (p === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches);
+    var p = pref || storeGet('km_theme', 'system');
+    storeSet('km_theme', p);
+    var prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+    var dark = p === 'dark' || (p === 'system' && prefersDark);
     document.documentElement.setAttribute('data-theme', dark ? 'dark' : 'light');
-    if (Native && Native.setStatusBarAppearance) Native.setStatusBarAppearance(dark);
-    document.querySelectorAll('#themeSeg button').forEach((b) => b.classList.toggle('active', b.dataset.th === p));
+    if (Native && Native.setStatusBarAppearance) {
+      try { Native.setStatusBarAppearance(dark); } catch (_) {}
+    }
+    var btns = document.querySelectorAll('#themeSeg button');
+    for (var i = 0; i < btns.length; i++) {
+      btns[i].classList.toggle('active', btns[i].getAttribute('data-th') === p);
+    }
     drawSpark();
   }
 
   function applyLang(lang) {
-    const l = lang || localStorage.getItem('km_lang') || 'zh';
-    localStorage.setItem('km_lang', l);
+    var l = lang || storeGet('km_lang', 'zh');
+    storeSet('km_lang', l);
     document.documentElement.setAttribute('data-lang', l);
     document.documentElement.lang = l === 'zh' ? 'zh-CN' : 'en';
-    document.querySelectorAll('#langSeg button').forEach((b) => b.classList.toggle('active', b.dataset.lg === l));
+    var btns = document.querySelectorAll('#langSeg button');
+    for (var i = 0; i < btns.length; i++) {
+      btns[i].classList.toggle('active', btns[i].getAttribute('data-lg') === l);
+    }
     renderVpnState();
+    renderModes();
     renderNodes();
     renderTraffic();
     renderProfiles();
-    if ($('trafficSearch')) $('trafficSearch').placeholder = t('搜索域名 / 规则 / 节点…', 'Search host / rule / node…');
+    var sInp = $('trafficSearch');
+    if (sInp) sInp.placeholder = t('搜索域名 / 规则 / 节点…', 'Search host / rule / node…');
+    var pInp = $('inpProfName');
+    if (pInp) pInp.placeholder = t('配置名称', 'Profile name');
+    var uInp = $('inpUri');
+    if (uInp) {
+      uInp.placeholder = t(
+        '粘贴节点 URI（支持多行/Base64）或完整 JSONC 配置\nss:// | hy2:// | tuic:// | anytls:// | vless:// | kpp:// | ktp:// | { ... }',
+        'Paste node URI (multi-line/Base64) or full JSONC config\nss:// | hy2:// | tuic:// | anytls:// | vless:// | kpp:// | ktp:// | { ... }'
+      );
+    }
   }
 
   function switchPage(page) {
     state.page = page;
-    document.querySelectorAll('.page').forEach((p) => p.classList.toggle('active', p.id === 'page-' + page));
-    document.querySelectorAll('.tab-btn').forEach((b) => b.classList.toggle('active', b.dataset.page === page));
+    var pages = document.querySelectorAll('.page');
+    for (var i = 0; i < pages.length; i++) {
+      pages[i].classList.toggle('active', pages[i].id === 'page-' + page);
+    }
+    var tabs = document.querySelectorAll('.tab-btn');
+    for (var j = 0; j < tabs.length; j++) {
+      tabs[j].classList.toggle('active', tabs[j].getAttribute('data-page') === page);
+    }
     if (page === 'home') drawSpark();
     if (page === 'traffic') refreshTraffic();
     if (page === 'nodes') renderNodes();
@@ -82,20 +285,32 @@
   }
 
   window.__kwikHandleBack = function () {
-    const openSheet = document.querySelector('.sheet-bg.open');
-    if (openSheet) { openSheet.classList.remove('open'); return true; }
+    var openSheetEl = document.querySelector('.sheet-bg.open');
+    if (openSheetEl) { openSheetEl.classList.remove('open'); return true; }
     if (state.page !== 'home') { switchPage('home'); return true; }
     return false;
   };
 
-  function openSheet(id) { $(id)?.classList.add('open'); }
-  function closeSheet(id) { $(id)?.classList.remove('open'); }
-  document.querySelectorAll('[data-close]').forEach((b) => {
-    b.onclick = () => closeSheet(b.dataset.close);
-  });
-  document.querySelectorAll('.sheet-bg').forEach((bg) => {
-    bg.onclick = (e) => { if (e.target === bg) bg.classList.remove('open'); };
-  });
+  function openSheet(id) {
+    var el = $(id);
+    if (el) el.classList.add('open');
+  }
+  function closeSheet(id) {
+    var el = $(id);
+    if (el) el.classList.remove('open');
+  }
+  var closeBtns = document.querySelectorAll('[data-close]');
+  for (var ci = 0; ci < closeBtns.length; ci++) {
+    (function (b) {
+      b.onclick = function () { closeSheet(b.getAttribute('data-close')); };
+    })(closeBtns[ci]);
+  }
+  var sheetBgs = document.querySelectorAll('.sheet-bg');
+  for (var si = 0; si < sheetBgs.length; si++) {
+    (function (bg) {
+      bg.onclick = function (e) { if (e.target === bg) bg.classList.remove('open'); };
+    })(sheetBgs[si]);
+  }
 
   function showInfo(title, obj) {
     $('infoTitle').textContent = title;
@@ -104,11 +319,11 @@
   }
 
   function renderVpnState() {
-    const st = state.vpnState || 'STOPPED';
-    const btn = $('btnPower');
-    const dot = $('chipDot');
-    const hs = $('heroStatus');
-    const sub = $('heroSub');
+    var st = state.vpnState || 'STOPPED';
+    var btn = $('btnPower');
+    var dot = $('chipDot');
+    var hs = $('heroStatus');
+    var sub = $('heroSub');
     if (btn) btn.setAttribute('data-state', st);
     if (dot) dot.className = 'chip-dot' + (st === 'RUNNING' ? ' on' : (st === 'CONNECTING' ? ' busy' : ''));
     if (hs) {
@@ -134,288 +349,91 @@
   };
 
   function drawSpark() {
-    const c = $('homeSpark');
+    var c = $('homeSpark');
     if (!c) return;
-    const ctx = c.getContext('2d');
-    const w = c.width, h = c.height;
+    var ctx = c.getContext('2d');
+    if (!ctx) return;
+    var w = c.width, h = c.height;
     ctx.clearRect(0, 0, w, h);
-    const max = Math.max(1024, ...state.tx, ...state.rx);
-    const draw = (arr, color) => {
+    var max = 1024;
+    for (var m = 0; m < state.tx.length; m++) {
+      if (state.tx[m] > max) max = state.tx[m];
+      if (state.rx[m] > max) max = state.rx[m];
+    }
+    var isDark = document.documentElement.getAttribute('data-theme') === 'dark';
+    var drawLine = function (arr, color) {
       ctx.beginPath();
       ctx.strokeStyle = color;
       ctx.lineWidth = 3;
-      arr.forEach((v, i) => {
-        const x = (i / (arr.length - 1)) * w;
-        const y = h - 6 - (v / max) * (h - 14);
+      ctx.lineJoin = 'round';
+      for (var i = 0; i < arr.length; i++) {
+        var x = (i / (arr.length - 1)) * w;
+        var y = h - 6 - (arr[i] / max) * (h - 14);
         if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
-      });
+      }
       ctx.stroke();
     };
-    draw(state.rx, '#0284C7');
-    draw(state.tx, '#10B981');
+    drawLine(state.rx, isDark ? '#38BDF8' : '#0284C7');
+    drawLine(state.tx, '#10B981');
   }
 
   function renderModes() {
-    const seg = $('modeSeg');
+    var seg = $('modeSeg');
     if (!seg) return;
     seg.innerHTML = '';
-    const labels = {
+    var labels = {
       rule: t('规则', 'Rule'),
       global: t('全局', 'Global'),
       direct: t('直连', 'Direct'),
     };
-    state.modes.forEach((m) => {
-      const b = document.createElement('button');
+    state.modes.forEach(function (m) {
+      var b = document.createElement('button');
       b.type = 'button';
-      b.textContent = labels[m.toLowerCase()] || m;
-      b.className = m.toLowerCase() === state.mode.toLowerCase() ? 'active' : '';
-      b.onclick = async () => {
-        try {
-          if (Native && Native.setOutboundMode) {
-            const r = JSON.parse(Native.setOutboundMode(m));
-            if (!r.ok) throw new Error(r.error);
-          } else {
-            await fetch(API + '/mode', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ mode: m }) });
-          }
+      b.textContent = labels[String(m).toLowerCase()] || m;
+      b.className = String(m).toLowerCase() === String(state.mode).toLowerCase() ? 'active' : '';
+      b.onclick = function () {
+        if (state.vpnState !== 'RUNNING') {
           state.mode = m;
           renderModes();
-          toast(`${t('已切换模式', 'Mode')}: ${b.textContent}`);
+          toast(t('已选择模式（启动 VPN 后生效）: ', 'Selected mode (start VPN to apply): ') + b.textContent);
+          return;
+        }
+        try {
+          if (Native && Native.setOutboundMode) {
+            var r = JSON.parse(Native.setOutboundMode(m));
+            if (!r.ok) throw new Error(r.error);
+            state.mode = m;
+            renderModes();
+            toast(t('已切换模式: ', 'Mode: ') + b.textContent);
+          } else {
+            fetch(API + '/mode', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ mode: m }),
+            }).then(function () {
+              state.mode = m;
+              renderModes();
+              toast(t('已切换模式: ', 'Mode: ') + b.textContent);
+            }, function (err) { toast(err.message || String(err)); });
+          }
         } catch (err) { toast(err.message || String(err)); }
       };
       seg.appendChild(b);
     });
   }
 
-  function renderNodes() {
-    const box = $('nodesContainer');
-    const empty = $('nodesEmpty');
-    const groups = (state.health && Array.isArray(state.health.groups)) ? state.health.groups : [];
-    const homeCard = $('homeActiveGroupCard');
-    if (homeCard) {
-      if (groups.length) {
-        homeCard.style.display = 'block';
-        $('homeGroupSummary').innerHTML = `<div class="row-between" style="margin-top:6px;"><strong>${esc(groups[0].tag)}</strong><span class="group-meta">${esc(groups[0].selected || '—')}</span></div>`;
-      } else {
-        homeCard.style.display = 'none';
-      }
-    }
-    if (!box) return;
-    if (!groups.length) {
-      box.innerHTML = '';
-      if (empty) empty.style.display = 'block';
-      return;
-    }
-    if (empty) empty.style.display = 'none';
-    box.innerHTML = '';
-    groups.forEach((g) => {
-      const card = document.createElement('div');
-      card.className = 'card group-card';
-      card.innerHTML = `<div class="group-head"><span class="group-name">${esc(g.tag)}</span><span class="group-meta">${esc(g.type)} · ${esc(g.selected || '—')}</span></div>`;
-      const grid = document.createElement('div');
-      grid.className = 'node-grid';
-      (g.members || []).forEach((m) => {
-        const b = document.createElement('button');
-        b.type = 'button';
-        b.className = 'node-card' + (m === g.selected ? ' sel' : '');
-        const delay = g.delays && g.delays[m];
-        const dTxt = typeof delay === 'number' ? (delay > 0 ? delay + ' ms' : 'timeout') : '—';
-        b.innerHTML = `<div class="node-name">${esc(m)}</div><div class="node-sub"><span>${esc(g.type)}</span><span>${dTxt}</span></div>`;
-        b.onclick = () => {
-          try {
-            if (Native && Native.selectOutbound) {
-              const r = JSON.parse(Native.selectOutbound(g.tag, m));
-              if (!r.ok) throw new Error(r.error);
-            }
-            g.selected = m;
-            renderNodes();
-            toast(`${g.tag} → ${m}`);
-          } catch (err) { toast(err.message || String(err)); }
-        };
-        grid.appendChild(b);
-      });
-      card.appendChild(grid);
-      box.appendChild(card);
-    });
-  }
-
-  async function pollHealth() {
-    let h = null;
-    try {
-      if (Native && Native.getHealth) {
-        h = JSON.parse(Native.getHealth());
-      } else {
-        const res = await fetch(API + '/health');
-        h = await res.json();
-      }
-    } catch (_) {}
-    if (!h || !h.ok) return;
-    state.health = h;
-    const now = Date.now();
-    const up = Number(h.total_up_bytes) || 0;
-    const down = Number(h.total_down_bytes) || 0;
-    if (state.prevTs > 0 && now > state.prevTs) {
-      const dt = (now - state.prevTs) / 1000;
-      const rUp = Math.max(0, (up - state.prevUp) / dt);
-      const rDown = Math.max(0, (down - state.prevDown) / dt);
-      state.tx.push(rUp); state.tx.shift();
-      state.rx.push(rDown); state.rx.shift();
-      $('speedTx').textContent = fmtBytes(rUp) + '/s';
-      $('speedRx').textContent = fmtBytes(rDown) + '/s';
-    }
-    state.prevUp = up; state.prevDown = down; state.prevTs = now;
-    $('totalTx').textContent = fmtBytes(up);
-    $('totalRx').textContent = fmtBytes(down);
-    $('homeConns').textContent = String(h.active_connections || 0);
-    $('homeUptime').textContent = `${h.uptime_sec || 0}s`;
-    if (h.outbound_mode) state.mode = String(h.outbound_mode);
-    if (Array.isArray(h.outbound_modes) && h.outbound_modes.length) state.modes = h.outbound_modes;
-    renderModes();
-    renderNodes();
-    if (state.page === 'home') drawSpark();
-    if ($('engineInfo')) {
-      $('engineInfo').textContent = `Kwik ${h.version || ''} · up ${h.uptime_sec || 0}s · MITM ${h.mitm_enabled ? 'ON' : 'OFF'}`;
-    }
-  }
-
-  async function refreshTraffic() {
-    if (state.paused) return;
-    try {
-      if (state.trafficTab === 'active') {
-        const r = await fetch(API + '/connections').then((x) => x.json());
-        state.conns = (r && r.connections) || [];
-      } else if (state.trafficTab === 'history') {
-        const r = await fetch(API + '/requests?limit=80').then((x) => x.json());
-        state.reqs = (r && r.requests) || [];
-      } else if (state.trafficTab === 'mitm') {
-        const [st, caps] = await Promise.all([
-          fetch(API + '/mitm/status').then((x) => x.json()),
-          fetch(API + '/mitm/captures?limit=80').then((x) => x.json()),
-        ]);
-        state.mitmStatus = st;
-        state.mitmCaptures = (caps && caps.captures) || [];
-      }
-    } catch (_) {}
-    renderTraffic();
-  }
-
-  function renderTraffic() {
-    const list = $('trafficList');
-    const mitmBar = $('mitmBar');
-    if (!list) return;
-    const q = ($('trafficSearch')?.value || '').trim().toLowerCase();
-    mitmBar.style.display = state.trafficTab === 'mitm' ? 'block' : 'none';
-
-    if (state.trafficTab === 'mitm') {
-      const st = state.mitmStatus;
-      $('mitmSub').textContent = st && st.configured
-        ? `${st.enabled ? t('已启用', 'Enabled') : t('已暂停', 'Paused')} · ${st.captures_count || 0} ${t('条抓包', 'captures')}`
-        : t('当前配置未启用 MITM', 'MITM not configured in active profile');
-      $('btnToggleMitm').textContent = st && st.enabled ? t('暂停', 'Pause') : t('开启', 'Enable');
-      const items = state.mitmCaptures.filter((c) => !q || `${c.method} ${c.url} ${c.host} ${c.rule_name}`.toLowerCase().includes(q));
-      list.innerHTML = items.length ? items.map((c, idx) => `
-        <div class="conn-card" data-cap="${idx}">
-          <div class="conn-host">${esc(c.method)} ${esc(c.url)}</div>
-          <div class="conn-meta">
-            <span class="badge ${c.status >= 400 ? 'bad' : 'ok'}">${c.status}</span>
-            ${c.rewritten ? `<span class="badge acc">${t('已重写', 'Rewritten')}</span>` : ''}
-            <span>${c.duration_ms || 0}ms</span>
-            ${c.rule_name ? `<span>${esc(c.rule_name)}</span>` : ''}
-          </div>
-        </div>
-      `).join('') : `<div class="empty-box"><div class="empty-sub">${t('暂无抓包记录', 'No MITM captures yet')}</div></div>`;
-      list.querySelectorAll('[data-cap]').forEach((el) => {
-        el.onclick = () => showInfo('MITM Capture', items[Number(el.dataset.cap)]);
-      });
-      return;
-    }
-
-    const src = state.trafficTab === 'active' ? state.conns : state.reqs;
-    const filtered = src.filter((c) => !q || `${c.host} ${c.outbound} ${c.rule_summary}`.toLowerCase().includes(q));
-    list.innerHTML = filtered.length ? filtered.map((c, idx) => `
-      <div class="conn-card" data-idx="${idx}">
-        <div class="conn-host">${esc(c.host)}:${esc(c.port)}</div>
-        <div class="conn-meta">
-          <span class="badge acc">${esc(c.outbound || '—')}</span>
-          <span class="badge">${esc(c.network || 'tcp')}</span>
-          <span>↑ ${fmtBytes(c.up_bytes)} · ↓ ${fmtBytes(c.down_bytes)}</span>
-          ${c.rule_summary ? `<span>${esc(c.rule_summary)}</span>` : ''}
-        </div>
-      </div>
-    `).join('') : `<div class="empty-box"><div class="empty-sub">${t('暂无流量记录', 'No traffic records')}</div></div>`;
-    list.querySelectorAll('[data-idx]').forEach((el) => {
-      el.onclick = () => showInfo('Connection Detail', filtered[Number(el.dataset.idx)]);
-    });
-  }
-
-  function loadProfiles() {
-    if (Native && Native.listProfiles) {
-      const res = JSON.parse(Native.listProfiles());
-      state.profiles = res.profiles || [];
-      state.activeProfileId = res.activeId || 'default';
-    } else if (!state.profiles.length) {
-      state.profiles = [{ id: 'default', name: 'Default', config: '{\n  "mode": "client",\n  "api_listen": "127.0.0.1:10811"\n}' }];
-    }
-    renderProfiles();
-  }
-
-  function activeProfile() {
-    return state.profiles.find((p) => p.id === state.activeProfileId) || state.profiles[0] || { id: 'default', name: 'Default', config: '{}' };
-  }
-
-  function renderProfiles() {
-    const ap = activeProfile();
-    if ($('activeProfName')) $('activeProfName').textContent = ap.name || 'Default';
-    const list = $('profList');
-    if (!list) return;
-    list.innerHTML = '';
-    state.profiles.forEach((p) => {
-      const row = document.createElement('div');
-      row.className = 'prof-item' + (p.id === state.activeProfileId ? ' active' : '');
-      row.innerHTML = `
-        <div style="min-width:0;flex:1;">
-          <div style="font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(p.name)}</div>
-          <div class="muted mono">${esc(p.id)}</div>
-        </div>
-        <div class="row-gap">
-          <button type="button" class="pill-ghost" data-edit>${t('编辑', 'Edit')}</button>
-          <button type="button" class="pill-ghost danger" data-del>×</button>
-        </div>
-      `;
-      row.onclick = (e) => {
-        if (e.target.closest('button')) return;
-        state.activeProfileId = p.id;
-        if (Native && Native.setActiveProfile) Native.setActiveProfile(p.id);
-        renderProfiles();
-        toast(`${t('已切换配置', 'Active')}: ${p.name}`);
-      };
-      row.querySelector('[data-edit]').onclick = () => {
-        state.editingProfileId = p.id;
-        $('inpProfName').value = p.name;
-        $('inpJsonc').value = p.config || '{}';
-        openSheet('sheetEditor');
-      };
-      row.querySelector('[data-del]').onclick = () => {
-        if (!Native || !Native.deleteProfile) return;
-        const r = JSON.parse(Native.deleteProfile(p.id));
-        if (!r.ok) { toast(r.error); return; }
-        loadProfiles();
-      };
-      list.appendChild(row);
-    });
-  }
-
   function stripJsonc(src) {
-    let out = '';
-    let inStr = false;
-    let esc = false;
-    for (let i = 0; i < src.length; i++) {
-      const ch = src[i];
-      const next = src[i + 1];
+    var out = '';
+    var inStr = false;
+    var escaped = false;
+    for (var i = 0; i < src.length; i++) {
+      var ch = src[i];
+      var next = src[i + 1];
       if (inStr) {
         out += ch;
-        if (esc) { esc = false; }
-        else if (ch === '\\') { esc = true; }
-        else if (ch === '"') { inStr = false; }
+        if (escaped) escaped = false;
+        else if (ch === '\\') escaped = true;
+        else if (ch === '"') inStr = false;
         continue;
       }
       if (ch === '"') { inStr = true; out += ch; continue; }
@@ -435,176 +453,722 @@
     return out;
   }
 
-  async function importNodeUri(raw) {
-    const uri = String(raw || '').trim();
-    if (!uri) { toast(t('请输入节点 URI', 'Enter a node URI')); return; }
-    try {
-      let outbound;
-      if (Native && Native.importUri) {
-        const r = JSON.parse(Native.importUri(uri));
-        if (!r.ok) throw new Error(r.error);
-        outbound = r.outbound;
+  function stripTrailingCommas(src) {
+    var out = '';
+    var inStr = false;
+    var escaped = false;
+    for (var i = 0; i < src.length; i++) {
+      var ch = src[i];
+      if (inStr) {
+        out += ch;
+        if (escaped) escaped = false;
+        else if (ch === '\\') escaped = true;
+        else if (ch === '"') inStr = false;
+        continue;
+      }
+      if (ch === '"') { inStr = true; out += ch; continue; }
+      if (ch === ',') {
+        var j = i + 1;
+        while (j < src.length && (src[j] === ' ' || src[j] === '\t' || src[j] === '\r' || src[j] === '\n')) j++;
+        if (src[j] === '}' || src[j] === ']') continue;
+      }
+      out += ch;
+    }
+    return out;
+  }
+
+  function parseJsoncLoose(src) {
+    var clean = stripTrailingCommas(stripJsonc(String(src || '{}')));
+    return JSON.parse(clean);
+  }
+
+  function buildOfflineGroups() {
+    var ap = activeProfile();
+    if (!ap || !ap.config) return [];
+    var cfg;
+    try { cfg = parseJsoncLoose(ap.config); } catch (_) { return []; }
+    if (!cfg || !Array.isArray(cfg.outbounds)) return [];
+    var typeMap = {};
+    cfg.outbounds.forEach(function (o) {
+      if (o && o.tag) typeMap[o.tag] = o.type || 'proxy';
+    });
+    var groups = [];
+    cfg.outbounds.forEach(function (o) {
+      if (!o || !o.tag) return;
+      if (o.type === 'selector' || o.type === 'urltest' || o.type === 'fallback') {
+        groups.push({
+          tag: o.tag,
+          type: o.type,
+          selected: o.default || (Array.isArray(o.outbounds) && o.outbounds[0]) || '',
+          members: Array.isArray(o.outbounds) ? o.outbounds : [],
+          delays: {},
+          types: typeMap,
+        });
+      }
+    });
+    if (!groups.length) {
+      var nodes = cfg.outbounds.filter(function (o) {
+        return o && o.tag && o.type !== 'direct' && o.type !== 'block';
+      });
+      if (nodes.length) {
+        groups.push({
+          tag: 'outbounds',
+          type: 'list',
+          selected: nodes[0].tag,
+          members: nodes.map(function (o) { return o.tag; }),
+          delays: {},
+          types: typeMap,
+        });
+      }
+    }
+    return groups;
+  }
+
+  function renderNodes() {
+    var box = $('nodesContainer');
+    var empty = $('nodesEmpty');
+    var banner = $('nodesPreviewBanner');
+    var liveGroups = (state.health && Array.isArray(state.health.groups) && state.health.groups.length)
+      ? state.health.groups
+      : null;
+    var isPreview = !liveGroups;
+    var groups = liveGroups || buildOfflineGroups();
+
+    var homeCard = $('homeActiveGroupCard');
+    if (homeCard) {
+      if (groups.length) {
+        homeCard.style.display = 'block';
+        $('homeGroupSummary').innerHTML =
+          '<div class="row-between" style="margin-top:6px;">' +
+          '<strong>' + esc(groups[0].tag) + '</strong>' +
+          '<span class="group-meta">' + esc(groups[0].selected || '—') + '</span>' +
+          '</div>';
       } else {
-        throw new Error('Requires Android runtime');
+        homeCard.style.display = 'none';
       }
-      const ap = activeProfile();
-      const cfg = JSON.parse(stripJsonc(ap.config || '{}'));
+    }
+    if (banner) banner.style.display = (isPreview && groups.length) ? 'block' : 'none';
+    if (!box) return;
+    if (!groups.length) {
+      box.innerHTML = '';
+      if (empty) empty.style.display = 'block';
+      return;
+    }
+    if (empty) empty.style.display = 'none';
+    box.innerHTML = '';
+    groups.forEach(function (g) {
+      var card = document.createElement('div');
+      card.className = 'card group-card';
+      card.innerHTML =
+        '<div class="group-head">' +
+        '<span class="group-name">' + esc(g.tag) + '</span>' +
+        '<span class="group-meta">' + esc(g.type) + ' · ' + esc(g.selected || '—') + '</span>' +
+        '</div>';
+      var grid = document.createElement('div');
+      grid.className = 'node-grid';
+      (g.members || []).forEach(function (m) {
+        var b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'node-card' + (m === g.selected ? ' sel' : '');
+        var delay = g.delays && g.delays[m];
+        var dTxt = typeof delay === 'number' ? (delay > 0 ? delay + ' ms' : 'timeout') : (isPreview ? t('预览', 'preview') : '—');
+        var subType = (g.types && g.types[m]) || g.type;
+        b.innerHTML =
+          '<div class="node-name">' + esc(m) + '</div>' +
+          '<div class="node-sub"><span>' + esc(subType) + '</span><span>' + esc(dTxt) + '</span></div>';
+        b.onclick = function () {
+          if (isPreview) {
+            toast(t('请先启动 VPN 后切换节点', 'Start VPN to switch active node'));
+            return;
+          }
+          try {
+            if (Native && Native.selectOutbound) {
+              var r = JSON.parse(Native.selectOutbound(g.tag, m));
+              if (!r.ok) throw new Error(r.error);
+            }
+            g.selected = m;
+            renderNodes();
+            toast(g.tag + ' → ' + m);
+          } catch (err) { toast(err.message || String(err)); }
+        };
+        grid.appendChild(b);
+      });
+      card.appendChild(grid);
+      box.appendChild(card);
+    });
+  }
+
+  function pollHealth() {
+    var handle = function (h) {
+      if (!h || !h.ok) return;
+      state.health = h;
+      var now = Date.now();
+      var up = Number(h.total_up_bytes) || 0;
+      var down = Number(h.total_down_bytes) || 0;
+      if (state.prevTs > 0 && now > state.prevTs) {
+        var dt = (now - state.prevTs) / 1000;
+        var rUp = Math.max(0, (up - state.prevUp) / dt);
+        var rDown = Math.max(0, (down - state.prevDown) / dt);
+        state.tx.push(rUp); state.tx.shift();
+        state.rx.push(rDown); state.rx.shift();
+        $('speedTx').textContent = fmtBytes(rUp) + '/s';
+        $('speedRx').textContent = fmtBytes(rDown) + '/s';
+      }
+      state.prevUp = up; state.prevDown = down; state.prevTs = now;
+      $('totalTx').textContent = fmtBytes(up);
+      $('totalRx').textContent = fmtBytes(down);
+      $('homeConns').textContent = String(h.active_connections || 0);
+      $('homeUptime').textContent = (h.uptime_sec || 0) + 's';
+      if (h.outbound_mode) state.mode = String(h.outbound_mode);
+      if (Array.isArray(h.outbound_modes) && h.outbound_modes.length) state.modes = h.outbound_modes;
+      renderModes();
+      renderNodes();
+      if (state.page === 'home') drawSpark();
+      var info = $('engineInfo');
+      if (info) {
+        info.textContent = 'Kwik ' + (h.version || '') + ' · up ' + (h.uptime_sec || 0) + 's · MITM ' + (h.mitm_enabled ? 'ON' : 'OFF');
+      }
+    };
+    try {
+      if (Native && Native.getHealth) {
+        handle(JSON.parse(Native.getHealth()));
+        return;
+      }
+    } catch (_) {}
+    if (state.vpnState === 'RUNNING') {
+      fetch(API + '/health').then(function (r) { return r.json(); }).then(handle, function () {});
+    }
+  }
+
+  function refreshTraffic() {
+    if (state.paused || state.vpnState !== 'RUNNING') {
+      renderTraffic();
+      return;
+    }
+    if (state.trafficTab === 'active') {
+      fetch(API + '/connections').then(function (x) { return x.json(); }).then(function (r) {
+        state.conns = (r && r.connections) || [];
+        renderTraffic();
+      }, function () { renderTraffic(); });
+    } else if (state.trafficTab === 'history') {
+      fetch(API + '/requests?limit=80').then(function (x) { return x.json(); }).then(function (r) {
+        state.reqs = (r && r.requests) || [];
+        renderTraffic();
+      }, function () { renderTraffic(); });
+    } else if (state.trafficTab === 'mitm') {
+      Promise.all([
+        fetch(API + '/mitm/status').then(function (x) { return x.json(); }),
+        fetch(API + '/mitm/captures?limit=80').then(function (x) { return x.json(); }),
+      ]).then(function (arr) {
+        state.mitmStatus = arr[0];
+        state.mitmCaptures = (arr[1] && arr[1].captures) || [];
+        renderTraffic();
+      }, function () { renderTraffic(); });
+    }
+  }
+
+  function renderTraffic() {
+    var list = $('trafficList');
+    var mitmBar = $('mitmBar');
+    if (!list) return;
+    var sInp = $('trafficSearch');
+    var q = (sInp ? sInp.value : '').trim().toLowerCase();
+    mitmBar.style.display = state.trafficTab === 'mitm' ? 'block' : 'none';
+
+    if (state.trafficTab === 'mitm') {
+      var st = state.mitmStatus;
+      $('mitmSub').textContent = (st && st.configured)
+        ? ((st.enabled ? t('已启用', 'Enabled') : t('已暂停', 'Paused')) + ' · ' + (st.captures_count || 0) + ' ' + t('条抓包', 'captures'))
+        : t('当前配置未启用 MITM', 'MITM not configured in active profile');
+      $('btnToggleMitm').textContent = (st && st.enabled) ? t('暂停', 'Pause') : t('开启', 'Enable');
+      var items = state.mitmCaptures.filter(function (c) {
+        return !q || (c.method + ' ' + c.url + ' ' + c.host + ' ' + c.rule_name).toLowerCase().indexOf(q) >= 0;
+      });
+      list.innerHTML = items.length ? items.map(function (c, idx) {
+        return '<div class="conn-card" data-cap="' + idx + '">' +
+          '<div class="conn-host">' + esc(c.method) + ' ' + esc(c.url) + '</div>' +
+          '<div class="conn-meta">' +
+          '<span class="badge ' + (c.status >= 400 ? 'bad' : 'ok') + '">' + esc(c.status) + '</span>' +
+          (c.rewritten ? '<span class="badge acc">' + t('已重写', 'Rewritten') + '</span>' : '') +
+          '<span>' + (c.duration_ms || 0) + 'ms</span>' +
+          (c.rule_name ? '<span>' + esc(c.rule_name) + '</span>' : '') +
+          '</div></div>';
+      }).join('') : '<div class="empty-box"><div class="empty-sub">' + t('暂无抓包记录', 'No MITM captures yet') + '</div></div>';
+      var capEls = list.querySelectorAll('[data-cap]');
+      for (var ci = 0; ci < capEls.length; ci++) {
+        (function (el) {
+          el.onclick = function () { showInfo('MITM Capture', items[Number(el.getAttribute('data-cap'))]); };
+        })(capEls[ci]);
+      }
+      return;
+    }
+
+    var src = state.trafficTab === 'active' ? state.conns : state.reqs;
+    var filtered = src.filter(function (c) {
+      return !q || (c.host + ' ' + c.outbound + ' ' + c.rule_summary).toLowerCase().indexOf(q) >= 0;
+    });
+    list.innerHTML = filtered.length ? filtered.map(function (c, idx) {
+      return '<div class="conn-card" data-idx="' + idx + '">' +
+        '<div class="conn-host">' + esc(c.host) + ':' + esc(c.port) + '</div>' +
+        '<div class="conn-meta">' +
+        '<span class="badge acc">' + esc(c.outbound || '—') + '</span>' +
+        '<span class="badge">' + esc(c.network || 'tcp') + '</span>' +
+        '<span>↑ ' + fmtBytes(c.up_bytes) + ' · ↓ ' + fmtBytes(c.down_bytes) + '</span>' +
+        (c.rule_summary ? '<span>' + esc(c.rule_summary) + '</span>' : '') +
+        '</div></div>';
+    }).join('') : '<div class="empty-box"><div class="empty-sub">' + t('暂无流量记录', 'No traffic records') + '</div></div>';
+    var idxEls = list.querySelectorAll('[data-idx]');
+    for (var ii = 0; ii < idxEls.length; ii++) {
+      (function (el) {
+        el.onclick = function () { showInfo('Connection Detail', filtered[Number(el.getAttribute('data-idx'))]); };
+      })(idxEls[ii]);
+    }
+  }
+
+  function loadProfiles() {
+    try {
+      if (Native && Native.listProfiles) {
+        var res = JSON.parse(Native.listProfiles());
+        state.profiles = Array.isArray(res.profiles) ? res.profiles : [];
+        state.activeProfileId = res.activeId || 'default';
+      } else if (!state.profiles.length) {
+        state.profiles = [{ id: 'default', name: 'Default', config: STARTER_CONFIG }];
+      }
+    } catch (e) {
+      if (!state.profiles.length) {
+        state.profiles = [{ id: 'default', name: 'Default', config: STARTER_CONFIG }];
+      }
+    }
+    renderProfiles();
+  }
+
+  function activeProfile() {
+    for (var i = 0; i < state.profiles.length; i++) {
+      if (state.profiles[i].id === state.activeProfileId) return state.profiles[i];
+    }
+    return state.profiles[0] || { id: 'default', name: 'Default', config: STARTER_CONFIG };
+  }
+
+  function renderProfiles() {
+    var ap = activeProfile();
+    if ($('activeProfName')) $('activeProfName').textContent = ap.name || 'Default';
+    var list = $('profList');
+    if (!list) return;
+    list.innerHTML = '';
+    state.profiles.forEach(function (p) {
+      var row = document.createElement('div');
+      row.className = 'prof-item' + (p.id === state.activeProfileId ? ' active' : '');
+      row.innerHTML =
+        '<div class="prof-info">' +
+        '<div class="prof-name">' + esc(p.name) + '</div>' +
+        '<div class="prof-id">' + esc(p.id) + '</div>' +
+        '</div>' +
+        '<div class="row-gap">' +
+        '<button type="button" class="pill-ghost sm" data-edit>' + t('编辑', 'Edit') + '</button>' +
+        '<button type="button" class="icon-btn-circle danger" data-del aria-label="Delete">' +
+        '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>' +
+        '</button>' +
+        '</div>';
+      row.onclick = function (e) {
+        if (e.target && e.target.closest && e.target.closest('button')) return;
+        state.activeProfileId = p.id;
+        if (Native && Native.setActiveProfile) {
+          try { Native.setActiveProfile(p.id); } catch (_) {}
+        }
+        renderProfiles();
+        renderNodes();
+        toast(t('已切换配置: ', 'Active: ') + p.name);
+      };
+      row.querySelector('[data-edit]').onclick = function () {
+        state.editingProfileId = p.id;
+        $('inpProfName').value = p.name;
+        $('inpJsonc').value = p.config || STARTER_CONFIG;
+        openSheet('sheetEditor');
+      };
+      row.querySelector('[data-del]').onclick = function () {
+        if (!Native || !Native.deleteProfile) {
+          if (state.profiles.length <= 1) { toast(t('不能删除最后一个配置', 'Cannot delete last profile')); return; }
+          state.profiles = state.profiles.filter(function (x) { return x.id !== p.id; });
+          if (state.activeProfileId === p.id) state.activeProfileId = state.profiles[0].id;
+          renderProfiles();
+          renderNodes();
+          toast(t('已删除配置', 'Deleted'));
+          return;
+        }
+        try {
+          var r = JSON.parse(Native.deleteProfile(p.id));
+          if (!r.ok) { toast(r.error || t('不能删除最后一个配置', 'Cannot delete last profile')); return; }
+          loadProfiles();
+          renderNodes();
+          toast(t('已删除配置', 'Deleted'));
+        } catch (err) { toast(err.message || String(err)); }
+      };
+      list.appendChild(row);
+    });
+  }
+
+  function decodeMaybeBase64(text) {
+    if (text.indexOf('://') >= 0) return text;
+    var compact = text.replace(/\s+/g, '');
+    if (compact.length < 12 || !/^[A-Za-z0-9+/=_-]+$/.test(compact)) return text;
+    try {
+      var norm = compact.replace(/-/g, '+').replace(/_/g, '/');
+      while (norm.length % 4) norm += '=';
+      var decoded = atob(norm);
+      if (decoded.indexOf('://') >= 0) return decoded;
+    } catch (_) {}
+    return text;
+  }
+
+  function importInput(raw) {
+    var input = String(raw || '').trim();
+    if (!input) {
+      toast(t('请输入节点 URI 或 JSONC 配置', 'Enter a node URI or JSONC config'));
+      return;
+    }
+
+    // Case 1: Full JSON / JSONC config
+    if (input.charAt(0) === '{') {
+      try {
+        if (Native && Native.validateConfig) {
+          var vr = JSON.parse(Native.validateConfig(input));
+          if (!vr.ok) throw new Error(vr.error || 'Invalid config');
+        } else {
+          parseJsoncLoose(input);
+        }
+        var profName = uniqueProfileName('Imported');
+        if (Native && Native.saveProfile) {
+          var sr = JSON.parse(Native.saveProfile('', profName, input));
+          if (!sr.ok) throw new Error(sr.error || 'Save failed');
+          state.activeProfileId = sr.id;
+        } else {
+          var id = 'imp_' + Date.now();
+          state.profiles.push({ id: id, name: profName, config: input });
+          state.activeProfileId = id;
+        }
+        loadProfiles();
+        renderNodes();
+        closeSheet('sheetImport');
+        $('inpUri').value = '';
+        toast(t('已导入完整配置并设为当前配置', 'Imported config & activated'));
+      } catch (err) {
+        toast(err.message || String(err));
+      }
+      return;
+    }
+
+    // Case 2: Single / multi-line node URIs (or Base64 URI list)
+    var expanded = decodeMaybeBase64(input);
+    var lines = expanded.split(/\r?\n/).map(function (s) { return s.trim(); }).filter(function (s) { return s.length > 0 && s.indexOf('://') > 0; });
+    if (!lines.length) {
+      toast(t('未识别到有效 URI 或 JSONC 配置', 'No valid URI or JSONC config found'));
+      return;
+    }
+    if (!Native || !Native.importUri) {
+      toast(t('请在 Android 客户端中导入节点 URI', 'Node URI import requires Android runtime'));
+      return;
+    }
+
+    try {
+      var ap = activeProfile();
+      var cfg = parseJsoncLoose(ap.config || STARTER_CONFIG);
       cfg.outbounds = Array.isArray(cfg.outbounds) ? cfg.outbounds : [];
-      const tag = outbound.tag || ('node-' + (cfg.outbounds.length + 1));
-      outbound.tag = tag;
-      cfg.outbounds.push(outbound);
-      const grp = cfg.outbounds.find((o) => o.type === 'selector');
-      if (grp) {
-        grp.outbounds = Array.isArray(grp.outbounds) ? grp.outbounds : [];
-        if (!grp.outbounds.includes(tag)) grp.outbounds.push(tag);
+      var existing = {};
+      cfg.outbounds.forEach(function (o) { if (o && o.tag) existing[o.tag] = true; });
+      var grp = null;
+      for (var gi = 0; gi < cfg.outbounds.length; gi++) {
+        if (cfg.outbounds[gi] && cfg.outbounds[gi].type === 'selector') { grp = cfg.outbounds[gi]; break; }
       }
-      const nextJson = JSON.stringify(cfg, null, 2);
+      if (grp && !Array.isArray(grp.outbounds)) grp.outbounds = [];
+
+      var added = 0;
+      var lastErr = '';
+      lines.forEach(function (line) {
+        try {
+          var r = JSON.parse(Native.importUri(line));
+          if (!r.ok || !r.outbound) { lastErr = r.error || 'invalid URI'; return; }
+          var ob = r.outbound;
+          var baseTag = ob.tag || ('node-' + (cfg.outbounds.length + 1));
+          var tag = baseTag;
+          var n = 2;
+          while (existing[tag]) tag = baseTag + '-' + (n++);
+          ob.tag = tag;
+          existing[tag] = true;
+          cfg.outbounds.push(ob);
+          if (grp && grp.outbounds.indexOf(tag) < 0) grp.outbounds.push(tag);
+          added++;
+        } catch (e) {
+          lastErr = e.message || String(e);
+        }
+      });
+
+      if (!added) {
+        toast(lastErr || t('节点解析失败', 'Failed to parse URI'));
+        return;
+      }
+
+      var nextJson = JSON.stringify(cfg, null, 2);
       Native.saveProfile(ap.id, ap.name, nextJson);
       loadProfiles();
+      renderNodes();
       closeSheet('sheetImport');
       $('inpUri').value = '';
-      toast(`${t('已导入节点', 'Imported')}: ${tag}`);
+      toast(t('已导入 ' + added + ' 个节点', 'Imported ' + added + ' node(s)'));
     } catch (err) {
       toast(err.message || String(err));
     }
   }
 
-  // Event wiring
-  document.querySelectorAll('.tab-btn').forEach((b) => { b.onclick = () => switchPage(b.dataset.page); });
-  $('btnProfileChip').onclick = () => switchPage('config');
-  $('btnGoNodes').onclick = () => switchPage('nodes');
-  $('btnLang').onclick = () => applyLang(isZh() ? 'en' : 'zh');
-  $('btnTheme').onclick = () => applyTheme(document.documentElement.getAttribute('data-theme') === 'dark' ? 'light' : 'dark');
-  document.querySelectorAll('#themeSeg button').forEach((b) => { b.onclick = () => applyTheme(b.dataset.th); });
-  document.querySelectorAll('#langSeg button').forEach((b) => { b.onclick = () => applyLang(b.dataset.lg); });
+  function triggerPickFile() {
+    if (Native && Native.pickConfigFile) {
+      Native.pickConfigFile();
+    } else {
+      toast(t('请在 Android 客户端中选择本地文件', 'File picker requires Android runtime'));
+    }
+  }
 
-  $('btnPower').onclick = () => {
+  // Event wiring
+  var tabBtns = document.querySelectorAll('.tab-btn');
+  for (var ti = 0; ti < tabBtns.length; ti++) {
+    (function (b) {
+      b.onclick = function () { switchPage(b.getAttribute('data-page')); };
+    })(tabBtns[ti]);
+  }
+  $('btnProfileChip').onclick = function () { switchPage('config'); };
+  $('btnGoNodes').onclick = function () { switchPage('nodes'); };
+  $('btnLang').onclick = function () { applyLang(isZh() ? 'en' : 'zh'); };
+  $('btnTheme').onclick = function () {
+    applyTheme(document.documentElement.getAttribute('data-theme') === 'dark' ? 'light' : 'dark');
+  };
+  var thBtns = document.querySelectorAll('#themeSeg button');
+  for (var thi = 0; thi < thBtns.length; thi++) {
+    (function (b) {
+      b.onclick = function () { applyTheme(b.getAttribute('data-th')); };
+    })(thBtns[thi]);
+  }
+  var lgBtns = document.querySelectorAll('#langSeg button');
+  for (var lgi = 0; lgi < lgBtns.length; lgi++) {
+    (function (b) {
+      b.onclick = function () { applyLang(b.getAttribute('data-lg')); };
+    })(lgBtns[lgi]);
+  }
+
+  $('btnPower').onclick = function () {
     if (state.vpnState === 'RUNNING' || state.vpnState === 'CONNECTING') {
       if (Native && Native.stopVpn) Native.stopVpn();
       else { state.vpnState = 'STOPPED'; renderVpnState(); }
     } else {
-      const ap = activeProfile();
-      const bypass = $('chkBypassLan') ? $('chkBypassLan').checked : true;
+      var ap = activeProfile();
+      var bypass = $('chkBypassLan') ? $('chkBypassLan').checked : true;
       if (Native && Native.startVpn) Native.startVpn(ap.config, bypass);
       else { state.vpnState = 'RUNNING'; renderVpnState(); }
     }
   };
 
-  $('qaTest').onclick = async () => {
+  $('qaTest').onclick = function () {
     if (state.vpnState !== 'RUNNING') { toast(t('请先启动 VPN', 'Start VPN first')); return; }
-    try {
-      const r = await fetch(API + '/probe').then((x) => x.json());
+    fetch(API + '/probe').then(function (x) { return x.json(); }).then(function (r) {
       showInfo(t('延迟测速结果', 'Latency Probe'), r);
-    } catch (err) { toast(err.message); }
+    }, function (err) { toast(err.message || String(err)); });
   };
-  $('qaReload').onclick = () => {
+  $('qaReload').onclick = function () {
+    if (state.vpnState !== 'RUNNING') { toast(t('请先启动 VPN', 'Start VPN first')); return; }
     if (Native && Native.reloadRules) {
-      const r = JSON.parse(Native.reloadRules());
-      toast(r.ok ? t('规则已热重载', 'Rules reloaded') : r.error);
+      try {
+        var r = JSON.parse(Native.reloadRules());
+        toast(r.ok ? t('规则已热重载', 'Rules reloaded') : (r.error || 'Reload failed'));
+      } catch (err) { toast(err.message || String(err)); }
     }
   };
-  $('qaDoctor').onclick = () => {
+  $('qaDoctor').onclick = function () {
+    if (state.vpnState !== 'RUNNING') { toast(t('请先启动 VPN', 'Start VPN first')); return; }
     if (Native && Native.runDoctor) {
-      showInfo(t('网络诊断', 'Doctor'), JSON.parse(Native.runDoctor('cloudflare.com', 443)));
+      try {
+        showInfo(t('网络诊断', 'Doctor'), JSON.parse(Native.runDoctor('cloudflare.com', 443)));
+      } catch (err) { toast(err.message || String(err)); }
     }
   };
-  $('qaImport').onclick = () => {
-    if (Native && Native.readClipboard) {
-      const txt = Native.readClipboard() || '';
-      $('inpUri').value = txt;
-    }
+  $('qaImport').onclick = function () {
     openSheet('sheetImport');
+    requestClipboard(function (txt) {
+      if (txt && txt.trim()) {
+        $('inpUri').value = txt;
+        toast(t('已粘贴剪贴板内容', 'Pasted from clipboard'));
+      } else {
+        toast(t('剪贴板为空，可手动粘贴或选文件', 'Clipboard empty — paste or pick a file'));
+      }
+    });
   };
-  $('btnOpenImport').onclick = () => openSheet('sheetImport');
-  $('btnPasteUri').onclick = () => {
-    if (Native && Native.readClipboard) $('inpUri').value = Native.readClipboard() || '';
+  $('btnOpenImport').onclick = function () { openSheet('sheetImport'); };
+  $('btnPasteUri').onclick = function () {
+    requestClipboard(function (txt) {
+      if (txt && txt.trim()) {
+        $('inpUri').value = txt;
+        toast(t('已粘贴剪贴板内容', 'Pasted from clipboard'));
+      } else {
+        toast(t('剪贴板为空', 'Clipboard is empty'));
+      }
+    });
   };
-  $('btnDoImport').onclick = () => importNodeUri($('inpUri').value);
+  $('btnPickFileImport').onclick = triggerPickFile;
+  $('btnPickFileConfig').onclick = triggerPickFile;
+  $('btnEditorPickFile').onclick = triggerPickFile;
+  $('btnDoImport').onclick = function () { importInput($('inpUri').value); };
 
-  document.querySelectorAll('#trafficSeg button').forEach((b) => {
-    b.onclick = () => {
-      state.trafficTab = b.dataset.ttab;
-      document.querySelectorAll('#trafficSeg button').forEach((x) => x.classList.toggle('active', x === b));
-      refreshTraffic();
-    };
-  });
+  var trBtns = document.querySelectorAll('#trafficSeg button');
+  for (var tri = 0; tri < trBtns.length; tri++) {
+    (function (b) {
+      b.onclick = function () {
+        state.trafficTab = b.getAttribute('data-ttab');
+        for (var k = 0; k < trBtns.length; k++) {
+          trBtns[k].classList.toggle('active', trBtns[k] === b);
+        }
+        refreshTraffic();
+      };
+    })(trBtns[tri]);
+  }
   $('trafficSearch').oninput = renderTraffic;
-  $('btnTrafficPause').onclick = () => {
+  $('btnTrafficPause').onclick = function () {
     state.paused = !state.paused;
     $('btnTrafficPause').textContent = state.paused ? t('继续', 'Resume') : t('暂停', 'Pause');
   };
-  $('btnKillAll').onclick = async () => {
-    try {
-      await fetch(API + '/connections/kill', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: 'all' }) });
+  $('btnKillAll').onclick = function () {
+    if (state.vpnState !== 'RUNNING') { toast(t('VPN 未运行', 'VPN not running')); return; }
+    fetch(API + '/connections/kill', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: 'all' }),
+    }).then(function () {
       refreshTraffic();
       toast(t('已断开全部连接', 'All connections killed'));
-    } catch (_) {}
+    }, function (err) { toast(err.message || String(err)); });
   };
-  $('btnToggleMitm').onclick = async () => {
-    const next = !(state.mitmStatus && state.mitmStatus.enabled);
-    try {
-      await fetch(API + '/mitm/toggle', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ enabled: next }) });
-      refreshTraffic();
-    } catch (err) { toast(err.message); }
+  $('btnToggleMitm').onclick = function () {
+    if (state.vpnState !== 'RUNNING') { toast(t('请先启动 VPN', 'Start VPN first')); return; }
+    var next = !(state.mitmStatus && state.mitmStatus.enabled);
+    fetch(API + '/mitm/toggle', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ enabled: next }),
+    }).then(function () { refreshTraffic(); }, function (err) { toast(err.message || String(err)); });
   };
-  const doExportCA = () => {
+  var doExportCA = function () {
     if (Native && Native.exportMitmCA) {
-      const r = JSON.parse(Native.exportMitmCA());
-      toast(r.ok ? t('已导出 kwik-ca.crt 到下载目录', 'Saved kwik-ca.crt to Downloads') : r.error);
+      try {
+        var r = JSON.parse(Native.exportMitmCA());
+        toast(r.ok ? t('已导出 kwik-ca.crt 到下载目录', 'Saved kwik-ca.crt to Downloads') : (r.error || 'Export failed'));
+      } catch (err) { toast(err.message || String(err)); }
+    } else {
+      toast(t('请在 Android 客户端中导出 CA', 'Requires Android runtime'));
     }
   };
   $('btnExportCA').onclick = doExportCA;
   $('btnSettingsExportCA').onclick = doExportCA;
 
-  $('btnNewProf').onclick = () => {
+  $('btnNewProf').onclick = function () {
     state.editingProfileId = '';
-    $('inpProfName').value = 'Profile ' + (state.profiles.length + 1);
-    $('inpJsonc').value = activeProfile().config || '{}';
+    $('inpProfName').value = uniqueProfileName('Profile ' + (state.profiles.length + 1));
+    $('inpJsonc').value = STARTER_CONFIG;
     openSheet('sheetEditor');
   };
-  $('btnFmtCfg').onclick = () => {
-    if (!Native || !Native.formatConfig) return;
-    const r = JSON.parse(Native.formatConfig($('inpJsonc').value));
-    if (r.ok) { $('inpJsonc').value = r.config; toast(t('已格式化', 'Formatted')); }
-    else toast(r.error);
+  $('btnEditorPaste').onclick = function () {
+    requestClipboard(function (txt) {
+      if (txt && txt.trim()) {
+        $('inpJsonc').value = txt;
+        toast(t('已粘贴剪贴板内容', 'Pasted from clipboard'));
+      } else {
+        toast(t('剪贴板为空', 'Clipboard is empty'));
+      }
+    });
   };
-  $('btnValCfg').onclick = () => {
-    if (!Native || !Native.validateConfig) return;
-    const r = JSON.parse(Native.validateConfig($('inpJsonc').value));
-    toast(r.ok ? t('配置校验通过', 'Valid configuration') : r.error);
+  $('btnFmtCfg').onclick = function () {
+    if (Native && Native.formatConfig) {
+      try {
+        var r = JSON.parse(Native.formatConfig($('inpJsonc').value));
+        if (r.ok) { $('inpJsonc').value = r.config; toast(t('已格式化', 'Formatted')); }
+        else toast(r.error || 'Format error');
+      } catch (err) { toast(err.message || String(err)); }
+      return;
+    }
+    try {
+      $('inpJsonc').value = JSON.stringify(parseJsoncLoose($('inpJsonc').value), null, 2);
+      toast(t('已格式化', 'Formatted'));
+    } catch (err) { toast(err.message || String(err)); }
   };
-  $('btnSaveCfg').onclick = () => {
-    const name = $('inpProfName').value.trim() || 'Profile';
-    const jsonc = $('inpJsonc').value;
+  $('btnValCfg').onclick = function () {
     if (Native && Native.validateConfig) {
-      const vr = JSON.parse(Native.validateConfig(jsonc));
-      if (!vr.ok) { toast(vr.error); return; }
+      try {
+        var r = JSON.parse(Native.validateConfig($('inpJsonc').value));
+        toast(r.ok ? t('配置校验通过', 'Valid configuration') : (r.error || 'Invalid'));
+      } catch (err) { toast(err.message || String(err)); }
+      return;
+    }
+    try {
+      parseJsoncLoose($('inpJsonc').value);
+      toast(t('JSONC 语法正确', 'Valid JSONC syntax'));
+    } catch (err) { toast(err.message || String(err)); }
+  };
+  $('btnSaveCfg').onclick = function () {
+    var name = $('inpProfName').value.trim() || 'Profile';
+    var jsonc = $('inpJsonc').value;
+    if (Native && Native.validateConfig) {
+      try {
+        var vr = JSON.parse(Native.validateConfig(jsonc));
+        if (!vr.ok) { toast(vr.error || t('配置校验失败', 'Invalid config')); return; }
+      } catch (err) { toast(err.message || String(err)); return; }
+    } else {
+      try { parseJsoncLoose(jsonc); } catch (err) { toast(err.message || String(err)); return; }
     }
     if (Native && Native.saveProfile) {
-      Native.saveProfile(state.editingProfileId || '', name, jsonc);
-      loadProfiles();
+      try {
+        var sr = JSON.parse(Native.saveProfile(state.editingProfileId || '', name, jsonc));
+        if (!sr.ok) { toast(sr.error || 'Save failed'); return; }
+        state.activeProfileId = sr.id;
+        loadProfiles();
+      } catch (err) { toast(err.message || String(err)); return; }
+    } else {
+      if (state.editingProfileId) {
+        state.profiles.forEach(function (p) {
+          if (p.id === state.editingProfileId) { p.name = name; p.config = jsonc; }
+        });
+      } else {
+        var nid = 'p_' + Date.now();
+        state.profiles.push({ id: nid, name: name, config: jsonc });
+        state.activeProfileId = nid;
+      }
+      renderProfiles();
     }
+    renderNodes();
     closeSheet('sheetEditor');
-    toast(t('配置已保存', 'Profile saved'));
+    toast(state.vpnState === 'RUNNING'
+      ? t('配置已保存，重启 VPN 后生效', 'Saved — restart VPN to apply')
+      : t('配置已保存', 'Profile saved'));
   };
-  $('chkBypassLan').onchange = () => {
-    if (Native && Native.setBypassLan) Native.setBypassLan($('chkBypassLan').checked);
+  $('chkBypassLan').onchange = function () {
+    if (Native && Native.setBypassLan) {
+      try { Native.setBypassLan($('chkBypassLan').checked); } catch (_) {}
+    }
   };
 
   // Init
   loadProfiles();
-  if (Native && Native.getBypassLan) $('chkBypassLan').checked = Native.getBypassLan();
+  if (Native && Native.getBypassLan) {
+    try { $('chkBypassLan').checked = Native.getBypassLan(); } catch (_) {}
+  }
   applyTheme();
   applyLang();
-  renderModes();
   if (Native && Native.getVpnState) {
-    const vs = JSON.parse(Native.getVpnState());
-    state.vpnState = vs.state || 'STOPPED';
-    state.vpnError = vs.error || '';
+    try {
+      var vs = JSON.parse(Native.getVpnState());
+      state.vpnState = vs.state || 'STOPPED';
+      state.vpnError = vs.error || '';
+    } catch (_) {}
   }
   renderVpnState();
-  setInterval(() => {
-    pollHealth();
-    if (state.page === 'traffic') refreshTraffic();
+  setInterval(function () {
+    if (state.vpnState === 'RUNNING') {
+      pollHealth();
+      if (state.page === 'traffic') refreshTraffic();
+    }
   }, 1500);
 })();

@@ -15,6 +15,8 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Environment
 import android.provider.MediaStore
+import android.provider.OpenableColumns
+import android.util.Log
 import android.view.ViewGroup
 import android.webkit.ConsoleMessage
 import android.webkit.JavascriptInterface
@@ -33,10 +35,12 @@ import androidx.core.view.WindowInsetsControllerCompat
 import libkwik.Libkwik
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.UUID
+import java.util.concurrent.TimeUnit
 
 class MainActivity : AppCompatActivity() {
     private lateinit var webView: WebView
@@ -64,6 +68,45 @@ class MainActivity : AppCompatActivity() {
         // Continue regardless of notification permission result
     }
 
+    private val filePickerLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri == null) return@registerForActivityResult
+        Thread {
+            try {
+                var displayName = "config.jsonc"
+                contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                    if (c.moveToFirst()) {
+                        val idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                        if (idx >= 0) {
+                            val n = c.getString(idx)
+                            if (!n.isNullOrBlank()) displayName = n
+                        }
+                    }
+                }
+                val maxBytes = 2 * 1024 * 1024
+                val bytes = contentResolver.openInputStream(uri)?.use { ins ->
+                    val out = ByteArrayOutputStream()
+                    val buf = ByteArray(8192)
+                    var total = 0
+                    while (true) {
+                        val r = ins.read(buf)
+                        if (r <= 0) break
+                        total += r
+                        if (total > maxBytes) throw IllegalStateException("File too large (>2 MB)")
+                        out.write(buf, 0, r)
+                    }
+                    out.toByteArray()
+                } ?: throw IllegalStateException("Cannot open selected file")
+                val text = String(bytes, Charsets.UTF_8)
+                notifyJsPickedFile(displayName, text, "")
+            } catch (e: Exception) {
+                Log.e("KwikFile", "File import failed", e)
+                notifyJsPickedFile("", "", e.message ?: "Failed to read file")
+            }
+        }.start()
+    }
+
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -81,6 +124,8 @@ class MainActivity : AppCompatActivity() {
                 notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
             }
         }
+
+        WebView.setWebContentsDebuggingEnabled(true)
 
         webView = WebView(this).apply {
             layoutParams = ViewGroup.LayoutParams(
@@ -101,7 +146,7 @@ class MainActivity : AppCompatActivity() {
                 cacheMode = WebSettings.LOAD_DEFAULT
                 textZoom = 100
                 useWideViewPort = true
-                loadWithOverviewMode = true
+                loadWithOverviewMode = false
             }
             webViewClient = object : WebViewClient() {
                 override fun onPageFinished(view: WebView?, url: String?) {
@@ -111,7 +156,12 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             webChromeClient = object : WebChromeClient() {
-                override fun onConsoleMessage(cm: ConsoleMessage?): Boolean = true
+                override fun onConsoleMessage(cm: ConsoleMessage?): Boolean {
+                    if (cm != null) {
+                        Log.w("KwikWeb", "${cm.messageLevel()}: ${cm.message()} (${cm.sourceId()}:${cm.lineNumber()})")
+                    }
+                    return true
+                }
             }
             addJavascriptInterface(KwikAndroidBridge(), "KwikNative")
             loadUrl("file:///android_asset/mobile/index.html")
@@ -170,6 +220,19 @@ class MainActivity : AppCompatActivity() {
         webView.post {
             webView.evaluateJavascript(
                 "window.__kwikOnVpnState && window.__kwikOnVpnState($safeState, $safeErr);",
+                null
+            )
+        }
+    }
+
+    private fun notifyJsPickedFile(name: String, content: String, err: String) {
+        if (!::webView.isInitialized) return
+        val jsName = JSONObject.quote(name)
+        val jsContent = JSONObject.quote(content)
+        val jsErr = JSONObject.quote(err)
+        webView.post {
+            webView.evaluateJavascript(
+                "window.__kwikOnPickedFile && window.__kwikOnPickedFile($jsName, $jsContent, $jsErr);",
                 null
             )
         }
@@ -404,8 +467,49 @@ class MainActivity : AppCompatActivity() {
                 }
                 latch.countDown()
             }
-            latch.await()
+            runCatching { latch.await(250, TimeUnit.MILLISECONDS) }
             return txt
+        }
+
+        @JavascriptInterface
+        fun requestClipboard(requestId: String) {
+            runOnUiThread {
+                val txt = runCatching {
+                    val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                    val item = cm.primaryClip?.getItemAt(0)
+                    item?.coerceToText(this@MainActivity)?.toString() ?: ""
+                }.getOrElse { "" }
+                val jsReq = JSONObject.quote(requestId)
+                val jsTxt = JSONObject.quote(txt)
+                if (::webView.isInitialized) {
+                    webView.evaluateJavascript(
+                        "window.__kwikOnClipboard && window.__kwikOnClipboard($jsReq, $jsTxt);",
+                        null
+                    )
+                }
+            }
+        }
+
+        @JavascriptInterface
+        fun pickConfigFile() {
+            runOnUiThread {
+                runCatching {
+                    filePickerLauncher.launch(arrayOf("*/*"))
+                }.onFailure { e ->
+                    Log.e("KwikFile", "Cannot launch file picker", e)
+                    notifyJsPickedFile("", "", e.message ?: "Cannot open file picker")
+                }
+            }
+        }
+
+        @JavascriptInterface
+        fun getPref(key: String, defVal: String): String {
+            return prefs.getString("ui_$key", defVal) ?: defVal
+        }
+
+        @JavascriptInterface
+        fun setPref(key: String, value: String) {
+            prefs.edit().putString("ui_$key", value).apply()
         }
 
         @JavascriptInterface
