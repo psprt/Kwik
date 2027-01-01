@@ -1,0 +1,230 @@
+// Kwik v0.6.1-alpha.5 — Single-Template Multi-Profile Reference Config (JSONC)
+// One clean, disciplined configuration shared across Desktop, OpenWrt, and AI Sandbox.
+// Switch roles without sed/duplication:
+//   kwik check -c examples/multi-profile.jsonc --profile openwrt
+//   kwik run   -c examples/multi-profile.jsonc --profile desktop
+//   kwik run   -c examples/multi-profile.jsonc --set api_listen=127.0.0.1:10811
+{
+  "$schema": "https://kwik.psprt.workers.dev/kwik.schema.json",
+  "mode": "client",
+  "log_level": "info",
+
+  // Control API, SSE /events, Prometheus /metrics, ConnTrace, and MCP
+  "api_listen": "127.0.0.1:10811",
+  "api_secret": "CHANGE_ME_CONTROL_SECRET",
+
+  // Embedded Kwik Board served at same-origin http://<controller>/ui/
+  "clash_api": {
+    "external_controller": "127.0.0.1:9090",
+    "secret": "CHANGE_ME_BOARD_SECRET",
+    "external_ui": "builtin",
+    "default_mode": "rule"
+  },
+
+  // Atomic state persistence (override to /tmp/kwik-cache.json on OpenWrt to avoid flash wear)
+  "cache_file": {
+    "enabled": true,
+    "path": "./kwik-cache.json",
+    "store_fakeip": true,
+    "store_dns": true,
+    "store_selected": true
+  },
+
+  // Optional automatic outbound_mode switching by local subnet or interface
+  "subnet_rules": [
+    { "cidr": "192.168.8.0/24", "outbound_mode": "rule" },
+    { "cidr": "10.0.0.0/8",     "outbound_mode": "direct" }
+  ],
+
+  // DNS v3: encrypted/split upstreams with detour, optimistic cache, and AAAA guard
+  "dns": {
+    "fakeip_enabled": true,
+    "fakeip_cidr": "198.18.0.0/15",
+    "fakeip6_cidr": "fc00::/18",
+    "cache_size": 2048,
+    "optimistic": true,
+    "auto_aaaa_reject": true,
+    "independent_cache": true,
+    "upstream": "udp://223.5.5.5:53",
+    "final": "local",
+    "servers": [
+      { "tag": "local",  "type": "udp",   "server": "223.5.5.5", "server_port": 53 },
+      { "tag": "remote", "type": "https", "server": "1.1.1.1",   "path": "/dns-query", "detour": "smart-group" },
+      { "tag": "dot",    "type": "tls",   "server": "1.1.1.1",   "server_port": 853,   "detour": "smart-group" }
+    ],
+    "rules": [
+      { "domain_suffix": ["local", "lan"], "server": "local" },
+      { "query_type": ["HTTPS", "SVCB"],   "action": "predefined", "rcode": "NOERROR" },
+      { "domain_suffix": "cn",             "server": "local" },
+      { "domain_suffix": ["github.com", "cloudflare.com"], "server": "remote" }
+    ],
+    "direct_domains": ["local", "lan"],
+    "hosts": {
+      "gateway.lan": "192.168.8.1",
+      "nas.lan":     "192.168.8.20"
+    }
+  },
+
+  // Optional HTTP/HTTPS traffic inspection, header rewrite, and mock engine
+  // Generate local CA first: kwik ca -out ./certs
+  "mitm": {
+    "enabled": false,
+    "auto_generate_ca": true,
+    "hostnames": ["httpbin.org", "api.internal.example", "-*.apple.com"],
+    "capture_enabled": true,
+    "capture_sensitive": false,
+    "capture_limit": 300,
+    "rules": [
+      {
+        "name": "tag-debug-requests",
+        "match_url": "^https://httpbin\\.org/.*",
+        "request_headers": [
+          { "op": "set", "name": "X-Kwik-Debug", "value": "1" }
+        ]
+      },
+      {
+        "name": "pixel-sink",
+        "match_url": "^https://metrics\\.example\\.com/pixel\\.gif",
+        "action": "reject-tinygif"
+      }
+    ]
+  },
+
+  // Isolated AI agent egress sandbox (default: blocks RFC1918/loopback/metadata IPs)
+  "agent_sandbox": {
+    "enabled": false,
+    "listen": "127.0.0.1:10815",
+    "block_private": true,
+    "allowed_presets": ["openai", "anthropic", "github"],
+    "max_req_per_min": 60,
+    "outbound": "smart-group"
+  },
+
+  // Default desktop/CLI inbounds (authenticated mixed listener; TLS optional)
+  "inbounds": [
+    {
+      "tag": "mixed-in",
+      "type": "mixed",
+      "listen": "127.0.0.1:10810"
+    }
+  ],
+
+  // Modular outbound adapters & intelligent policy groups
+  "outbounds": [
+    { "tag": "direct", "type": "direct" },
+    { "tag": "block",  "type": "block" },
+
+    {
+      "tag": "kpp-primary",
+      "type": "kpp",
+      "transport": "auto",
+      "server": "edge.example.com:443",
+      "server_name": "www.cloudflare.com",
+      "fingerprint": "chrome",
+      "psk": "0000000000000000000000000000000000000000000000000000000000000000",
+      "reality": {
+        "enabled": true,
+        "public_key": "0000000000000000000000000000000000000000000000000000000000000000",
+        "short_id": "0000000000000000",
+        "server_name": "www.cloudflare.com"
+      }
+    },
+
+    {
+      "tag": "relay-hop",
+      "type": "socks5",
+      "server": "127.0.0.1:10899",
+      "detour": "direct"
+    },
+
+    // EWMA TTFB + success-rate adaptive selection with per-host sticky affinity
+    {
+      "tag": "smart-group",
+      "type": "smart",
+      "outbounds": ["kpp-primary", "direct"],
+      "default": "kpp-primary",
+      "url": "http://cp.cloudflare.com/generate_204",
+      "interval_sec": 300,
+      "sticky_ttl_sec": 600,
+      "interrupt_exist_connections": false
+    },
+
+    // Manual selector exposed in Kwik Board / Android / Desktop
+    {
+      "tag": "manual",
+      "type": "selector",
+      "outbounds": ["smart-group", "kpp-primary", "direct"],
+      "default": "smart-group"
+    },
+
+    // Stateless load balancing (round-robin | consistent-hashing)
+    {
+      "tag": "lb-pool",
+      "type": "load-balance",
+      "outbounds": ["kpp-primary", "direct"],
+      "strategy": "consistent-hashing"
+    }
+  ],
+
+  // Router v3: declarative actions, scalar-or-array fields, batch rule-set {tag} expansion
+  "route": {
+    "outbound_mode": "rule",
+    "outbound_modes": ["direct", "global"],
+    "watch_config": true,
+    "rule_set_update_sec": 3600,
+    "rule_set": [
+      /*
+      {
+        "tag": ["geosite-cn", "geoip-cn"],
+        "type": "remote",
+        "format": "binary",
+        "url": "https://example.com/rules/{tag}.srs",
+        "cache_path": "/tmp/rules/{tag}.srs",
+        "download_detour": "direct"
+      }
+      */
+    ],
+    "rules": [
+      { "action": "sniff" },
+      { "protocol": "dns", "action": "hijack-dns" },
+      { "ip_is_private": true, "outbound": "direct" },
+      { "domain_suffix": ["local", "lan"], "outbound": "direct" },
+      { "network": "udp", "port": [443], "action": "reject" },
+      { "clash_mode": "direct", "outbound": "direct" },
+      { "clash_mode": "global", "outbound": "manual" }
+    ],
+    "final": "smart-group"
+  },
+
+  // Per-platform deep-merge overrides (activated via --profile <name>)
+  "profiles": {
+    "openwrt": {
+      "low_memory": true,
+      "cache_file": { "enabled": true, "path": "/tmp/kwik-cache.json" },
+      "clash_api": { "external_controller": "192.168.8.1:9090", "external_ui": "builtin" },
+      "gateway": { "enabled": true, "dns_listen": ":1053", "allow_lan": true, "hijack_dns": true },
+      "inbounds": [
+        {
+          "tag": "tp-in",
+          "type": "tproxy",
+          "listen": "0.0.0.0:10813",
+          "network": "both",
+          "auto_firewall": "auto",
+          "enable_ipv6": true,
+          "tproxy_mark": 1,
+          "route_table": 100
+        }
+      ],
+      "route": { "routing_mark": 255 }
+    },
+    "desktop": {
+      "inbounds": [
+        { "tag": "mixed-in", "type": "mixed", "listen": "127.0.0.1:10810" },
+        { "tag": "tun-in", "type": "tun", "interface_name": "kwik0", "inet4_address": "172.24.0.1/30", "mtu": 1500, "auto_route": true, "sniff": true }
+      ]
+    },
+    "sandbox": {
+      "agent_sandbox": { "enabled": true, "listen": "127.0.0.1:10815", "block_private": true, "max_req_per_min": 30 }
+    }
+  }
+}

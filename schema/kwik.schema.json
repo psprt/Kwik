@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://kwik.psprt.workers.dev/kwik.schema.json",
   "title": "Kwik Configuration Schema",
-  "description": "JSONC configuration schema for Kwik (v0.6.1-alpha.4): pure-Go programmable network workbench, observability gateway, AI agent egress sandbox, and KTP/1 private networking kernel.",
+  "description": "JSONC configuration schema for Kwik (v0.6.1-alpha.5): pure-Go programmable network workbench, observability & MITM inspection gateway, AI agent egress sandbox, and KTP/1 private networking kernel.",
   "type": "object",
   "additionalProperties": false,
   "required": ["mode"],
@@ -30,6 +30,53 @@
     "api_secret": {
       "type": "string",
       "description": "Optional constant-time bearer/header secret protecting the Control API."
+    },
+    "cache_file": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Atomic state persistence for Fake-IP mappings, DNS cache, and selected policy groups.",
+      "properties": {
+        "enabled": { "type": "boolean", "default": false },
+        "path": { "type": "string", "description": "JSON cache file path (use /tmp/kwik-cache.json on OpenWrt to avoid flash wear)." },
+        "store_fakeip": { "type": "boolean", "default": true },
+        "store_dns": { "type": "boolean", "default": true },
+        "store_selected": { "type": "boolean", "default": true }
+      }
+    },
+    "clash_api": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Clash/Mihomo-compatible external controller API and embedded Web UI.",
+      "properties": {
+        "external_controller": { "type": "string", "description": "Listen address (e.g. 127.0.0.1:9090 or 192.168.8.1:9090)." },
+        "secret": { "type": "string" },
+        "external_ui": { "type": "string", "description": "\"builtin\" for embedded Kwik Board at /ui/, or a local directory path." },
+        "default_mode": { "type": "string", "default": "rule" }
+      }
+    },
+    "profiles": {
+      "type": "object",
+      "additionalProperties": { "type": "object" },
+      "description": "Named per-platform deep-merge overrides applied via --profile <name>."
+    },
+    "subnet_rules": {
+      "type": "array",
+      "description": "Automatic outbound_mode switching rules matched against local subnet CIDR or interface name.",
+      "items": {
+        "type": "object",
+        "required": ["outbound_mode"],
+        "additionalProperties": false,
+        "properties": {
+          "cidr": { "type": "string" },
+          "interface": { "type": "string" },
+          "outbound_mode": { "type": "string" }
+        }
+      }
+    },
+    "low_memory": {
+      "type": "boolean",
+      "default": false,
+      "description": "Compact tracker buffers and DNS caches for constrained 512MB OpenWrt routers."
     },
     "gateway": {
       "type": "object",
@@ -108,7 +155,7 @@
               "name": { "type": "string" },
               "match_url": { "type": "string" },
               "methods": { "type": "array", "items": { "type": "string" } },
-              "action": { "type": "string", "enum": ["", "redirect", "reject", "reject-200", "reject-img", "reject-dict", "reject-array", "mock"] },
+              "action": { "type": "string", "enum": ["", "redirect", "reject", "reject-200", "reject-img", "reject-tinygif", "reject-dict", "reject-array", "mock"] },
               "redirect_url": { "type": "string" },
               "status_code": { "type": "integer" },
               "url_rewrite": { "type": "string" },
@@ -182,7 +229,7 @@
         "fakeip_enabled": { "type": "boolean", "default": false },
         "fakeip_cidr": { "type": "string", "default": "198.18.0.0/15" },
         "fakeip6_cidr": { "type": "string", "default": "fc00::/18" },
-        "upstream": { "type": "string", "default": "223.5.5.5:53", "description": "Plain UDP host:port or udp://, tls:// (DoT), https:// (DoH), quic:// (DoQ)." },
+        "upstream": { "type": "string", "default": "223.5.5.5:53", "description": "Plain UDP host:port or udp://, tcp://, tls:// (DoT), https:// (DoH), quic:// (DoQ)." },
         "direct_domains": { "type": "array", "items": { "type": "string" } },
         "hosts": {
           "type": "object",
@@ -190,29 +237,31 @@
           "description": "Static exact or *.suffix domain to IPv4/IPv6 mappings."
         },
         "cache_size": { "type": "integer", "minimum": 0, "default": 2048 },
+        "optimistic": { "type": "boolean", "default": false, "description": "Serve stale DNS entries while refreshing upstream asynchronously." },
+        "auto_aaaa_reject": { "type": "boolean", "default": false, "description": "Suppress non-private AAAA queries when the host has no global IPv6." },
+        "independent_cache": { "type": "boolean", "default": false, "description": "Partition DNS response cache per upstream server tag." },
+        "final": { "type": "string", "description": "Fallback named DNS server tag." },
         "servers": {
           "type": "array",
           "items": {
             "type": "object",
-            "required": ["tag", "address"],
+            "required": ["tag"],
             "additionalProperties": false,
             "properties": {
               "tag": { "type": "string" },
-              "address": { "type": "string", "description": "host:port, udp://, tls://, https://, or quic:// URL." }
+              "type": { "type": "string", "enum": ["udp", "tcp", "tls", "dot", "https", "doh", "quic", "doq", "fakeip", "local"] },
+              "address": { "type": "string", "description": "host:port, udp://, tcp://, tls://, https://, or quic:// URL." },
+              "server": { "type": "string" },
+              "server_port": { "type": "integer", "minimum": 1, "maximum": 65535 },
+              "path": { "type": "string" },
+              "detour": { "type": "string" },
+              "insecure": { "type": "boolean" }
             }
           }
         },
         "rules": {
           "type": "array",
-          "items": {
-            "type": "object",
-            "required": ["server"],
-            "additionalProperties": false,
-            "properties": {
-              "domain_suffix": { "type": "array", "items": { "type": "string" } },
-              "server": { "type": "string" }
-            }
-          }
+          "items": { "$ref": "#/$defs/dnsRule" }
         }
       }
     },
@@ -273,12 +322,13 @@
             "required": ["tag"],
             "additionalProperties": false,
             "properties": {
-              "tag": { "type": "string" },
+              "tag": { "$ref": "#/$defs/stringOrArray", "description": "Single tag or array of tags expanding {tag} in url and cache_path." },
               "type": { "type": "string", "enum": ["local", "remote"] },
               "format": { "type": "string", "enum": ["binary", "source", "list"] },
               "path": { "type": "string" },
               "url": { "type": "string" },
-              "cache_path": { "type": "string" }
+              "cache_path": { "type": "string" },
+              "download_detour": { "type": "string" }
             }
           }
         },
@@ -293,6 +343,39 @@
     }
   },
   "$defs": {
+    "stringOrArray": {
+      "oneOf": [
+        { "type": "string" },
+        { "type": "array", "items": { "type": "string" } }
+      ]
+    },
+    "dnsRule": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "type": { "type": "string", "enum": ["logical"] },
+        "mode": { "type": "string", "enum": ["and", "or"] },
+        "rules": { "type": "array", "items": { "$ref": "#/$defs/dnsRule" } },
+        "domain": { "$ref": "#/$defs/stringOrArray" },
+        "domain_suffix": { "$ref": "#/$defs/stringOrArray" },
+        "domain_keyword": { "$ref": "#/$defs/stringOrArray" },
+        "domain_regex": { "$ref": "#/$defs/stringOrArray" },
+        "rule_set": { "$ref": "#/$defs/stringOrArray" },
+        "query_type": { "$ref": "#/$defs/stringOrArray" },
+        "outbound_mode": { "$ref": "#/$defs/stringOrArray" },
+        "clash_mode": { "$ref": "#/$defs/stringOrArray" },
+        "inbound": { "$ref": "#/$defs/stringOrArray" },
+        "invert": { "type": "boolean" },
+        "action": { "type": "string", "enum": ["", "route", "predefined", "reject", "evaluate", "respond"] },
+        "rcode": { "type": "string", "enum": ["NOERROR", "NXDOMAIN", "REFUSED"] },
+        "match_response": { "type": "boolean" },
+        "response_rcode": { "$ref": "#/$defs/stringOrArray" },
+        "ip_cidr": { "$ref": "#/$defs/stringOrArray" },
+        "ip_is_private": { "type": "boolean" },
+        "timeout": { "type": "string" },
+        "server": { "type": "string" }
+      }
+    },
     "reality": {
       "type": "object",
       "additionalProperties": false,
@@ -313,7 +396,7 @@
       "additionalProperties": false,
       "properties": {
         "tag": { "type": "string" },
-        "type": { "type": "string", "enum": ["mixed", "tun", "redirect", "tproxy", "kpp"] },
+        "type": { "type": "string", "enum": ["mixed", "http", "socks", "tun", "redirect", "tproxy", "kpp"] },
         "transport": { "type": "string", "enum": ["tls", "reality", "quic", "dual"] },
         "listen": { "type": "string" },
         "psk": { "type": "string" },
@@ -322,6 +405,28 @@
         "auto_tls": { "type": "boolean" },
         "fallback": { "type": "string" },
         "reality": { "$ref": "#/$defs/reality" },
+        "users": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["username", "password"],
+            "additionalProperties": false,
+            "properties": {
+              "username": { "type": "string" },
+              "password": { "type": "string" }
+            }
+          }
+        },
+        "tls": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "cert_path": { "type": "string" },
+            "key_path": { "type": "string" },
+            "auto_tls": { "type": "boolean" }
+          }
+        },
         "interface_name": { "type": "string", "default": "kwik0" },
         "inet4_address": { "type": "string", "default": "172.24.0.1/30" },
         "mtu": { "type": "integer", "minimum": 0, "maximum": 65535, "default": 1500 },
@@ -331,6 +436,7 @@
         "vnet_hdr": { "type": "boolean" },
         "route_table": { "type": "integer", "minimum": 0 },
         "exclude_cidrs": { "type": "array", "items": { "type": "string" } },
+        "route_exclude_address_set": { "type": "array", "items": { "type": "string" } },
         "network": { "type": "string", "enum": ["tcp", "udp", "both"] },
         "auto_firewall": { "type": "string", "enum": ["auto", "nftables", "iptables", "none"] },
         "tproxy_mark": { "type": "integer", "minimum": 0 },
@@ -345,8 +451,9 @@
         "tag": { "type": "string" },
         "type": {
           "type": "string",
-          "enum": ["kpp", "ss", "shadowsocks", "anytls", "tuic", "hysteria2", "hy2", "ktp", "ktp-exit", "selector", "fallback", "urltest", "direct", "block"]
+          "enum": ["kpp", "ss", "shadowsocks", "anytls", "tuic", "hysteria2", "hy2", "vless", "trojan", "wireguard", "wg", "masque", "naive", "ssh", "socks", "socks5", "http", "https", "ktp", "ktp-exit", "selector", "fallback", "urltest", "smart", "load-balance", "direct", "block"]
         },
+        "detour": { "type": "string" },
         "transport": { "type": "string" },
         "fingerprint": { "type": "string" },
         "alpn": { "type": "array", "items": { "type": "string" } },
@@ -354,10 +461,45 @@
         "server_name": { "type": "string" },
         "psk": { "type": "string" },
         "method": { "type": "string" },
+        "username": { "type": "string" },
         "password": { "type": "string" },
         "uuid": { "type": "string" },
+        "flow": { "type": "string" },
+        "packet_encoding": { "type": "string" },
         "udp_relay_mode": { "type": "string", "enum": ["native", "quic"] },
+        "zero_rtt_handshake": { "type": "boolean" },
+        "congestion_control": { "type": "string", "enum": ["bbr", "cubic", "new_reno"] },
+        "heartbeat_sec": { "type": "integer", "minimum": 0 },
         "padding_scheme": { "type": "string" },
+        "min_idle_session": { "type": "integer", "minimum": 0 },
+        "idle_session_check_sec": { "type": "integer", "minimum": 0 },
+        "idle_session_timeout_sec": { "type": "integer", "minimum": 0 },
+        "obfs_type": { "type": "string" },
+        "obfs_password": { "type": "string" },
+        "up_mbps": { "type": "integer", "minimum": 0 },
+        "down_mbps": { "type": "integer", "minimum": 0 },
+        "tls_fragment": { "type": "boolean" },
+        "tls_fragment_size": { "type": "integer", "minimum": 1 },
+        "tls_fragment_delay_ms": { "type": "integer", "minimum": 0 },
+        "shadowtls_password": { "type": "string" },
+        "shadowtls_version": { "type": "integer", "enum": [3] },
+        "shadowtls_sni": { "type": "string" },
+        "private_key": { "type": "string" },
+        "private_key_path": { "type": "string" },
+        "private_key_passphrase": { "type": "string" },
+        "peer_public_key": { "type": "string" },
+        "pre_shared_key": { "type": "string" },
+        "local_address": { "type": "array", "items": { "type": "string" } },
+        "mtu": { "type": "integer", "minimum": 0, "maximum": 65535 },
+        "reserved": { "type": "array", "items": { "type": "integer", "minimum": 0, "maximum": 255 } },
+        "keepalive_sec": { "type": "integer", "minimum": 0 },
+        "uri": { "type": "string" },
+        "headers": { "type": "object", "additionalProperties": { "type": "string" } },
+        "extra_headers": { "type": "object", "additionalProperties": { "type": "string" } },
+        "insecure_concurrency": { "type": "integer", "minimum": 0 },
+        "udp_over_tcp": { "type": "boolean" },
+        "quic": { "type": "boolean" },
+        "host_key": { "type": "string" },
         "ws_path": { "type": "string" },
         "ws_host": { "type": "string" },
         "insecure": { "type": "boolean" },
@@ -366,7 +508,12 @@
         "default": { "type": "string" },
         "url": { "type": "string" },
         "interval_sec": { "type": "integer", "minimum": 1 },
-        "sticky_ttl_sec": { "type": "integer", "minimum": 0 }
+        "sticky_ttl_sec": { "type": "integer", "minimum": 0 },
+        "filter": { "type": "string" },
+        "exclude_filter": { "type": "string" },
+        "interrupt_exist_connections": { "type": "boolean" },
+        "strategy": { "type": "string", "enum": ["round-robin", "consistent-hashing"] },
+        "tolerance_ms": { "type": "integer", "minimum": 0 }
       }
     },
     "rule": {
@@ -376,20 +523,25 @@
         "type": { "type": "string", "enum": ["logical"] },
         "mode": { "type": "string", "enum": ["and", "or"] },
         "rules": { "type": "array", "items": { "$ref": "#/$defs/rule" } },
-        "rule_set": { "type": "array", "items": { "type": "string" } },
-        "network": { "type": "array", "items": { "type": "string", "enum": ["tcp", "udp"] } },
-        "protocol": { "type": "array", "items": { "type": "string" } },
-        "outbound_mode": { "type": "array", "items": { "type": "string" } },
-        "domain": { "type": "array", "items": { "type": "string" } },
-        "domain_suffix": { "type": "array", "items": { "type": "string" } },
-        "domain_keyword": { "type": "array", "items": { "type": "string" } },
-        "domain_regex": { "type": "array", "items": { "type": "string" } },
-        "ip_cidr": { "type": "array", "items": { "type": "string" } },
-        "src_ip_cidr": { "type": "array", "items": { "type": "string" } },
-        "in_interface": { "type": "array", "items": { "type": "string" } },
-        "process_name": { "type": "array", "items": { "type": "string" } },
+        "action": { "type": "string", "enum": ["", "route", "sniff", "hijack-dns", "resolve", "reject", "bypass"] },
+        "reject_method": { "type": "string", "enum": ["default", "drop"] },
+        "rule_set": { "$ref": "#/$defs/stringOrArray" },
+        "network": { "$ref": "#/$defs/stringOrArray" },
+        "protocol": { "$ref": "#/$defs/stringOrArray" },
+        "outbound_mode": { "$ref": "#/$defs/stringOrArray" },
+        "clash_mode": { "$ref": "#/$defs/stringOrArray" },
+        "inbound": { "$ref": "#/$defs/stringOrArray" },
+        "domain": { "$ref": "#/$defs/stringOrArray" },
+        "domain_suffix": { "$ref": "#/$defs/stringOrArray" },
+        "domain_keyword": { "$ref": "#/$defs/stringOrArray" },
+        "domain_regex": { "$ref": "#/$defs/stringOrArray" },
+        "ip_cidr": { "$ref": "#/$defs/stringOrArray" },
+        "ip_is_private": { "type": "boolean" },
+        "src_ip_cidr": { "$ref": "#/$defs/stringOrArray" },
+        "in_interface": { "$ref": "#/$defs/stringOrArray" },
+        "process_name": { "$ref": "#/$defs/stringOrArray" },
         "port": { "type": "array", "items": { "type": "integer", "minimum": 1, "maximum": 65535 } },
-        "port_range": { "type": "array", "items": { "type": "string" } },
+        "port_range": { "$ref": "#/$defs/stringOrArray" },
         "invert": { "type": "boolean" },
         "outbound": { "type": "string" }
       }
