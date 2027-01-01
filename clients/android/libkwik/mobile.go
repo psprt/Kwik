@@ -157,18 +157,37 @@ func ValidateConfig(src string) error {
 	return cfg.Validate()
 }
 
-// ImportURI parses a share URI (ss://, hy2://, tuic://, anytls://, vless://, kpp://, etc.)
-// and returns the corresponding Kwik outbound JSON object string.
+// ImportURI parses a share URI (ss://, hy2://, tuic://, anytls://, vless://, trojan://, kpp://, socks5://, http://, ssh://)
+// and returns a runnable Kwik config.Outbound JSON object string.
 func ImportURI(uri string) (string, error) {
 	node, err := sub.ParseURI(strings.TrimSpace(uri))
 	if err != nil {
 		return "", err
 	}
-	b, err := json.Marshal(node)
+	ob, err := node.ToOutbound(node.Name)
+	if err != nil {
+		return "", err
+	}
+	b, err := json.Marshal(ob)
 	if err != nil {
 		return "", err
 	}
 	return string(b), nil
+}
+
+// ProbeGroup concurrently probes all members of groupTag on the running engine and returns JSON delay map.
+func ProbeGroup(groupTag string) string {
+	mu.Lock()
+	eng := active
+	mu.Unlock()
+	if eng == nil {
+		return `{"ok":false,"error":"engine not running"}`
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	delays := eng.ProbeGroup(ctx, groupTag, "")
+	b, _ := json.Marshal(map[string]any{"ok": true, "group": groupTag, "delays": delays})
+	return string(b)
 }
 
 // DoctorJSON runs end-to-end diagnostics for host:port on the running engine.

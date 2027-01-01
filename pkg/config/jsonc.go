@@ -18,9 +18,14 @@ type Config struct {
 	Includes      []string             `json:"includes,omitempty"`      // relative JSONC files or globs (e.g. "conf.d/*.jsonc")
 	Mode          string               `json:"mode"`                    // "client" or "server"
 	LogLevel      string               `json:"log_level"`               // "debug", "info", "warn", "error"
-	APIListen     string               `json:"api_listen,omitempty"`    // optional control/test/MCP HTTP API (e.g. "127.0.0.1:10811")
-	APIAuthSecret string               `json:"api_secret,omitempty"`    // optional bearer/header secret protecting control API
-	Gateway       *GatewayConfig       `json:"gateway,omitempty"`       // optional LAN gateway mode (DNS + routed proxy)
+	APIListen     string                     `json:"api_listen,omitempty"`    // optional control/test/MCP HTTP API (e.g. "127.0.0.1:10811")
+	APIAuthSecret string                     `json:"api_secret,omitempty"`    // optional bearer/header secret protecting control API
+	CacheFile     *CacheFileConfig           `json:"cache_file,omitempty"`    // optional state persistence (FakeIP, DNS cache, selected groups)
+	ClashAPI      *ClashAPIConfig            `json:"clash_api,omitempty"`     // optional Clash/Mihomo-compatible controller API & Web UI
+	Profiles      map[string]json.RawMessage `json:"profiles,omitempty"`      // named per-platform overrides applied via --profile <name>
+	SubnetRules   []SubnetRule               `json:"subnet_rules,omitempty"`  // Surge-style subnet/interface automatic outbound_mode rules
+	LowMemory     bool                       `json:"low_memory,omitempty"`    // compact caches/buffers for 512MB OpenWrt routers
+	Gateway       *GatewayConfig             `json:"gateway,omitempty"`       // optional LAN gateway mode (DNS + routed proxy)
 	AgentSandbox  *AgentSandboxConfig  `json:"agent_sandbox,omitempty"` // isolated proxy inbound for local AI agents
 	EBPF          *EBPFConfig          `json:"ebpf,omitempty"`          // optional Linux eBPF tc/cgroup fast-path probe/config
 	MITM          *MITMConfig          `json:"mitm,omitempty"`          // optional pure-Go HTTP/HTTPS MITM & rewrite engine
@@ -115,29 +120,106 @@ func (a *AgentSandboxConfig) ShouldBlockPrivate() bool {
 	return *a.BlockPrivate
 }
 
-// DNSServerConfig configures a named DNS upstream (udp://, tls:// DoT, https:// DoH, quic:// DoQ).
+// DNSServerConfig configures a named DNS upstream (udp://, tcp://, tls:// DoT, https:// DoH, quic:// DoQ, fakeip, local).
 type DNSServerConfig struct {
-	Tag     string `json:"tag"`
-	Address string `json:"address"`
+	Tag        string `json:"tag"`
+	Type       string `json:"type,omitempty"`
+	Address    string `json:"address,omitempty"`
+	Server     string `json:"server,omitempty"`
+	ServerPort int    `json:"server_port,omitempty"`
+	Path       string `json:"path,omitempty"`
+	Detour     string `json:"detour,omitempty"`
+	Insecure   bool   `json:"insecure,omitempty"`
 }
 
-// DNSRuleConfig routes matching DNS suffixes to a named server tag.
+// EffectiveAddress returns the dialable DNS upstream string for DNSServerConfig.
+func (s DNSServerConfig) EffectiveAddress() string {
+	if strings.TrimSpace(s.Address) != "" {
+		return strings.TrimSpace(s.Address)
+	}
+	t := strings.ToLower(strings.TrimSpace(s.Type))
+	host := strings.TrimSpace(s.Server)
+	if host == "" {
+		return t
+	}
+	switch t {
+	case "fakeip", "local":
+		return t
+	case "https", "doh":
+		p := s.Path
+		if p == "" {
+			p = "/dns-query"
+		}
+		if s.ServerPort > 0 && s.ServerPort != 443 {
+			return fmt.Sprintf("https://%s:%d%s", host, s.ServerPort, p)
+		}
+		return fmt.Sprintf("https://%s%s", host, p)
+	case "tls", "dot":
+		port := s.ServerPort
+		if port == 0 {
+			port = 853
+		}
+		return fmt.Sprintf("tls://%s:%d", host, port)
+	case "quic", "doq":
+		port := s.ServerPort
+		if port == 0 {
+			port = 853
+		}
+		return fmt.Sprintf("quic://%s:%d", host, port)
+	case "tcp":
+		port := s.ServerPort
+		if port == 0 {
+			port = 53
+		}
+		return fmt.Sprintf("tcp://%s:%d", host, port)
+	default:
+		port := s.ServerPort
+		if port == 0 {
+			port = 53
+		}
+		return fmt.Sprintf("udp://%s:%d", host, port)
+	}
+}
+
+// DNSRuleConfig routes matching DNS queries (or evaluates responses) to a named server tag or action.
 type DNSRuleConfig struct {
-	DomainSuffix []string `json:"domain_suffix,omitempty"`
-	Server       string   `json:"server"`
+	Type          string          `json:"type,omitempty"`
+	Mode          string          `json:"mode,omitempty"`
+	Rules         []DNSRuleConfig `json:"rules,omitempty"`
+	Domain        []string        `json:"domain,omitempty"`
+	DomainSuffix  []string        `json:"domain_suffix,omitempty"`
+	DomainKeyword []string        `json:"domain_keyword,omitempty"`
+	DomainRegex   []string        `json:"domain_regex,omitempty"`
+	RuleSet       []string        `json:"rule_set,omitempty"`
+	QueryType     []string        `json:"query_type,omitempty"`
+	OutboundMode  []string        `json:"outbound_mode,omitempty"`
+	Inbound       []string        `json:"inbound,omitempty"`
+	Invert        bool            `json:"invert,omitempty"`
+	Action        string          `json:"action,omitempty"` // "", "route", "predefined", "reject", "evaluate", "respond"
+	RCode         string          `json:"rcode,omitempty"`  // "NOERROR", "NXDOMAIN", "REFUSED"
+	MatchResponse bool            `json:"match_response,omitempty"`
+	ResponseRCode []string        `json:"response_rcode,omitempty"`
+	IPCIDR        []string        `json:"ip_cidr,omitempty"`
+	IPIsPrivate   bool            `json:"ip_is_private,omitempty"`
+	Timeout       string          `json:"timeout,omitempty"`
+	Server        string          `json:"server,omitempty"`
 }
 
-// DNSConfig configures the pure-Go Fake-IP (IPv4/IPv6), split, and encrypted DNS resolver.
+// DNSConfig configures the pure-Go Fake-IP (IPv4/IPv6), split, optimistic, and encrypted DNS resolver.
 type DNSConfig struct {
-	FakeIPEnabled bool              `json:"fakeip_enabled"`
-	FakeIPCIDR    string            `json:"fakeip_cidr,omitempty"`    // defaults to "198.18.0.0/15"
-	FakeIP6CIDR   string            `json:"fakeip6_cidr,omitempty"`   // optional IPv6 Fake-IP pool (e.g. "fc00::/18")
-	Upstream      string            `json:"upstream,omitempty"`       // plain host:port or udp://, tls://, https://, quic://
-	DirectDomains []string          `json:"direct_domains,omitempty"` // never Fake-IP these suffixes
-	Hosts         map[string]string `json:"hosts,omitempty"`          // static domain or "*.suffix" -> IPv4/IPv6
-	CacheSize     int               `json:"cache_size,omitempty"`     // TTL DNS response cache entries (default 2048)
-	Servers       []DNSServerConfig `json:"servers,omitempty"`        // named encrypted/plain DNS upstreams
-	Rules         []DNSRuleConfig   `json:"rules,omitempty"`          // split DNS domain suffix routing
+	FakeIPEnabled    bool              `json:"fakeip_enabled"`
+	FakeIPCIDR       string            `json:"fakeip_cidr,omitempty"`       // defaults to "198.18.0.0/15"
+	FakeIP6CIDR      string            `json:"fakeip6_cidr,omitempty"`      // optional IPv6 Fake-IP pool (e.g. "fc00::/18")
+	Upstream         string            `json:"upstream,omitempty"`          // plain host:port or udp://, tcp://, tls://, https://, quic://
+	DirectDomains    []string          `json:"direct_domains,omitempty"`    // never Fake-IP these suffixes
+	Hosts            map[string]string `json:"hosts,omitempty"`             // static domain or "*.suffix" -> IPv4/IPv6
+	CacheSize        int               `json:"cache_size,omitempty"`        // TTL DNS response cache entries (default 2048)
+	Optimistic       bool              `json:"optimistic,omitempty"`        // serve stale DNS cache while refreshing in background
+	AutoAAAAReject   bool              `json:"auto_aaaa_reject,omitempty"`  // suppress non-private AAAA when host lacks global IPv6
+	IndependentCache bool              `json:"independent_cache,omitempty"` // partition cache per upstream server
+	Final            string            `json:"final,omitempty"`             // fallback DNS server tag
+	Servers          []DNSServerConfig `json:"servers,omitempty"`           // named encrypted/plain DNS upstreams
+	Rules            []DNSRuleConfig   `json:"rules,omitempty"`             // ordered split/action DNS routing
 }
 
 // WOLHost configures a Wake-on-LAN target on the embedded Kwikr edge node.
@@ -233,17 +315,20 @@ type Inbound struct {
 	AutoTLS   bool          `json:"auto_tls,omitempty"` // dev self-signed cert when cert/key omitted
 	Fallback  string        `json:"fallback,omitempty"`
 	Reality   RealityConfig `json:"reality,omitempty"`
+	Users     []UserPass    `json:"users,omitempty"`
+	TLS       *InboundTLS   `json:"tls,omitempty"`
 
 	// TUN-specific options (type == "tun")
-	InterfaceName string   `json:"interface_name,omitempty"` // defaults to "kwik0"
-	Inet4Address  string   `json:"inet4_address,omitempty"`  // defaults to "172.24.0.1/30"
-	MTU           int      `json:"mtu,omitempty"`            // defaults to 1500
-	AutoRoute     bool     `json:"auto_route,omitempty"`
-	StrictRoute   bool     `json:"strict_route,omitempty"`
-	Sniff         bool     `json:"sniff,omitempty"`
-	VNetHdr       bool     `json:"vnet_hdr,omitempty"`      // Linux IFF_VNET_HDR (GSO/GRO framing)
-	RouteTable    int      `json:"route_table,omitempty"`   // Linux policy-routing table ID (e.g. 200)
-	ExcludeCIDRs  []string `json:"exclude_cidrs,omitempty"` // CIDRs excluded from auto_route/auto_firewall
+	InterfaceName          string   `json:"interface_name,omitempty"` // defaults to "kwik0"
+	Inet4Address           string   `json:"inet4_address,omitempty"`  // defaults to "172.24.0.1/30"
+	MTU                    int      `json:"mtu,omitempty"`            // defaults to 1500
+	AutoRoute              bool     `json:"auto_route,omitempty"`
+	StrictRoute            bool     `json:"strict_route,omitempty"`
+	Sniff                  bool     `json:"sniff,omitempty"`
+	VNetHdr                bool     `json:"vnet_hdr,omitempty"`                 // Linux IFF_VNET_HDR (GSO/GRO framing)
+	RouteTable             int      `json:"route_table,omitempty"`              // Linux policy-routing table ID (e.g. 200)
+	ExcludeCIDRs           []string `json:"exclude_cidrs,omitempty"`            // CIDRs excluded from auto_route/auto_firewall
+	RouteExcludeAddressSet []string `json:"route_exclude_address_set,omitempty"` // rule_set tags excluded from auto_route/firewall
 
 	// Transparent proxy options (type == "redirect" | "tproxy")
 	Network      string `json:"network,omitempty"`       // "tcp", "udp", or "both"
@@ -261,33 +346,78 @@ func (in Inbound) ShouldEnableIPv6() bool {
 }
 
 // Outbound configures an upstream dialer or routing group:
-// "kpp", "ss"/"shadowsocks", "anytls", "tuic", "hysteria2"/"hy2",
-// "selector", "fallback", "urltest", "direct", or "block".
+// "kpp", "ss"/"shadowsocks", "anytls", "tuic", "hysteria2"/"hy2", "vless", "trojan",
+// "wireguard"/"wg", "masque", "naive", "ssh", "socks"/"socks5", "http"/"https",
+// "ktp"/"ktp-exit", "selector", "fallback", "urltest", "smart", "load-balance", "direct", or "block".
 type Outbound struct {
-	Tag           string        `json:"tag"`
-	Type          string        `json:"type"`
-	Transport     string        `json:"transport,omitempty"`      // "tcp", "tls", "utls", "reality", "ws", "ws+tls", "ws+utls", "ws+reality", "quic", "auto"
-	Fingerprint   string        `json:"fingerprint,omitempty"`    // "chrome", "firefox", "safari", "ios", "random", "go"
-	ALPN          []string      `json:"alpn,omitempty"`
-	Server        string        `json:"server,omitempty"`
-	ServerName    string        `json:"server_name,omitempty"`
-	PSK           string        `json:"psk,omitempty"`
-	Method        string        `json:"method,omitempty"`         // Shadowsocks cipher
-	Password      string        `json:"password,omitempty"`       // SS/AnyTLS/TUIC/Hy2 password
-	UUID          string        `json:"uuid,omitempty"`           // TUIC v5 UUID
-	UDPRelayMode  string        `json:"udp_relay_mode,omitempty"` // TUIC v5: "native" | "quic"
-	PaddingScheme string        `json:"padding_scheme,omitempty"` // AnyTLS padding scheme
-	WSPath        string        `json:"ws_path,omitempty"`
-	WSHost        string        `json:"ws_host,omitempty"`
-	Insecure      bool          `json:"insecure,omitempty"`
-	Reality       RealityConfig `json:"reality,omitempty"`
+	Tag                string        `json:"tag"`
+	Type               string        `json:"type"`
+	Detour             string        `json:"detour,omitempty"` // chained dial through another outbound tag
+	Transport          string        `json:"transport,omitempty"`
+	Fingerprint        string        `json:"fingerprint,omitempty"` // "chrome", "firefox", "safari", "ios", "random", "go"
+	ALPN               []string      `json:"alpn,omitempty"`
+	Server             string        `json:"server,omitempty"`
+	ServerName         string        `json:"server_name,omitempty"`
+	PSK                string        `json:"psk,omitempty"`
+	Method             string        `json:"method,omitempty"` // Shadowsocks cipher
+	Username           string        `json:"username,omitempty"`
+	Password           string        `json:"password,omitempty"`
+	UUID               string        `json:"uuid,omitempty"`
+	Flow               string        `json:"flow,omitempty"`            // VLESS flow (e.g. "xtls-rprx-vision")
+	PacketEncoding     string        `json:"packet_encoding,omitempty"` // VLESS packet encoding
+	UDPRelayMode       string        `json:"udp_relay_mode,omitempty"`  // TUIC v5: "native" | "quic"
+	ZeroRTTHandshake   bool          `json:"zero_rtt_handshake,omitempty"`
+	CongestionControl  string        `json:"congestion_control,omitempty"` // "bbr" | "cubic" | "new_reno"
+	HeartbeatSec       int           `json:"heartbeat_sec,omitempty"`
+	PaddingScheme      string        `json:"padding_scheme,omitempty"` // AnyTLS padding scheme
+	MinIdleSession     int           `json:"min_idle_session,omitempty"`
+	IdleSessionCheck   int           `json:"idle_session_check_sec,omitempty"`
+	IdleSessionTimeout int           `json:"idle_session_timeout_sec,omitempty"`
+	ObfsType           string        `json:"obfs_type,omitempty"` // Hy2: "salamander"
+	ObfsPassword       string        `json:"obfs_password,omitempty"`
+	UpMbps             int           `json:"up_mbps,omitempty"`
+	DownMbps           int           `json:"down_mbps,omitempty"`
+	TLSFragment        bool          `json:"tls_fragment,omitempty"`
+	TLSFragmentSize    int           `json:"tls_fragment_size,omitempty"`
+	TLSFragmentDelayMS int           `json:"tls_fragment_delay_ms,omitempty"`
+	ShadowTLSPassword  string        `json:"shadowtls_password,omitempty"`
+	ShadowTLSVersion   int           `json:"shadowtls_version,omitempty"`
+	ShadowTLSSNI       string        `json:"shadowtls_sni,omitempty"`
+	// WireGuard
+	PrivateKey           string   `json:"private_key,omitempty"`
+	PrivateKeyPath       string   `json:"private_key_path,omitempty"`
+	PrivateKeyPassphrase string   `json:"private_key_passphrase,omitempty"`
+	PeerPublicKey        string   `json:"peer_public_key,omitempty"`
+	PreSharedKey         string   `json:"pre_shared_key,omitempty"`
+	LocalAddress         []string `json:"local_address,omitempty"`
+	MTU                  int      `json:"mtu,omitempty"`
+	Reserved             []uint8  `json:"reserved,omitempty"`
+	KeepaliveSec         int      `json:"keepalive_sec,omitempty"`
+	// MASQUE / Naive
+	URI                 string            `json:"uri,omitempty"`
+	Headers             map[string]string `json:"headers,omitempty"`
+	ExtraHeaders        map[string]string `json:"extra_headers,omitempty"`
+	InsecureConcurrency int               `json:"insecure_concurrency,omitempty"`
+	UDPOverTCP          bool              `json:"udp_over_tcp,omitempty"`
+	QUIC                bool              `json:"quic,omitempty"`
+	// SSH
+	HostKey  string        `json:"host_key,omitempty"`
+	WSPath   string        `json:"ws_path,omitempty"`
+	WSHost   string        `json:"ws_host,omitempty"`
+	Insecure bool          `json:"insecure,omitempty"`
+	Reality  RealityConfig `json:"reality,omitempty"`
 
-	// Group fields (type == "selector" | "fallback" | "urltest")
-	Outbounds    []string `json:"outbounds,omitempty"`
-	Default      string   `json:"default,omitempty"`
-	URL          string   `json:"url,omitempty"`
-	IntervalSec  int      `json:"interval_sec,omitempty"`
-	StickyTTLSec int      `json:"sticky_ttl_sec,omitempty"`
+	// Group fields (type == "selector" | "fallback" | "urltest" | "smart" | "load-balance")
+	Outbounds                 []string `json:"outbounds,omitempty"`
+	Default                   string   `json:"default,omitempty"`
+	URL                       string   `json:"url,omitempty"`
+	IntervalSec               int      `json:"interval_sec,omitempty"`
+	StickyTTLSec              int      `json:"sticky_ttl_sec,omitempty"`
+	Filter                    string   `json:"filter,omitempty"`
+	ExcludeFilter             string   `json:"exclude_filter,omitempty"`
+	InterruptExistConnections bool     `json:"interrupt_exist_connections,omitempty"`
+	Strategy                  string   `json:"strategy,omitempty"` // load-balance: "round-robin" | "consistent-hashing"
+	ToleranceMS               int      `json:"tolerance_ms,omitempty"`
 }
 
 // Route configures rule-based traffic dispatch and optional external rule-sets.
@@ -304,28 +434,34 @@ type Route struct {
 
 // RuleSetConfig declares a local or remote rule-set (binary .srs, .list, or JSONC source).
 type RuleSetConfig struct {
-	Tag       string `json:"tag"`
-	Type      string `json:"type"`             // "local" or "remote"
-	Format    string `json:"format,omitempty"` // "binary" (.srs), "source" (json/jsonc), "list"
-	Path      string `json:"path,omitempty"`
-	URL       string `json:"url,omitempty"`
-	CachePath string `json:"cache_path,omitempty"`
+	Tag            string   `json:"tag"`
+	Tags           []string `json:"-"`
+	Type           string   `json:"type"`             // "local" or "remote"
+	Format         string   `json:"format,omitempty"` // "binary" (.srs), "source" (json/jsonc), "list"
+	Path           string   `json:"path,omitempty"`
+	URL            string   `json:"url,omitempty"`
+	CachePath      string   `json:"cache_path,omitempty"`
+	DownloadDetour string   `json:"download_detour,omitempty"`
 }
 
-// Rule matches target addresses/ports/metadata and selects an outbound tag.
+// Rule matches target addresses/ports/metadata and selects an outbound tag or declarative action.
 type Rule struct {
 	Type          string   `json:"type,omitempty"` // "" (default) or "logical"
 	Mode          string   `json:"mode,omitempty"` // "and" or "or" (for logical rules)
 	Rules         []Rule   `json:"rules,omitempty"`
+	Action        string   `json:"action,omitempty"`        // "", "route", "sniff", "hijack-dns", "resolve", "reject", "bypass"
+	RejectMethod  string   `json:"reject_method,omitempty"` // "default" | "drop"
 	RuleSet       []string `json:"rule_set,omitempty"`
-	Network       []string `json:"network,omitempty"`       // "tcp", "udp"
-	Protocol      []string `json:"protocol,omitempty"`      // "tls", "http", "quic"
-	OutboundMode  []string `json:"outbound_mode,omitempty"` // match active runtime outbound mode (e.g. ["rule"], ["home"])
+	Network       []string `json:"network,omitempty"`       // "tcp", "udp", "icmp"
+	Protocol      []string `json:"protocol,omitempty"`      // "tls", "http", "quic", "dns"
+	OutboundMode  []string `json:"outbound_mode,omitempty"` // match active runtime outbound mode (clash_mode alias)
+	Inbound       []string `json:"inbound,omitempty"`       // match inbound tag
 	Domain        []string `json:"domain,omitempty"`
 	DomainSuffix  []string `json:"domain_suffix,omitempty"`
 	DomainKeyword []string `json:"domain_keyword,omitempty"`
 	DomainRegex   []string `json:"domain_regex,omitempty"`
 	IPCIDR        []string `json:"ip_cidr,omitempty"`
+	IPIsPrivate   bool     `json:"ip_is_private,omitempty"`
 	SrcIPCIDR     []string `json:"src_ip_cidr,omitempty"`  // match client source IP/CIDR
 	InInterface   []string `json:"in_interface,omitempty"` // match inbound interface name
 	ProcessName   []string `json:"process_name,omitempty"` // match local process name (Linux /proc best-effort)
@@ -438,6 +574,7 @@ func (cfg *Config) applyDefaults() {
 		cfg.LogLevel = "info"
 	}
 	cfg.Mode = strings.ToLower(strings.TrimSpace(cfg.Mode))
+	cfg.ExpandRuleSets()
 	for i := range cfg.Inbounds {
 		switch cfg.Inbounds[i].Type {
 		case "kpp":
@@ -643,16 +780,16 @@ func (c *Config) Validate() error {
 		}
 		dnsSrvTags := make(map[string]bool, len(c.DNS.Servers))
 		for i, s := range c.DNS.Servers {
-			if strings.TrimSpace(s.Tag) == "" || strings.TrimSpace(s.Address) == "" {
-				return fmt.Errorf("dns.servers[%d]: tag and address are required", i)
+			if strings.TrimSpace(s.Tag) == "" || strings.TrimSpace(s.EffectiveAddress()) == "" {
+				return fmt.Errorf("dns.servers[%d]: tag and address (or type/server) are required", i)
 			}
 			dnsSrvTags[s.Tag] = true
 		}
 		for i, dr := range c.DNS.Rules {
-			if dr.Server == "" {
-				return fmt.Errorf("dns.rules[%d].server is required", i)
+			if dr.Action == "" && dr.Server == "" {
+				return fmt.Errorf("dns.rules[%d].server or action is required", i)
 			}
-			if len(dnsSrvTags) > 0 && !dnsSrvTags[dr.Server] {
+			if dr.Server != "" && len(dnsSrvTags) > 0 && !dnsSrvTags[dr.Server] && !strings.EqualFold(dr.Server, "fakeip") && !strings.EqualFold(dr.Server, "local") {
 				return fmt.Errorf("dns.rules[%d].server %q not found in dns.servers", i, dr.Server)
 			}
 		}
@@ -726,7 +863,7 @@ func (c *Config) Validate() error {
 				return fmt.Errorf("outbound %q (ss): password is required", o.Tag)
 			}
 			switch o.Transport {
-			case "", "tcp", "tls", "utls", "reality", "ws", "ws+tls", "ws+utls", "ws+reality":
+			case "", "tcp", "tls", "utls", "reality", "ws", "ws+tls", "ws+utls", "ws+reality", "shadowtls":
 			default:
 				return fmt.Errorf("outbound %q (ss): unsupported transport %q", o.Tag, o.Transport)
 			}
@@ -738,9 +875,37 @@ func (c *Config) Validate() error {
 				return fmt.Errorf("outbound %q (anytls): password is required", o.Tag)
 			}
 			switch o.Transport {
-			case "", "tcp", "tls", "utls", "reality", "ws", "ws+tls", "ws+utls", "ws+reality":
+			case "", "tcp", "tls", "utls", "reality", "ws", "ws+tls", "ws+utls", "ws+reality", "shadowtls":
 			default:
 				return fmt.Errorf("outbound %q (anytls): unsupported transport %q", o.Tag, o.Transport)
+			}
+		case "vless":
+			if o.Server == "" || o.UUID == "" {
+				return fmt.Errorf("outbound %q (vless): server and uuid are required", o.Tag)
+			}
+		case "trojan":
+			if o.Server == "" || o.Password == "" {
+				return fmt.Errorf("outbound %q (trojan): server and password are required", o.Tag)
+			}
+		case "wireguard", "wg":
+			if o.Server == "" || o.PrivateKey == "" || o.PeerPublicKey == "" {
+				return fmt.Errorf("outbound %q (wireguard): server, private_key, and peer_public_key are required", o.Tag)
+			}
+		case "masque":
+			if o.Server == "" && o.URI == "" {
+				return fmt.Errorf("outbound %q (masque): server or uri is required", o.Tag)
+			}
+		case "naive":
+			if o.Server == "" {
+				return fmt.Errorf("outbound %q (naive): server is required", o.Tag)
+			}
+		case "ssh":
+			if o.Server == "" || o.Username == "" {
+				return fmt.Errorf("outbound %q (ssh): server and username are required", o.Tag)
+			}
+		case "socks", "socks5", "http", "https":
+			if o.Server == "" {
+				return fmt.Errorf("outbound %q (%s): server is required", o.Tag, oType)
 			}
 		case "tuic":
 			if o.Server == "" {
@@ -762,9 +927,9 @@ func (c *Config) Validate() error {
 			default:
 				return fmt.Errorf("outbound %q (ktp): unsupported transport %q", o.Tag, o.Transport)
 			}
-		case "selector", "fallback", "urltest":
-			if len(o.Outbounds) == 0 {
-				return fmt.Errorf("outbound %q (%s): outbounds list cannot be empty", o.Tag, oType)
+		case "selector", "fallback", "urltest", "smart", "load-balance", "loadbalance":
+			if len(o.Outbounds) == 0 && o.Filter == "" {
+				return fmt.Errorf("outbound %q (%s): outbounds list (or filter) cannot be empty", o.Tag, oType)
 			}
 		case "direct", "block":
 		default:
@@ -775,7 +940,7 @@ func (c *Config) Validate() error {
 	// Validate outbound group member references after all tags are collected.
 	for _, o := range c.Outbounds {
 		switch strings.ToLower(o.Type) {
-		case "selector", "fallback", "urltest":
+		case "selector", "fallback", "urltest", "smart", "load-balance", "loadbalance":
 			for _, m := range o.Outbounds {
 				if !outTags[m] {
 					return fmt.Errorf("outbound %q (%s): member %q not found", o.Tag, o.Type, m)
@@ -784,6 +949,9 @@ func (c *Config) Validate() error {
 			if o.Default != "" && !outTags[o.Default] {
 				return fmt.Errorf("outbound %q (%s): default %q not found", o.Tag, o.Type, o.Default)
 			}
+		}
+		if o.Detour != "" && !outTags[o.Detour] {
+			return fmt.Errorf("outbound %q: detour %q not found", o.Tag, o.Detour)
 		}
 	}
 	if c.AgentSandbox != nil && c.AgentSandbox.Enabled && c.AgentSandbox.Outbound != "" && len(outTags) > 0 && !outTags[c.AgentSandbox.Outbound] {
@@ -803,7 +971,7 @@ func (c *Config) Validate() error {
 			return fmt.Errorf("inbound %q: listen address is required", in.Tag)
 		}
 		switch in.Type {
-		case "mixed":
+		case "mixed", "http", "socks":
 		case "redirect", "tproxy":
 			switch strings.ToLower(in.Network) {
 			case "", "tcp", "udp", "both":
@@ -883,11 +1051,13 @@ func (c *Config) Validate() error {
 	}
 
 	for i, r := range c.Route.Rules {
-		if r.Outbound == "" {
-			return fmt.Errorf("route.rules[%d].outbound is required", i)
-		}
-		if len(outTags) > 0 && !outTags[r.Outbound] {
-			return fmt.Errorf("route.rules[%d].outbound %q not found", i, r.Outbound)
+		if r.Action == "" || r.Action == "route" {
+			if r.Outbound == "" {
+				return fmt.Errorf("route.rules[%d].outbound is required", i)
+			}
+			if len(outTags) > 0 && !outTags[r.Outbound] {
+				return fmt.Errorf("route.rules[%d].outbound %q not found", i, r.Outbound)
+			}
 		}
 		if err := validateRuleTree(r, rsTags, fmt.Sprintf("route.rules[%d]", i)); err != nil {
 			return err

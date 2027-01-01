@@ -495,11 +495,11 @@
     var groups = [];
     cfg.outbounds.forEach(function (o) {
       if (!o || !o.tag) return;
-      if (o.type === 'selector' || o.type === 'urltest' || o.type === 'fallback') {
+      if (o.type === 'selector' || o.type === 'urltest' || o.type === 'fallback' || o.type === 'smart' || o.type === 'load-balance' || o.type === 'loadbalance') {
         groups.push({
           tag: o.tag,
           type: o.type,
-          selected: o.default || (Array.isArray(o.outbounds) && o.outbounds[0]) || '',
+          active: o.default || (Array.isArray(o.outbounds) && o.outbounds[0]) || '',
           members: Array.isArray(o.outbounds) ? o.outbounds : [],
           delays: {},
           types: typeMap,
@@ -524,6 +524,25 @@
     return groups;
   }
 
+  function normalizeGroup(g) {
+    var activeTag = g.active || g.selected || '';
+    var rawMembers = Array.isArray(g.members) ? g.members : [];
+    var members = rawMembers.map(function (m) {
+      if (typeof m === 'string') {
+        var d = g.delays && typeof g.delays[m] === 'number' ? g.delays[m] : 0;
+        return { tag: m, healthy: true, latency_ms: d, type: (g.types && g.types[m]) || g.type };
+      }
+      return {
+        tag: m.tag || '',
+        healthy: m.healthy !== false,
+        latency_ms: typeof m.latency_ms === 'number' ? m.latency_ms : 0,
+        score: typeof m.score === 'number' ? m.score : 0,
+        type: (g.types && g.types[m.tag]) || g.type,
+      };
+    });
+    return { tag: g.tag, type: g.type, active: activeTag, members: members };
+  }
+
   function renderNodes() {
     var box = $('nodesContainer');
     var empty = $('nodesEmpty');
@@ -532,7 +551,7 @@
       ? state.health.groups
       : null;
     var isPreview = !liveGroups;
-    var groups = liveGroups || buildOfflineGroups();
+    var groups = (liveGroups || buildOfflineGroups()).map(normalizeGroup);
 
     var homeCard = $('homeActiveGroupCard');
     if (homeCard) {
@@ -541,7 +560,7 @@
         $('homeGroupSummary').innerHTML =
           '<div class="row-between" style="margin-top:6px;">' +
           '<strong>' + esc(groups[0].tag) + '</strong>' +
-          '<span class="group-meta">' + esc(groups[0].selected || '—') + '</span>' +
+          '<span class="group-meta">' + esc(groups[0].active || '—') + '</span>' +
           '</div>';
       } else {
         homeCard.style.display = 'none';
@@ -559,36 +578,84 @@
     groups.forEach(function (g) {
       var card = document.createElement('div');
       card.className = 'card group-card';
-      card.innerHTML =
-        '<div class="group-head">' +
+      var head = document.createElement('div');
+      head.className = 'group-head';
+      head.innerHTML =
         '<span class="group-name">' + esc(g.tag) + '</span>' +
-        '<span class="group-meta">' + esc(g.type) + ' · ' + esc(g.selected || '—') + '</span>' +
+        '<div class="row-gap">' +
+        '<span class="group-meta">' + esc(g.type) + ' · ' + esc(g.active || '—') + '</span>' +
+        (!isPreview ? '<button type="button" class="pill-ghost sm" data-probe-grp>' + t('测速', 'Test') + '</button>' : '') +
         '</div>';
+      if (!isPreview) {
+        head.querySelector('[data-probe-grp]').onclick = function () {
+          toast(t('正在测速 ', 'Probing ') + g.tag + '…');
+          fetch(API + '/group/' + encodeURIComponent(g.tag) + '/delay').then(function (r) { return r.json(); }).then(function () {
+            pollHealth();
+            toast(t('测速完成', 'Probe done'));
+          }, function () {
+            toast(t('测速失败', 'Probe failed'));
+          });
+        };
+      }
+      card.appendChild(head);
+
       var grid = document.createElement('div');
       grid.className = 'node-grid';
-      (g.members || []).forEach(function (m) {
+      var members = g.members.slice();
+      if (state.sortNodesByDelay) {
+        members.sort(function (a, b) {
+          var la = a.latency_ms > 0 ? a.latency_ms : 999999;
+          var lb = b.latency_ms > 0 ? b.latency_ms : 999999;
+          return la - lb;
+        });
+      }
+      members.forEach(function (m) {
         var b = document.createElement('button');
         b.type = 'button';
-        b.className = 'node-card' + (m === g.selected ? ' sel' : '');
-        var delay = g.delays && g.delays[m];
-        var dTxt = typeof delay === 'number' ? (delay > 0 ? delay + ' ms' : 'timeout') : (isPreview ? t('预览', 'preview') : '—');
-        var subType = (g.types && g.types[m]) || g.type;
+        b.className = 'node-card' + (m.tag === g.active ? ' sel' : '');
+        var dTxt = isPreview ? t('设为默认', 'default') : (!m.healthy ? 'err' : (m.latency_ms > 0 ? m.latency_ms + ' ms' : '—'));
+        var dColor = '';
+        if (!isPreview) {
+          if (!m.healthy) dColor = 'color:var(--danger);';
+          else if (m.latency_ms > 0 && m.latency_ms < 150) dColor = 'color:var(--ok);';
+          else if (m.latency_ms >= 150 && m.latency_ms < 350) dColor = 'color:var(--warn);';
+          else if (m.latency_ms >= 350) dColor = 'color:var(--danger);';
+        }
         b.innerHTML =
-          '<div class="node-name">' + esc(m) + '</div>' +
-          '<div class="node-sub"><span>' + esc(subType) + '</span><span>' + esc(dTxt) + '</span></div>';
+          '<div class="node-name">' + esc(m.tag) + '</div>' +
+          '<div class="node-sub"><span>' + esc(m.type) + '</span><span style="' + dColor + '">' + esc(dTxt) + '</span></div>';
         b.onclick = function () {
           if (isPreview) {
-            toast(t('请先启动 VPN 后切换节点', 'Start VPN to switch active node'));
+            try {
+              var ap = activeProfile();
+              var cfg = parseJsoncLoose(ap.config || STARTER_CONFIG);
+              if (Array.isArray(cfg.outbounds)) {
+                cfg.outbounds.forEach(function (o) {
+                  if (o && o.tag === g.tag) o.default = m.tag;
+                });
+                var nextJson = JSON.stringify(cfg, null, 2);
+                if (Native && Native.saveProfile) Native.saveProfile(ap.id, ap.name, nextJson);
+                else ap.config = nextJson;
+                loadProfiles();
+                renderNodes();
+                toast(g.tag + ' → ' + m.tag + ' (' + t('已存为默认', 'default saved') + ')');
+              }
+            } catch (err) { toast(err.message || String(err)); }
             return;
           }
           try {
             if (Native && Native.selectOutbound) {
-              var r = JSON.parse(Native.selectOutbound(g.tag, m));
+              var r = JSON.parse(Native.selectOutbound(g.tag, m.tag));
               if (!r.ok) throw new Error(r.error);
+            } else {
+              fetch(API + '/proxies/' + encodeURIComponent(g.tag), {
+                method: 'PUT',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ name: m.tag }),
+              });
             }
-            g.selected = m;
-            renderNodes();
-            toast(g.tag + ' → ' + m);
+            pollHealth();
+            toast(g.tag + ' → ' + m.tag);
           } catch (err) { toast(err.message || String(err)); }
         };
         grid.appendChild(b);

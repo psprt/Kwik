@@ -44,11 +44,14 @@ const anyTLSUoTMagic = "sp.v2.udp-over-tcp.arpa:0"
 
 // AnyTLSOptions configures an AnyTLS v2 outbound composable over TLS, uTLS, or XTLS REALITY.
 type AnyTLSOptions struct {
-	Tag           string
-	Server        string
-	Password      string
-	PaddingScheme string
-	Outer         transport.OuterOptions
+	Tag                string
+	Server             string
+	Password           string
+	PaddingScheme      string
+	MinIdleSession     int
+	IdleSessionCheck   int
+	IdleSessionTimeout int
+	Outer              transport.OuterOptions
 }
 
 type anyPaddingScheme struct {
@@ -145,11 +148,46 @@ func NewAnyTLSOutbound(opts AnyTLSOptions) (*AnyTLSOutbound, error) {
 			opts.Outer.Transport = "tls"
 		}
 	}
-	return &AnyTLSOutbound{
+	a := &AnyTLSOutbound{
 		opts:     opts,
 		passHash: sha256.Sum256([]byte(opts.Password)),
 		scheme:   parseAnyPaddingScheme(opts.PaddingScheme),
-	}, nil
+	}
+	if opts.MinIdleSession > 0 {
+		go a.warmIdlePool()
+	}
+	return a, nil
+}
+
+func (a *AnyTLSOutbound) warmIdlePool() {
+	check := time.Duration(a.opts.IdleSessionCheck) * time.Second
+	if check <= 0 {
+		check = 30 * time.Second
+	}
+	ticker := time.NewTicker(check)
+	defer ticker.Stop()
+	for range ticker.C {
+		a.mu.Lock()
+		if a.closed {
+			a.mu.Unlock()
+			return
+		}
+		alive := 0
+		for i := len(a.sessions) - 1; i >= 0; i-- {
+			if a.sessions[i].isClosed() {
+				a.sessions = append(a.sessions[:i], a.sessions[i+1:]...)
+			} else {
+				alive++
+			}
+		}
+		need := a.opts.MinIdleSession - alive
+		a.mu.Unlock()
+		for i := 0; i < need; i++ {
+			ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+			_, _ = a.getOrDialSession(ctx)
+			cancel()
+		}
+	}
 }
 
 func (a *AnyTLSOutbound) Tag() string { return a.opts.Tag }

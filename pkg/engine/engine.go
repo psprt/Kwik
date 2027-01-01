@@ -20,6 +20,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/psprt/kwik/pkg/cachefile"
 	"github.com/psprt/kwik/pkg/config"
 	"github.com/psprt/kwik/pkg/dns"
 	"github.com/psprt/kwik/pkg/ebpf"
@@ -39,6 +40,8 @@ import (
 	"github.com/psprt/kwik/pkg/tun"
 	"github.com/quic-go/quic-go"
 )
+
+const kwikVersion = "0.6.1-alpha.5"
 
 type tunnelSession interface {
 	OpenTCP(targetAddr string) (io.ReadWriteCloser, error)
@@ -103,6 +106,7 @@ type Engine struct {
 	ebpfMgr            *ebpf.Manager
 	fwManagers         []*fw.Manager
 	subMgr             *sub.Manager
+	cacheStore         *cachefile.Store
 	activeOutboundMode atomic.Value // string ("rule", "global", "direct", or custom)
 	startedAt          time.Time
 	reloadCount   atomic.Uint64
@@ -164,29 +168,82 @@ func New(cfg *config.Config) (*Engine, error) {
 	}
 	needDNS := (cfg.DNS != nil && (cfg.DNS.FakeIPEnabled || len(cfg.DNS.Hosts) > 0 || cfg.DNS.FakeIP6CIDR != "" || len(cfg.DNS.Servers) > 0)) || hasTUN || (cfg.Gateway != nil && cfg.Gateway.Enabled)
 
+	allOutTags := make([]string, 0, len(cfg.Outbounds))
+	for _, o := range cfg.Outbounds {
+		allOutTags = append(allOutTags, o.Tag)
+	}
 	outs := make(map[string]outbound.Outbound)
 	groups := make(map[string]*OutboundGroup)
+	eng := &Engine{
+		cfg:       cfg,
+		tracker:   NewConnTracker(),
+		startedAt: time.Now(),
+		stopCh:    make(chan struct{}),
+		sessions:  make(map[string]tunnelSession),
+		outbounds: outs,
+		groups:    groups,
+	}
+	if cfg.LowMemory {
+		eng.tracker.SetTraceCap(150)
+	}
+	if cfg.CacheFile != nil && cfg.CacheFile.Enabled {
+		cPath := cfg.CacheFile.Path
+		if cPath == "" {
+			cPath = "kwik-cache.json"
+		}
+		eng.cacheStore = cachefile.Open(cPath)
+	}
+
+	makeDetourDialer := func(detourTag string) func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if detourTag == "" {
+			return nil
+		}
+		return func(ctx context.Context, network, addr string) (net.Conn, error) {
+			rwc, err := eng.dialOutboundTagDepth(ctx, detourTag, addr, 1)
+			if err != nil {
+				return nil, err
+			}
+			if nc, ok := rwc.(net.Conn); ok {
+				return nc, nil
+			}
+			return &rwcNetConnAdapter{ReadWriteCloser: rwc}, nil
+		}
+	}
+
 	for _, o := range cfg.Outbounds {
 		switch strings.ToLower(o.Type) {
-		case "selector", "fallback", "urltest":
-			groups[o.Tag] = newOutboundGroup(o)
+		case "selector", "fallback", "urltest", "smart", "load-balance", "loadbalance":
+			g := newOutboundGroupWithAll(o, allOutTags)
+			if eng.cacheStore != nil && cfg.CacheFile.ShouldStoreSelected() {
+				if saved, ok := eng.cacheStore.GetSelected(g.Tag); ok {
+					_ = g.Select(saved)
+				}
+			}
+			groups[o.Tag] = g
 			continue
 		}
 		outer := transport.OuterOptions{
-			Transport:   o.Transport,
-			ServerName:  o.ServerName,
-			Fingerprint: o.Fingerprint,
-			ALPN:        o.ALPN,
-			Insecure:    o.Insecure,
-			RealityPub:  o.Reality.PublicKey,
-			ShortID:     o.Reality.ShortID,
-			WSPath:      o.WSPath,
-			WSHost:      o.WSHost,
+			Transport:          o.Transport,
+			ServerName:         o.ServerName,
+			Fingerprint:        o.Fingerprint,
+			ALPN:               o.ALPN,
+			Insecure:           o.Insecure,
+			RealityPub:         o.Reality.PublicKey,
+			ShortID:            o.Reality.ShortID,
+			WSPath:             o.WSPath,
+			WSHost:             o.WSHost,
+			TLSFragment:        o.TLSFragment,
+			TLSFragmentSize:    o.TLSFragmentSize,
+			TLSFragmentDelayMS: o.TLSFragmentDelayMS,
+			ShadowTLSPassword:  o.ShadowTLSPassword,
+			ShadowTLSVersion:   o.ShadowTLSVersion,
+			ShadowTLSSNI:       o.ShadowTLSSNI,
+			DialContext:        makeDetourDialer(o.Detour),
 		}
 		if o.Reality.ServerName != "" {
 			outer.ServerName = o.Reality.ServerName
 		}
-		switch o.Type {
+		switch strings.ToLower(o.Type) {
 		case "ss", "shadowsocks":
 			ob, err := outbound.NewShadowsocksOutbound(outbound.ShadowsocksOptions{
 				Tag:      o.Tag,
@@ -201,11 +258,130 @@ func New(cfg *config.Config) (*Engine, error) {
 			outs[o.Tag] = ob
 		case "anytls":
 			ob, err := outbound.NewAnyTLSOutbound(outbound.AnyTLSOptions{
+				Tag:                o.Tag,
+				Server:             o.Server,
+				Password:           o.Password,
+				PaddingScheme:      o.PaddingScheme,
+				MinIdleSession:     o.MinIdleSession,
+				IdleSessionCheck:   o.IdleSessionCheck,
+				IdleSessionTimeout: o.IdleSessionTimeout,
+				Outer:              outer,
+			})
+			if err != nil {
+				return nil, fmt.Errorf("outbound %q: %w", o.Tag, err)
+			}
+			outs[o.Tag] = ob
+		case "vless":
+			ob, err := outbound.NewVLESSOutbound(outbound.VLESSOptions{
+				Tag:            o.Tag,
+				Server:         o.Server,
+				UUID:           o.UUID,
+				Flow:           o.Flow,
+				PacketEncoding: o.PacketEncoding,
+				Outer:          outer,
+			})
+			if err != nil {
+				return nil, fmt.Errorf("outbound %q: %w", o.Tag, err)
+			}
+			outs[o.Tag] = ob
+		case "trojan":
+			ob, err := outbound.NewTrojanOutbound(outbound.TrojanOptions{
+				Tag:      o.Tag,
+				Server:   o.Server,
+				Password: o.Password,
+				Outer:    outer,
+			})
+			if err != nil {
+				return nil, fmt.Errorf("outbound %q: %w", o.Tag, err)
+			}
+			outs[o.Tag] = ob
+		case "wireguard", "wg":
+			ob, err := outbound.NewWireGuardOutbound(outbound.WireGuardOptions{
 				Tag:           o.Tag,
 				Server:        o.Server,
-				Password:      o.Password,
-				PaddingScheme: o.PaddingScheme,
-				Outer:         outer,
+				PrivateKey:    o.PrivateKey,
+				PeerPublicKey: o.PeerPublicKey,
+				PreSharedKey:  o.PreSharedKey,
+				LocalAddress:  o.LocalAddress,
+				MTU:           o.MTU,
+				Reserved:      o.Reserved,
+				KeepaliveSec:  o.KeepaliveSec,
+			})
+			if err != nil {
+				return nil, fmt.Errorf("outbound %q: %w", o.Tag, err)
+			}
+			outs[o.Tag] = ob
+		case "masque":
+			ob, err := outbound.NewMASQUEOutbound(outbound.MASQUEOptions{
+				Tag:        o.Tag,
+				Server:     o.Server,
+				URI:        o.URI,
+				ServerName: o.ServerName,
+				ALPN:       o.ALPN,
+				Insecure:   o.Insecure,
+				Headers:    o.Headers,
+			})
+			if err != nil {
+				return nil, fmt.Errorf("outbound %q: %w", o.Tag, err)
+			}
+			outs[o.Tag] = ob
+		case "naive":
+			ob, err := outbound.NewNaiveOutbound(outbound.NaiveOptions{
+				Tag:                 o.Tag,
+				Server:              o.Server,
+				ServerName:          o.ServerName,
+				Username:            o.Username,
+				Password:            o.Password,
+				Fingerprint:         o.Fingerprint,
+				Insecure:            o.Insecure,
+				QUIC:                o.QUIC,
+				ExtraHeaders:        o.ExtraHeaders,
+				InsecureConcurrency: o.InsecureConcurrency,
+				UDPOverTCP:          o.UDPOverTCP,
+				Outer:               outer,
+			})
+			if err != nil {
+				return nil, fmt.Errorf("outbound %q: %w", o.Tag, err)
+			}
+			outs[o.Tag] = ob
+		case "ssh":
+			ob, err := outbound.NewSSHOutbound(outbound.SSHOptions{
+				Tag:                  o.Tag,
+				Server:               o.Server,
+				Username:             o.Username,
+				Password:             o.Password,
+				PrivateKey:           o.PrivateKey,
+				PrivateKeyPath:       o.PrivateKeyPath,
+				PrivateKeyPassphrase: o.PrivateKeyPassphrase,
+				HostKey:              o.HostKey,
+				Outer:                outer,
+			})
+			if err != nil {
+				return nil, fmt.Errorf("outbound %q: %w", o.Tag, err)
+			}
+			outs[o.Tag] = ob
+		case "socks", "socks5":
+			ob, err := outbound.NewSOCKS5Outbound(outbound.SOCKS5Options{
+				Tag:      o.Tag,
+				Server:   o.Server,
+				Username: o.Username,
+				Password: o.Password,
+				Outer:    outer,
+			})
+			if err != nil {
+				return nil, fmt.Errorf("outbound %q: %w", o.Tag, err)
+			}
+			outs[o.Tag] = ob
+		case "http", "https":
+			if strings.EqualFold(o.Type, "https") && outer.Transport == "" {
+				outer.Transport = "tls"
+			}
+			ob, err := outbound.NewHTTPOutbound(outbound.HTTPOptions{
+				Tag:      o.Tag,
+				Server:   o.Server,
+				Username: o.Username,
+				Password: o.Password,
+				Outer:    outer,
 			})
 			if err != nil {
 				return nil, fmt.Errorf("outbound %q: %w", o.Tag, err)
@@ -213,14 +389,17 @@ func New(cfg *config.Config) (*Engine, error) {
 			outs[o.Tag] = ob
 		case "tuic":
 			ob, err := outbound.NewTUICOutbound(outbound.TUICOptions{
-				Tag:          o.Tag,
-				Server:       o.Server,
-				UUID:         o.UUID,
-				Password:     o.Password,
-				ServerName:   o.ServerName,
-				ALPN:         o.ALPN,
-				Insecure:     o.Insecure,
-				UDPRelayMode: o.UDPRelayMode,
+				Tag:               o.Tag,
+				Server:            o.Server,
+				UUID:              o.UUID,
+				Password:          o.Password,
+				ServerName:        o.ServerName,
+				ALPN:              o.ALPN,
+				Insecure:          o.Insecure,
+				UDPRelayMode:      o.UDPRelayMode,
+				ZeroRTTHandshake:  o.ZeroRTTHandshake,
+				CongestionControl: o.CongestionControl,
+				HeartbeatSec:      o.HeartbeatSec,
 			})
 			if err != nil {
 				return nil, fmt.Errorf("outbound %q: %w", o.Tag, err)
@@ -228,12 +407,16 @@ func New(cfg *config.Config) (*Engine, error) {
 			outs[o.Tag] = ob
 		case "hysteria2", "hy2":
 			ob, err := outbound.NewHysteria2Outbound(outbound.Hysteria2Options{
-				Tag:        o.Tag,
-				Server:     o.Server,
-				Password:   o.Password,
-				ServerName: o.ServerName,
-				ALPN:       o.ALPN,
-				Insecure:   o.Insecure,
+				Tag:          o.Tag,
+				Server:       o.Server,
+				Password:     o.Password,
+				ServerName:   o.ServerName,
+				ALPN:         o.ALPN,
+				Insecure:     o.Insecure,
+				ObfsType:     o.ObfsType,
+				ObfsPassword: o.ObfsPassword,
+				UpMbps:       o.UpMbps,
+				DownMbps:     o.DownMbps,
 			})
 			if err != nil {
 				return nil, fmt.Errorf("outbound %q: %w", o.Tag, err)
@@ -252,19 +435,16 @@ func New(cfg *config.Config) (*Engine, error) {
 			outs[o.Tag] = ob
 		}
 	}
-	eng := &Engine{
-		cfg:       cfg,
-		tracker:   NewConnTracker(),
-		startedAt: time.Now(),
-		stopCh:    make(chan struct{}),
-		sessions:  make(map[string]tunnelSession),
-		outbounds: outs,
-		groups:    groups,
-	}
 	if len(cfg.Subscriptions) > 0 {
 		eng.subMgr = sub.NewManager(cfg.Subscriptions)
 	}
 	initMode := strings.TrimSpace(cfg.Route.OutboundMode)
+	if m := router.EvaluateSubnetRules(cfg.SubnetRules); m != "" {
+		initMode = m
+	}
+	if initMode == "" && cfg.ClashAPI != nil && cfg.ClashAPI.DefaultMode != "" {
+		initMode = cfg.ClashAPI.DefaultMode
+	}
 	if initMode == "" {
 		initMode = "rule"
 	}
@@ -293,6 +473,9 @@ func New(cfg *config.Config) (*Engine, error) {
 		if merr != nil {
 			return nil, fmt.Errorf("init mitm: %w", merr)
 		}
+		it.SetOnCapture(func(ce mitm.CaptureEntry) {
+			eng.tracker.Publish(TrackerEvent{Type: "mitm", Data: ce})
+		})
 		eng.mitm = it
 	}
 	eng.rt.Store(rt)
@@ -316,7 +499,7 @@ func (e *Engine) Start() (map[string]string, error) {
 				return nil, err
 			}
 			bound[in.Tag] = addr
-		case "mixed":
+		case "mixed", "http", "socks":
 			addr, err := e.startMixedInbound(in)
 			if err != nil {
 				_ = e.Close()
@@ -428,6 +611,14 @@ func (e *Engine) Start() (map[string]string, error) {
 			return nil, err
 		}
 		bound["api"] = addr
+	}
+	if e.cfg.ClashAPI != nil && e.cfg.ClashAPI.ExternalController != "" && e.cfg.ClashAPI.ExternalController != e.cfg.APIListen {
+		addr, err := e.startControlAPIWithSecret(e.cfg.ClashAPI.ExternalController, e.cfg.ClashAPI.Secret)
+		if err != nil {
+			_ = e.Close()
+			return nil, err
+		}
+		bound["clash_api"] = addr
 	}
 	return bound, nil
 }
@@ -651,7 +842,7 @@ func (e *Engine) HealthJSON() any {
 	activeConns, totalConns, upBytes, downBytes := e.tracker.Totals()
 	return map[string]any{
 		"ok":                 true,
-		"version":            "0.6.1-alpha.4",
+		"version":            kwikVersion,
 		"mode":               e.cfg.Mode,
 		"outbound_mode":      e.OutboundMode(),
 		"outbound_modes":     e.OutboundModes(),
@@ -688,7 +879,18 @@ func (e *Engine) SelectOutbound(groupTag, member string) error {
 	if !ok {
 		return fmt.Errorf("outbound group %q not found", groupTag)
 	}
-	return g.Select(member)
+	if err := g.Select(member); err != nil {
+		return err
+	}
+	if g.InterruptExistConnections {
+		e.tracker.KillByOutbound(groupTag)
+		e.tracker.KillByOutbound(member)
+	}
+	if e.cacheStore != nil && e.cfg.CacheFile != nil && e.cfg.CacheFile.ShouldStoreSelected() {
+		e.cacheStore.SetSelected(groupTag, member)
+		go func() { _ = e.cacheStore.Flush(false) }()
+	}
+	return nil
 }
 
 // CompileNLRule implements mcp.Backend.
@@ -786,17 +988,18 @@ func (e *Engine) DoctorJSON(ctx context.Context, host string, port uint16) any {
 	}
 
 	out := map[string]any{
-		"ok":            dialOK,
-		"host":          host,
-		"port":          port,
-		"outbound_mode": e.OutboundMode(),
-		"route":         route,
-		"dns_ms":        dnsMS,
-		"ips":           ips,
-		"sandbox":       sbInfo,
-		"dial_ms":       dialMS,
-		"dial_ok":       dialOK,
-		"diagnosis":     diagnosis,
+		"ok":                dialOK,
+		"host":              host,
+		"port":              port,
+		"outbound_mode":     e.OutboundMode(),
+		"route":             route,
+		"dns_ms":            dnsMS,
+		"ips":               ips,
+		"sandbox":           sbInfo,
+		"dial_ms":           dialMS,
+		"dial_ok":           dialOK,
+		"diagnosis":         diagnosis,
+		"security_warnings": e.securityWarnings(),
 	}
 	if e.dnsSrv != nil {
 		out["dns_stats"] = e.dnsSrv.Stats()
@@ -853,7 +1056,8 @@ func (e *Engine) dialOutboundTagDepth(ctx context.Context, tag, target string, d
 			return nil, err
 		}
 		return sess.OpenTCP(target)
-	case "ss", "shadowsocks", "anytls", "tuic", "hysteria2", "hy2", "ktp", "ktp-exit":
+	case "ss", "shadowsocks", "anytls", "tuic", "hysteria2", "hy2", "ktp", "ktp-exit",
+		"vless", "trojan", "wireguard", "wg", "masque", "naive", "ssh", "socks", "socks5", "http", "https":
 		ob, ok := e.outbounds[out.Tag]
 		if !ok {
 			return nil, fmt.Errorf("outbound %q not initialized", out.Tag)
@@ -976,6 +1180,10 @@ func (a apiServerCloser) Close() error {
 }
 
 func (e *Engine) startControlAPI(listen string) (string, error) {
+	return e.startControlAPIWithSecret(listen, e.cfg.APIAuthSecret)
+}
+
+func (e *Engine) startControlAPIWithSecret(listen, secret string) (string, error) {
 	ln, err := net.Listen("tcp", listen)
 	if err != nil {
 		return "", fmt.Errorf("api listen %s: %w", listen, err)
@@ -1170,6 +1378,9 @@ func (e *Engine) startControlAPI(listen string) (string, error) {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "killed": n, "id": req.ID})
 	})
 	mux.HandleFunc("/connections/", func(w http.ResponseWriter, r *http.Request) {
+		if e.handleConnSubpath(w, r, writeJSON) {
+			return
+		}
 		if r.Method != http.MethodDelete && r.Method != http.MethodPost {
 			writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "DELETE required"})
 			return
@@ -1449,7 +1660,7 @@ func (e *Engine) startControlAPI(listen string) (string, error) {
 		}
 		writeJSON(w, code, res)
 	})
-	secret := e.cfg.APIAuthSecret
+	e.registerClashAPI(mux, writeJSON)
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Access-Control-Allow-Origin", "*")
 		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
@@ -1648,6 +1859,12 @@ func (e *Engine) Close() error {
 	e.outbounds = make(map[string]outbound.Outbound)
 	e.mu.Unlock()
 
+	if e.cacheStore != nil {
+		if e.fakeIP != nil && e.cfg.CacheFile != nil && e.cfg.CacheFile.ShouldStoreFakeIP() {
+			e.cacheStore.SetFakeIP4(e.fakeIP.Export())
+		}
+		_ = e.cacheStore.Flush(true)
+	}
 	for _, ob := range outs {
 		_ = ob.Close()
 	}
@@ -2089,6 +2306,35 @@ func (e *Engine) startMixedInbound(in config.Inbound) (string, error) {
 	if e.mitm != nil {
 		srv.SetMITM(e.mitm)
 	}
+	if len(in.Users) > 0 {
+		um := make(map[string]string, len(in.Users))
+		for _, u := range in.Users {
+			um[u.Username] = u.Password
+		}
+		srv.SetUsers(um)
+	}
+	if (in.TLS != nil && in.TLS.Enabled) || in.TLSCert != "" || in.AutoTLS {
+		var cert tls.Certificate
+		var err error
+		cp, kp := in.TLSCert, in.TLSKey
+		if in.TLS != nil {
+			if in.TLS.CertPath != "" {
+				cp = in.TLS.CertPath
+			}
+			if in.TLS.KeyPath != "" {
+				kp = in.TLS.KeyPath
+			}
+		}
+		if cp != "" && kp != "" {
+			cert, err = tls.LoadX509KeyPair(cp, kp)
+		} else {
+			cert, err = transport.GenerateEphemeralCert("kwik.proxy")
+		}
+		if err != nil {
+			return "", fmt.Errorf("inbound %q tls: %w", in.Tag, err)
+		}
+		srv.SetTLS(&tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12})
+	}
 	addr, err := srv.Listen()
 	if err != nil {
 		return "", err
@@ -2096,9 +2342,22 @@ func (e *Engine) startMixedInbound(in config.Inbound) (string, error) {
 	e.mu.Lock()
 	e.closers = append(e.closers, srv)
 	e.mu.Unlock()
-	log.Printf("[kwik] mixed inbound %q listening on %s", in.Tag, addr)
+	log.Printf("[kwik] %s inbound %q listening on %s", in.Type, in.Tag, addr)
 	return addr, nil
 }
+
+type rwcNetConnAdapter struct{ io.ReadWriteCloser }
+
+func (a *rwcNetConnAdapter) LocalAddr() net.Addr                { return dummyEngineAddr{} }
+func (a *rwcNetConnAdapter) RemoteAddr() net.Addr               { return dummyEngineAddr{} }
+func (a *rwcNetConnAdapter) SetDeadline(t time.Time) error      { return nil }
+func (a *rwcNetConnAdapter) SetReadDeadline(t time.Time) error  { return nil }
+func (a *rwcNetConnAdapter) SetWriteDeadline(t time.Time) error { return nil }
+
+type dummyEngineAddr struct{}
+
+func (dummyEngineAddr) Network() string { return "kwik" }
+func (dummyEngineAddr) String() string  { return "kwik" }
 
 type udpBridge struct{ u *kpp.MuxUDPSession }
 

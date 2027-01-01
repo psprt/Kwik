@@ -5,10 +5,14 @@ import (
 	"errors"
 	"net"
 	"net/netip"
+	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/psprt/kwik/pkg/config"
+	"github.com/psprt/kwik/pkg/ruleset"
 )
 
 const (
@@ -146,18 +150,25 @@ type dnsCacheEntry struct {
 	expires time.Time
 }
 
-// Options configures the pure-Go DNS Fake-IP (IPv4/IPv6), split, and encrypted DNS server.
+// Options configures the pure-Go DNS Fake-IP (IPv4/IPv6), split, optimistic, and encrypted DNS server.
 type Options struct {
-	FakeIP      *FakeIPPool
-	FakeIP6     *FakeIP6Pool
-	Upstream    string
-	Servers     map[string]string // named upstreams (udp://, tls://, https://, quic://)
-	Rules       []SplitRule
-	ShouldFake  func(domain string) bool
-	Hosts       map[string]netip.Addr // exact domain or "*.suffix" -> static IPv4/IPv6
-	CacheSize   int                   // defaults to 2048
-	InsecureTLS bool                  // for loopback/test DoT/DoH/DoQ certificates
-	Timeout     time.Duration
+	FakeIP         *FakeIPPool
+	FakeIP6        *FakeIP6Pool
+	Upstream       string
+	Servers        map[string]string // named upstreams (udp://, tcp://, tls://, https://, quic://)
+	ServerDetours  map[string]string // optional server tag -> outbound detour tag
+	DialForDetour  func(detour string) DialContextFunc
+	RuleSets       map[string]*ruleset.RuleSet
+	ModeFunc       func() string
+	Rules          []SplitRule
+	FullRules      []config.DNSRuleConfig
+	ShouldFake     func(domain string) bool
+	Hosts          map[string]netip.Addr // exact domain or "*.suffix" -> static IPv4/IPv6
+	CacheSize      int                   // defaults to 2048
+	Optimistic     bool                  // serve stale cache while refreshing asynchronously
+	AutoAAAAReject bool                  // suppress non-private AAAA when host lacks global IPv6
+	InsecureTLS    bool                  // for loopback/test DoT/DoH/DoQ certificates
+	Timeout        time.Duration
 }
 
 // FakeIP6Pool allocates synthetic IPv6 addresses from a prefix (default fc00::/18).
@@ -229,23 +240,30 @@ func (p *FakeIP6Pool) Lookup(ip netip.Addr) (string, bool) {
 	return dom, ok
 }
 
-// Server handles RFC 1035 UDP DNS packets with static hosts, TTL cache, dual-stack Fake-IP, split routing, and DoH/DoT/DoQ upstreams.
+// Server handles RFC 1035 UDP DNS packets with static hosts, TTL/optimistic cache, dual-stack Fake-IP, full rule actions, split routing, and DoH/DoT/DoQ upstreams.
 type Server struct {
-	fakeIP      *FakeIPPool
-	fakeIP6     *FakeIP6Pool
-	upstream    string
-	servers     map[string]string
-	rules       []SplitRule
-	shouldFake  func(string) bool
-	hosts       map[string]netip.Addr
-	insecureTLS bool
-	timeout     time.Duration
-	cacheCap    int
-	cacheMu     sync.Mutex
-	cache       map[string]dnsCacheEntry
-	queries     atomic.Uint64
-	cacheHits   atomic.Uint64
-	cacheMisses atomic.Uint64
+	fakeIP         *FakeIPPool
+	fakeIP6        *FakeIP6Pool
+	upstream       string
+	servers        map[string]string
+	serverDetours  map[string]string
+	dialForDetour  func(detour string) DialContextFunc
+	ruleSets       map[string]*ruleset.RuleSet
+	modeFunc       func() string
+	rules          []SplitRule
+	fullRules      []config.DNSRuleConfig
+	shouldFake     func(string) bool
+	hosts          map[string]netip.Addr
+	optimistic     bool
+	autoAAAAReject bool
+	insecureTLS    bool
+	timeout        time.Duration
+	cacheCap       int
+	cacheMu        sync.Mutex
+	cache          map[string]dnsCacheEntry
+	queries        atomic.Uint64
+	cacheHits      atomic.Uint64
+	cacheMisses    atomic.Uint64
 }
 
 // NewServer creates a pure-Go DNS handler.
@@ -273,17 +291,24 @@ func NewServer(opts Options) (*Server, error) {
 		cacheCap = 2048
 	}
 	return &Server{
-		fakeIP:      opts.FakeIP,
-		fakeIP6:     opts.FakeIP6,
-		upstream:    up,
-		servers:     opts.Servers,
-		rules:       opts.Rules,
-		shouldFake:  opts.ShouldFake,
-		hosts:       hosts,
-		insecureTLS: opts.InsecureTLS,
-		timeout:     to,
-		cacheCap:    cacheCap,
-		cache:       make(map[string]dnsCacheEntry),
+		fakeIP:         opts.FakeIP,
+		fakeIP6:        opts.FakeIP6,
+		upstream:       up,
+		servers:        opts.Servers,
+		serverDetours:  opts.ServerDetours,
+		dialForDetour:  opts.DialForDetour,
+		ruleSets:       opts.RuleSets,
+		modeFunc:       opts.ModeFunc,
+		rules:          opts.Rules,
+		fullRules:      opts.FullRules,
+		shouldFake:     opts.ShouldFake,
+		hosts:          hosts,
+		optimistic:     opts.Optimistic,
+		autoAAAAReject: opts.AutoAAAAReject,
+		insecureTLS:    opts.InsecureTLS,
+		timeout:        to,
+		cacheCap:       cacheCap,
+		cache:          make(map[string]dnsCacheEntry),
 	}, nil
 }
 
@@ -300,19 +325,149 @@ func (s *Server) Stats() ServerStats {
 	}
 }
 
-func (s *Server) pickUpstream(domain string) string {
+func (s *Server) isPrivateDomain(d string) bool {
+	d = normalizeDomain(d)
+	return d == "localhost" || strings.HasSuffix(d, ".local") || strings.HasSuffix(d, ".lan") || strings.HasSuffix(d, ".home.arpa")
+}
+
+func (s *Server) matchDNSRule(r config.DNSRuleConfig, qname string, qtype uint16, mode string) bool {
+	if strings.EqualFold(r.Type, "logical") {
+		if len(r.Rules) == 0 {
+			return r.Invert
+		}
+		isOr := strings.EqualFold(r.Mode, "or")
+		res := !isOr
+		for _, child := range r.Rules {
+			m := s.matchDNSRule(child, qname, qtype, mode)
+			if isOr && m {
+				res = true
+				break
+			}
+			if !isOr && !m {
+				res = false
+				break
+			}
+		}
+		if r.Invert {
+			return !res
+		}
+		return res
+	}
+	hasAny := false
+	d := normalizeDomain(qname)
+	if len(r.QueryType) > 0 {
+		hasAny = true
+		qtOK := false
+		for _, name := range r.QueryType {
+			if code, ok := ParseQueryType(name); ok && code == qtype {
+				qtOK = true
+				break
+			}
+		}
+		if !qtOK {
+			return r.Invert
+		}
+	}
+	if len(r.OutboundMode) > 0 {
+		hasAny = true
+		mOK := false
+		for _, m := range r.OutboundMode {
+			if strings.EqualFold(strings.TrimSpace(m), mode) {
+				mOK = true
+				break
+			}
+		}
+		if !mOK {
+			return r.Invert
+		}
+	}
+	if len(r.RuleSet) > 0 {
+		hasAny = true
+		rsOK := false
+		meta := ruleset.MatchMeta{Host: d}
+		for _, tag := range r.RuleSet {
+			if rs := s.ruleSets[tag]; rs != nil && rs.Match(meta) {
+				rsOK = true
+				break
+			}
+		}
+		if !rsOK {
+			return r.Invert
+		}
+	}
+	if len(r.Domain) > 0 || len(r.DomainSuffix) > 0 || len(r.DomainKeyword) > 0 || len(r.DomainRegex) > 0 {
+		hasAny = true
+		domOK := false
+		for _, exact := range r.Domain {
+			if d == normalizeDomain(exact) {
+				domOK = true
+				break
+			}
+		}
+		if !domOK {
+			for _, suf := range r.DomainSuffix {
+				bare := strings.TrimPrefix(normalizeDomain(suf), ".")
+				if bare != "" && (d == bare || strings.HasSuffix(d, "."+bare)) {
+					domOK = true
+					break
+				}
+			}
+		}
+		if !domOK {
+			for _, kw := range r.DomainKeyword {
+				if kw != "" && strings.Contains(d, strings.ToLower(kw)) {
+					domOK = true
+					break
+				}
+			}
+		}
+		if !domOK {
+			for _, expr := range r.DomainRegex {
+				if re, err := regexp.Compile(expr); err == nil && re.MatchString(d) {
+					domOK = true
+					break
+				}
+			}
+		}
+		if !domOK {
+			return r.Invert
+		}
+	}
+	if r.Invert {
+		return !hasAny
+	}
+	return hasAny
+}
+
+func (s *Server) dialForServerTag(tag string) DialContextFunc {
+	if s.dialForDetour == nil || tag == "" {
+		return nil
+	}
+	detour := s.serverDetours[tag]
+	if detour == "" {
+		return nil
+	}
+	return s.dialForDetour(detour)
+}
+
+func (s *Server) pickUpstreamWithTag(domain string) (string, string) {
 	d := normalizeDomain(domain)
 	for _, r := range s.rules {
 		for _, suf := range r.DomainSuffix {
 			bare := strings.TrimPrefix(normalizeDomain(suf), ".")
 			if bare != "" && (d == bare || strings.HasSuffix(d, "."+bare)) {
 				if addr, ok := s.servers[r.Server]; ok && addr != "" {
-					return addr
+					return addr, r.Server
 				}
 			}
 		}
 	}
-	return s.upstream
+	return s.upstream, ""
+}
+
+func (s *Server) pickUpstream(domain string) string {
+	u, _ := s.pickUpstreamWithTag(domain)
+	return u
 }
 
 func (s *Server) lookupHost(qname string) (netip.Addr, bool) {
@@ -401,8 +556,45 @@ func (s *Server) HandlePacket(query []byte) ([]byte, error) {
 						return buildNoDataResponse(query[:qEnd]), nil
 					}
 				}
+				// 1.5. Auto-reject non-private AAAA when host lacks global IPv6.
+				if qtype == TypeAAAA && s.autoAAAAReject && !s.isPrivateDomain(qname) && !HostHasGlobalIPv6() {
+					return BuildPredefinedResponse(query[:qEnd], RCodeNoError), nil
+				}
+				// 1.7. Ordered DNS v3 rules (query_type, rule_set, logical, predefined/reject, fakeip, server+detour).
+				var chosenServerTag string
+				if len(s.fullRules) > 0 {
+					mode := "rule"
+					if s.modeFunc != nil {
+						if m := s.modeFunc(); m != "" {
+							mode = m
+						}
+					}
+					for _, r := range s.fullRules {
+						if r.MatchResponse {
+							continue
+						}
+						if !s.matchDNSRule(r, qname, qtype, mode) {
+							continue
+						}
+						if r.Action == "predefined" || r.Action == "reject" {
+							return BuildPredefinedResponse(query[:qEnd], ParseRCode(r.RCode)), nil
+						}
+						if strings.EqualFold(r.Server, "fakeip") {
+							if qtype == TypeA && s.fakeIP != nil {
+								return buildFakeAResponse(query[:qEnd], s.fakeIP.Allocate(qname)), nil
+							}
+							if qtype == TypeAAAA && s.fakeIP6 != nil {
+								return buildAAAAResponse(query[:qEnd], s.fakeIP6.Allocate(qname), 1), nil
+							}
+						}
+						if r.Server != "" {
+							chosenServerTag = r.Server
+							break
+						}
+					}
+				}
 				// 2. Fake-IP synthesis (IPv4 A and optional IPv6 AAAA) for proxied domains.
-				if s.fakeIP != nil || s.fakeIP6 != nil {
+				if chosenServerTag == "" && (s.fakeIP != nil || s.fakeIP6 != nil) {
 					doFake := true
 					if s.shouldFake != nil {
 						doFake = s.shouldFake(qname)
@@ -423,18 +615,47 @@ func (s *Server) HandlePacket(query []byte) ([]byte, error) {
 						}
 					}
 				}
-				// 3. TTL response cache for upstream-resolved records.
-				cacheKey = qname + "|" + string(rune(qtype))
-				if cached := s.getCache(cacheKey, query[0:2]); cached != nil {
+				// 3. TTL / Optimistic response cache for upstream-resolved records.
+				cacheKey = qname + "|" + string(rune(qtype)) + "|" + chosenServerTag
+				if cached, stale := s.getCacheOptimistic(cacheKey, query[0:2]); cached != nil {
 					s.cacheHits.Add(1)
+					if stale && s.optimistic {
+						qCopy := append([]byte(nil), query...)
+						target := s.upstream
+						tag := chosenServerTag
+						if tag != "" {
+							if addr, ok := s.servers[tag]; ok && addr != "" {
+								target = addr
+							}
+						} else {
+							target, tag = s.pickUpstreamWithTag(qname)
+						}
+						go func(ck, tgt, t string, q []byte) {
+							if resp, err := ForwardUpstreamWithDial(tgt, q, s.timeout, s.insecureTLS, s.dialForServerTag(t)); err == nil && len(resp) >= 12 {
+								s.putCache(ck, resp, 60*time.Second)
+							}
+						}(cacheKey, target, tag, qCopy)
+					}
 					return cached, nil
 				}
 				s.cacheMisses.Add(1)
+				if chosenServerTag != "" {
+					if addr, ok := s.servers[chosenServerTag]; ok && addr != "" {
+						resp, err := ForwardUpstreamWithDial(addr, query, s.timeout, s.insecureTLS, s.dialForServerTag(chosenServerTag))
+						if err != nil {
+							return nil, err
+						}
+						if len(resp) >= 12 {
+							s.putCache(cacheKey, resp, 60*time.Second)
+						}
+						return resp, nil
+					}
+				}
 			}
 		}
 	}
-	target := s.pickUpstream(qname)
-	resp, err := ForwardUpstream(target, query, s.timeout, s.insecureTLS)
+	target, tag := s.pickUpstreamWithTag(qname)
+	resp, err := ForwardUpstreamWithDial(target, query, s.timeout, s.insecureTLS, s.dialForServerTag(tag))
 	if err != nil {
 		return nil, err
 	}
@@ -444,27 +665,37 @@ func (s *Server) HandlePacket(query []byte) ([]byte, error) {
 	return resp, nil
 }
 
-func (s *Server) getCache(key string, txID []byte) []byte {
+func (s *Server) getCacheOptimistic(key string, txID []byte) ([]byte, bool) {
 	if s.cacheCap <= 0 {
-		return nil
+		return nil, false
 	}
 	now := time.Now()
 	s.cacheMu.Lock()
 	ent, ok := s.cache[key]
+	stale := false
 	if ok && now.After(ent.expires) {
-		delete(s.cache, key)
-		ok = false
+		if s.optimistic {
+			stale = true
+		} else {
+			delete(s.cache, key)
+			ok = false
+		}
 	}
 	s.cacheMu.Unlock()
 	if !ok {
-		return nil
+		return nil, false
 	}
 	cp := make([]byte, len(ent.resp))
 	copy(cp, ent.resp)
 	if len(cp) >= 2 && len(txID) == 2 {
 		cp[0], cp[1] = txID[0], txID[1]
 	}
-	return cp
+	return cp, stale
+}
+
+func (s *Server) getCache(key string, txID []byte) []byte {
+	b, _ := s.getCacheOptimistic(key, txID)
+	return b
 }
 
 func (s *Server) putCache(key string, resp []byte, ttl time.Duration) {

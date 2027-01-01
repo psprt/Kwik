@@ -2,6 +2,7 @@ package mitm
 
 import (
 	"bytes"
+	"compress/flate"
 	"compress/gzip"
 	"encoding/base64"
 	"fmt"
@@ -13,12 +14,26 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+
+	"github.com/andybalholm/brotli"
 )
 
-// 1x1 transparent PNG used by "reject-img".
+// 1x1 transparent PNG used by "reject-img" and 1x1 transparent GIF used by "reject-tinygif".
 var transparent1x1PNG, _ = base64.StdEncoding.DecodeString(
 	"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=",
 )
+
+var transparent1x1GIF, _ = base64.StdEncoding.DecodeString(
+	"R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7",
+)
+
+// RewriteDiff records a single URL, header, status, or body mutation performed by MITM.
+type RewriteDiff struct {
+	Target   string `json:"target"`
+	Before   string `json:"before,omitempty"`
+	After    string `json:"after,omitempty"`
+	RuleName string `json:"rule_name,omitempty"`
+}
 
 // HeaderOp describes a single HTTP header mutation.
 type HeaderOp struct {
@@ -79,7 +94,7 @@ func (r *Rule) Compile() error {
 	}
 	r.Action = strings.ToLower(strings.TrimSpace(r.Action))
 	switch r.Action {
-	case "", "redirect", "reject", "reject-200", "reject-img", "reject-dict", "reject-array", "mock":
+	case "", "redirect", "reject", "reject-200", "reject-img", "reject-tinygif", "reject-dict", "reject-array", "mock":
 	default:
 		return fmt.Errorf("mitm rule %q: unsupported action %q", r.Name, r.Action)
 	}
@@ -161,19 +176,26 @@ func expandVars(val string, req *http.Request) string {
 	return repl.Replace(val)
 }
 
-func applyHeaderOps(hdr http.Header, ops []HeaderOp, req *http.Request) bool {
+func applyHeaderOpsWithDiff(hdr http.Header, ops []HeaderOp, req *http.Request, scope, ruleName string) ([]RewriteDiff, bool) {
 	changed := false
+	var diffs []RewriteDiff
 	for _, op := range ops {
+		before := strings.Join(hdr.Values(op.Name), ", ")
 		switch op.Op {
 		case "set":
-			hdr.Set(op.Name, expandVars(op.Value, req))
+			after := expandVars(op.Value, req)
+			hdr.Set(op.Name, after)
 			changed = true
+			diffs = append(diffs, RewriteDiff{Target: scope + ".header:" + op.Name, Before: before, After: after, RuleName: ruleName})
 		case "add":
-			hdr.Add(op.Name, expandVars(op.Value, req))
+			val := expandVars(op.Value, req)
+			hdr.Add(op.Name, val)
 			changed = true
+			diffs = append(diffs, RewriteDiff{Target: scope + ".header:" + op.Name, Before: before, After: strings.Join(hdr.Values(op.Name), ", "), RuleName: ruleName})
 		case "del":
 			if hdr.Get(op.Name) != "" {
 				changed = true
+				diffs = append(diffs, RewriteDiff{Target: scope + ".header:" + op.Name, Before: before, After: "", RuleName: ruleName})
 			}
 			hdr.Del(op.Name)
 		case "replace":
@@ -187,9 +209,17 @@ func applyHeaderOps(hdr http.Header, ops []HeaderOp, req *http.Request) bool {
 					}
 				}
 				hdr[http.CanonicalHeaderKey(op.Name)] = vals
+				if changed {
+					diffs = append(diffs, RewriteDiff{Target: scope + ".header:" + op.Name, Before: before, After: strings.Join(vals, ", "), RuleName: ruleName})
+				}
 			}
 		}
 	}
+	return diffs, changed
+}
+
+func applyHeaderOps(hdr http.Header, ops []HeaderOp, req *http.Request) bool {
+	_, changed := applyHeaderOpsWithDiff(hdr, ops, req, "", "")
 	return changed
 }
 
@@ -245,20 +275,32 @@ func readLimitedBody(rc io.ReadCloser, maxBytes int64) ([]byte, bool, error) {
 	return raw, false, nil
 }
 
-func maybeGunzip(data []byte, contentEncoding string) ([]byte, bool, error) {
-	if !strings.EqualFold(strings.TrimSpace(contentEncoding), "gzip") {
+func maybeDecompress(data []byte, contentEncoding string) ([]byte, bool, error) {
+	enc := strings.ToLower(strings.TrimSpace(contentEncoding))
+	switch enc {
+	case "gzip":
+		gr, err := gzip.NewReader(bytes.NewReader(data))
+		if err != nil {
+			return data, false, err
+		}
+		defer gr.Close()
+		out, err := io.ReadAll(gr)
+		return out, err == nil, err
+	case "br":
+		out, err := io.ReadAll(brotli.NewReader(bytes.NewReader(data)))
+		return out, err == nil, err
+	case "deflate":
+		fr := flate.NewReader(bytes.NewReader(data))
+		defer fr.Close()
+		out, err := io.ReadAll(fr)
+		return out, err == nil, err
+	default:
 		return data, false, nil
 	}
-	gr, err := gzip.NewReader(bytes.NewReader(data))
-	if err != nil {
-		return data, false, err
-	}
-	defer gr.Close()
-	out, err := io.ReadAll(gr)
-	if err != nil {
-		return data, false, err
-	}
-	return out, true, nil
+}
+
+func maybeGunzip(data []byte, contentEncoding string) ([]byte, bool, error) {
+	return maybeDecompress(data, contentEncoding)
 }
 
 func buildSyntheticResponse(req *http.Request, r *Rule, fullURL string) *http.Response {
@@ -286,6 +328,10 @@ func buildSyntheticResponse(req *http.Request, r *Rule, fullURL string) *http.Re
 		status = http.StatusOK
 		h.Set("Content-Type", "image/png")
 		body = transparent1x1PNG
+	case "reject-tinygif":
+		status = http.StatusOK
+		h.Set("Content-Type", "image/gif")
+		body = transparent1x1GIF
 	case "reject-dict":
 		status = http.StatusOK
 		h.Set("Content-Type", "application/json; charset=utf-8")

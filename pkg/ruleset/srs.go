@@ -60,6 +60,7 @@ type MatchMeta struct {
 	Protocol     string // "tls", "http", "quic", etc.
 	InInterface  string // inbound network interface name
 	ProcessName  string // local process name (Linux /proc best-effort)
+	Inbound      string // inbound tag (e.g. "tun", "mixed-in", "ktp-exit")
 	OutboundMode string // active global outbound mode (e.g. "rule", "global", "direct", custom)
 }
 

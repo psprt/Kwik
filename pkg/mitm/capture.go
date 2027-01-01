@@ -10,17 +10,24 @@ import (
 
 const maxCapturePreview = 4096
 
-// CaptureEntry represents one captured HTTP/HTTPS request-response transaction.
+// CaptureEntry represents one captured HTTP/HTTPS request-response transaction (sub-connection).
 type CaptureEntry struct {
 	ID              uint64            `json:"id"`
+	ConnID          string            `json:"conn_id,omitempty"`
+	Seq             int               `json:"seq,omitempty"`
 	Time            string            `json:"time"`
 	Method          string            `json:"method"`
 	URL             string            `json:"url"`
 	Host            string            `json:"host"`
 	Status          int               `json:"status"`
 	DurationMS      int64             `json:"duration_ms"`
+	TTFBMS          int64             `json:"ttfb_ms,omitempty"`
+	UpstreamMS      int64             `json:"upstream_ms,omitempty"`
+	ReqBytes        int64             `json:"req_bytes,omitempty"`
+	RespBytes       int64             `json:"resp_bytes,omitempty"`
 	Rewritten       bool              `json:"rewritten"`
 	RuleName        string            `json:"rule_name,omitempty"`
+	RewriteDiffs    []RewriteDiff     `json:"rewrite_diffs,omitempty"`
 	ReqHeaders      map[string]string `json:"req_headers,omitempty"`
 	RespHeaders     map[string]string `json:"resp_headers,omitempty"`
 	ReqBodyPreview  string            `json:"req_body_preview,omitempty"`
@@ -34,6 +41,7 @@ type CaptureBuffer struct {
 	cap              int
 	captureSensitive bool
 	nextID           atomic.Uint64
+	onAdd            func(CaptureEntry)
 }
 
 func NewCaptureBuffer(limit int, captureSensitive bool) *CaptureBuffer {
@@ -65,6 +73,33 @@ func (b *CaptureBuffer) Add(e CaptureEntry) {
 	} else {
 		b.entries = append(b.entries, e)
 	}
+	cb := b.onAdd
+	b.mu.Unlock()
+	if cb != nil {
+		cb(e)
+	}
+}
+
+// ListByConnID returns all captured sub-requests belonging to a parent connection ID.
+func (b *CaptureBuffer) ListByConnID(connID string) []CaptureEntry {
+	if connID == "" {
+		return []CaptureEntry{}
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	out := make([]CaptureEntry, 0)
+	for _, e := range b.entries {
+		if e.ConnID == connID {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+// SetOnAdd registers an optional real-time callback invoked for each captured entry.
+func (b *CaptureBuffer) SetOnAdd(fn func(CaptureEntry)) {
+	b.mu.Lock()
+	b.onAdd = fn
 	b.mu.Unlock()
 }
 

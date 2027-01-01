@@ -54,4 +54,13 @@ func TestStartStopHealthAndSelect(t *testing.T) {
 	if !strings.Contains(HealthJSON(), `"running":false`) {
 		t.Fatalf("expected stopped state, got %s", HealthJSON())
 	}
+
+	obJSON, err := ImportURI("trojan://secret@example.com:443?sni=example.com#HK-Test")
+	if err != nil {
+		t.Fatalf("ImportURI failed: %v", err)
+	}
+	var ob map[string]any
+	if err := json.Unmarshal([]byte(obJSON), &ob); err != nil || ob["type"] != "trojan" || ob["tag"] != "HK-Test" || ob["server"] != "example.com:443" {
+		t.Fatalf("ImportURI returned invalid outbound JSON: %s", obJSON)
+	}
 }

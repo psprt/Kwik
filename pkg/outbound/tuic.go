@@ -36,14 +36,17 @@ const (
 
 // TUICOptions configures a TUIC v5 outbound.
 type TUICOptions struct {
-	Tag          string
-	Server       string
-	UUID         string
-	Password     string
-	ServerName   string
-	ALPN         []string
-	Insecure     bool
-	UDPRelayMode string // "native" (default, QUIC datagrams) or "quic" (uni-streams)
+	Tag               string
+	Server            string
+	UUID              string
+	Password          string
+	ServerName        string
+	ALPN              []string
+	Insecure          bool
+	UDPRelayMode      string // "native" (default, QUIC datagrams) or "quic" (uni-streams)
+	ZeroRTTHandshake  bool
+	CongestionControl string // "bbr" | "cubic" | "new_reno"
+	HeartbeatSec      int
 }
 
 func ParseUUID(s string) ([16]byte, error) {
@@ -208,14 +211,24 @@ func (t *TUICOutbound) ensureConn(ctx context.Context) (quic.Connection, error) 
 		MinVersion:         tls.VersionTLS13,
 		NextProtos:         alpn,
 	}
+	hbPeriod := 15 * time.Second
+	if t.opts.HeartbeatSec > 0 {
+		hbPeriod = time.Duration(t.opts.HeartbeatSec) * time.Second
+	}
 	qCfg := &quic.Config{
 		EnableDatagrams: true,
-		KeepAlivePeriod: 15 * time.Second,
+		KeepAlivePeriod: hbPeriod,
 		MaxIdleTimeout:  60 * time.Second,
 	}
 	dCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
-	conn, err := quic.DialAddr(dCtx, t.opts.Server, tlsCfg, qCfg)
+	var conn quic.Connection
+	var err error
+	if t.opts.ZeroRTTHandshake {
+		conn, err = quic.DialAddrEarly(dCtx, t.opts.Server, tlsCfg, qCfg)
+	} else {
+		conn, err = quic.DialAddr(dCtx, t.opts.Server, tlsCfg, qCfg)
+	}
 	if err != nil {
 		return nil, err
 	}

@@ -11,8 +11,8 @@ android {
         applicationId = "dev.psprt.kwik"
         minSdk = 24
         targetSdk = 34
-        versionCode = 10
-        versionName = "0.6.1-alpha.4"
+        versionCode = 11
+        versionName = "0.6.1-alpha.5"
     }
 
     splits {

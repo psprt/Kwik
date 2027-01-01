@@ -29,7 +29,38 @@ import (
 	"github.com/psprt/kwik/pkg/transport"
 )
 
-const version = "0.6.1-alpha.4 (KPP/1 + Multi-Protocol + Cross-Platform TUN + SRS + KTP/1 Suite + MCP + Sandbox)"
+const version = "0.6.1-alpha.5 (KPP/1 + Full Protocols + DNS v3 + Smart Groups + MITM Diffs + Clash API + OpenWrt + MCP)"
+
+type stringSliceFlag []string
+
+func (s *stringSliceFlag) String() string { return fmt.Sprint([]string(*s)) }
+func (s *stringSliceFlag) Set(v string) error {
+	*s = append(*s, v)
+	return nil
+}
+
+func loadConfigWithOverrides(path, profile string, sets []string) (*config.Config, error) {
+	if profile == "" && len(sets) == 0 {
+		return config.LoadFile(path)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	if profile != "" {
+		raw, err = config.ApplyProfile(raw, profile)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if len(sets) > 0 {
+		raw, err = config.ApplyOverrides(raw, sets)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return config.Parse(raw)
+}
 
 func main() {
 	if len(os.Args) < 2 {
@@ -258,17 +289,20 @@ func main() {
 	case "check":
 		fs := flag.NewFlagSet("check", flag.ExitOnError)
 		cfgPath := fs.String("c", "", "path to JSONC config file")
+		profile := fs.String("profile", "", "optional profile override name from top-level profiles")
+		var sets stringSliceFlag
+		fs.Var(&sets, "set", "override key=value (repeatable, dot-path supported)")
 		_ = fs.Parse(os.Args[2:])
 		if *cfgPath == "" {
-			log.Fatal("usage: kwik check -c <config.jsonc>")
+			log.Fatal("usage: kwik check -c <config.jsonc> [--profile name] [--set key=val]")
 		}
-		cfg, err := config.LoadFile(*cfgPath)
+		cfg, err := loadConfigWithOverrides(*cfgPath, *profile, sets)
 		if err != nil {
 			log.Fatalf("config invalid: %v", err)
 		}
-		fmt.Printf("OK: mode=%s inbounds=%d outbounds=%d rule_sets=%d rules=%d final=%s kwikr=%v\n",
+		fmt.Printf("OK: mode=%s inbounds=%d outbounds=%d rule_sets=%d rules=%d final=%s kwikr=%v low_memory=%v\n",
 			cfg.Mode, len(cfg.Inbounds), len(cfg.Outbounds), len(cfg.Route.RuleSets), len(cfg.Route.Rules), cfg.Route.Final,
-			cfg.Kwikr != nil && cfg.Kwikr.Enabled)
+			cfg.Kwikr != nil && cfg.Kwikr.Enabled, cfg.LowMemory)
 	case "fmt":
 		fs := flag.NewFlagSet("fmt", flag.ExitOnError)
 		writeInPlace := fs.Bool("w", false, "write formatted output back to file")
@@ -344,11 +378,14 @@ func main() {
 	case "run":
 		fs := flag.NewFlagSet("run", flag.ExitOnError)
 		cfgPath := fs.String("c", "", "path to JSONC config file")
+		profile := fs.String("profile", "", "optional profile override name from top-level profiles")
+		var sets stringSliceFlag
+		fs.Var(&sets, "set", "override key=value (repeatable, dot-path supported)")
 		_ = fs.Parse(os.Args[2:])
 		if *cfgPath == "" {
-			log.Fatal("usage: kwik run -c <config.jsonc>")
+			log.Fatal("usage: kwik run -c <config.jsonc> [--profile name] [--set key=val]")
 		}
-		cfg, err := config.LoadFile(*cfgPath)
+		cfg, err := loadConfigWithOverrides(*cfgPath, *profile, sets)
 		if err != nil {
 			log.Fatalf("load config: %v", err)
 		}

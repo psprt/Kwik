@@ -55,17 +55,49 @@ type TrackerEvent struct {
 	Data any    `json:"data"`
 }
 
-// ConnTracker tracks active streams, cumulative counters, request ring buffer, and SSE subscribers.
-type ConnTracker struct {
-	nextID      atomic.Uint64
-	totalConns  atomic.Uint64
-	totalUp     atomic.Int64
-	totalDown   atomic.Int64
+// TraceEvent records one timestamped lifecycle event on a tracked connection.
+type TraceEvent struct {
+	OffsetMS int64  `json:"offset_ms"`
+	Phase    string `json:"phase"` // "accept", "fakeip", "sniff", "route", "dns", "group", "dial", "tls", "mitm", "close", "error", "killed"
+	Detail   string `json:"detail"`
+}
 
-	mu      sync.Mutex
-	active  map[string]*trackedEntry
-	logs    []RequestLog
-	subs    map[chan TrackerEvent]struct{}
+// ConnTrace provides Surge-grade per-connection diagnostics.
+type ConnTrace struct {
+	ID          string       `json:"id"`
+	Network     string       `json:"network"`
+	Host        string       `json:"host"`
+	Port        uint16       `json:"port"`
+	Protocol    string       `json:"protocol,omitempty"`
+	Outbound    string       `json:"outbound"`
+	GroupChain  []string     `json:"group_chain,omitempty"`
+	RuleSummary string       `json:"rule_summary,omitempty"`
+	Source      string       `json:"source,omitempty"`
+	Inbound     string       `json:"inbound,omitempty"`
+	Status      string       `json:"status"`
+	StartedAt   string       `json:"started_at"`
+	DurationMS  int64        `json:"duration_ms"`
+	DNSMS       int64        `json:"dns_ms,omitempty"`
+	DialMS      int64        `json:"dial_ms,omitempty"`
+	UpBytes     int64        `json:"up_bytes"`
+	DownBytes   int64        `json:"down_bytes"`
+	Events      []TraceEvent `json:"events"`
+}
+
+// ConnTracker tracks active streams, cumulative counters, request ring buffer, traces, and SSE subscribers.
+type ConnTracker struct {
+	nextID     atomic.Uint64
+	totalConns atomic.Uint64
+	totalUp    atomic.Int64
+	totalDown  atomic.Int64
+
+	mu       sync.Mutex
+	active   map[string]*trackedEntry
+	logs     []RequestLog
+	traces   map[string]*ConnTrace
+	traceIDs []string
+	traceCap int
+	subs     map[chan TrackerEvent]struct{}
 }
 
 type trackedEntry struct {
@@ -89,10 +121,76 @@ type trackedEntry struct {
 // NewConnTracker constructs a new ConnTracker.
 func NewConnTracker() *ConnTracker {
 	return &ConnTracker{
-		active: make(map[string]*trackedEntry),
-		logs:   make([]RequestLog, 0, 64),
-		subs:   make(map[chan TrackerEvent]struct{}),
+		active:   make(map[string]*trackedEntry),
+		logs:     make([]RequestLog, 0, 64),
+		traces:   make(map[string]*ConnTrace),
+		traceCap: maxRequestLogs,
+		subs:     make(map[chan TrackerEvent]struct{}),
 	}
+}
+
+// SetTraceCap configures the maximum number of retained connection traces (lower for OpenWrt low-memory mode).
+func (t *ConnTracker) SetTraceCap(cap int) {
+	if cap <= 0 {
+		return
+	}
+	t.mu.Lock()
+	t.traceCap = cap
+	t.mu.Unlock()
+}
+
+// KillByOutbound terminates active connections routed through outboundTag (used by interrupt_exist_connections).
+func (t *ConnTracker) KillByOutbound(outboundTag string) int {
+	var targets []*trackedEntry
+	t.mu.Lock()
+	for _, e := range t.active {
+		if e.outbound == outboundTag {
+			targets = append(targets, e)
+		}
+	}
+	t.mu.Unlock()
+	killed := 0
+	for _, e := range targets {
+		e.killed.Store(true)
+		if e.closeFn != nil {
+			_ = e.closeFn()
+			killed++
+		}
+	}
+	return killed
+}
+
+// Trace returns the full lifecycle ConnTrace for connID if present.
+func (t *ConnTracker) Trace(connID string) (*ConnTrace, bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	tr, ok := t.traces[connID]
+	if !ok {
+		return nil, false
+	}
+	cp := *tr
+	cp.Events = append([]TraceEvent(nil), tr.Events...)
+	if e, alive := t.active[connID]; alive {
+		cp.UpBytes = e.upBytes.Load()
+		cp.DownBytes = e.downBytes.Load()
+		cp.DurationMS = time.Since(e.startedAt).Milliseconds()
+	}
+	return &cp, true
+}
+
+func (t *ConnTracker) recordTraceLocked(tr *ConnTrace) {
+	if t.traceCap <= 0 {
+		t.traceCap = maxRequestLogs
+	}
+	if _, exists := t.traces[tr.ID]; !exists {
+		if len(t.traceIDs) >= t.traceCap {
+			old := t.traceIDs[0]
+			t.traceIDs = t.traceIDs[1:]
+			delete(t.traces, old)
+		}
+		t.traceIDs = append(t.traceIDs, tr.ID)
+	}
+	t.traces[tr.ID] = tr
 }
 
 // Subscribe registers an SSE subscriber channel. Call cancel() to unsubscribe.
@@ -183,8 +281,33 @@ func (t *ConnTracker) WrapConnWithTiming(raw io.ReadWriteCloser, network, host s
 		dialMS:      dialMS,
 		closeFn:     raw.Close,
 	}
+	events := []TraceEvent{{OffsetMS: 0, Phase: "accept", Detail: network + " " + host}}
+	if ruleSummary != "" {
+		events = append(events, TraceEvent{OffsetMS: 0, Phase: "route", Detail: ruleSummary + " -> " + outbound})
+	}
+	if dnsMS > 0 {
+		events = append(events, TraceEvent{OffsetMS: dnsMS, Phase: "dns", Detail: fmt.Sprintf("resolved in %dms", dnsMS)})
+	}
+	if dialMS > 0 {
+		events = append(events, TraceEvent{OffsetMS: dnsMS + dialMS, Phase: "dial", Detail: fmt.Sprintf("connected via %s in %dms", outbound, dialMS)})
+	}
 	t.mu.Lock()
 	t.active[id] = entry
+	t.recordTraceLocked(&ConnTrace{
+		ID:          id,
+		Network:     network,
+		Host:        host,
+		Port:        port,
+		Protocol:    protocol,
+		Outbound:    outbound,
+		RuleSummary: ruleSummary,
+		Source:      source,
+		Status:      "open",
+		StartedAt:   now.Format(time.RFC3339),
+		DNSMS:       dnsMS,
+		DialMS:      dialMS,
+		Events:      events,
+	})
 	t.mu.Unlock()
 
 	t.appendLog(RequestLog{
@@ -343,6 +466,16 @@ func (c *trackedConn) Close() error {
 		if c.entry.killed.Load() {
 			status = "killed"
 		}
+		durMS := time.Since(c.entry.startedAt).Milliseconds()
+		c.tracker.mu.Lock()
+		if tr, ok := c.tracker.traces[c.entry.id]; ok {
+			tr.Status = status
+			tr.UpBytes = c.entry.upBytes.Load()
+			tr.DownBytes = c.entry.downBytes.Load()
+			tr.DurationMS = durMS
+			tr.Events = append(tr.Events, TraceEvent{OffsetMS: durMS, Phase: status, Detail: fmt.Sprintf("up=%d down=%d", tr.UpBytes, tr.DownBytes)})
+		}
+		c.tracker.mu.Unlock()
 		c.tracker.appendLog(RequestLog{
 			ID:          c.entry.id,
 			Time:        time.Now().Format(time.RFC3339),

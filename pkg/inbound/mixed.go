@@ -2,6 +2,9 @@ package inbound
 
 import (
 	"bufio"
+	"crypto/subtle"
+	"crypto/tls"
+	"encoding/base64"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -35,12 +38,14 @@ type MITMInterceptor interface {
 }
 
 // MixedServer serves SOCKS5 (CONNECT + UDP ASSOCIATE) and HTTP (CONNECT + plain HTTP)
-// on a single listening TCP address.
+// on a single listening TCP address, with optional username/password auth and TLS termination.
 type MixedServer struct {
 	addr    string
 	dialTCP DialTCPFunc
 	openUDP OpenUDPFunc
 	mitm    MITMInterceptor
+	users   map[string]string
+	tlsCfg  *tls.Config
 	ln      net.Listener
 	mu      sync.Mutex
 	closed  bool
@@ -48,6 +53,41 @@ type MixedServer struct {
 
 func NewMixedServer(addr string, dialTCP DialTCPFunc, openUDP OpenUDPFunc) *MixedServer {
 	return &MixedServer{addr: addr, dialTCP: dialTCP, openUDP: openUDP}
+}
+
+// SetUsers enables HTTP Basic (407) and SOCKS5 RFC 1929 authentication.
+func (s *MixedServer) SetUsers(users map[string]string) {
+	s.mu.Lock()
+	s.users = users
+	s.mu.Unlock()
+}
+
+// SetTLS enables TLS termination on this inbound (e.g. for encrypted HTTPS proxy).
+func (s *MixedServer) SetTLS(cfg *tls.Config) {
+	s.mu.Lock()
+	s.tlsCfg = cfg
+	s.mu.Unlock()
+}
+
+func (s *MixedServer) checkUserPass(user, pass string) bool {
+	s.mu.Lock()
+	u := s.users
+	s.mu.Unlock()
+	if len(u) == 0 {
+		return true
+	}
+	want, ok := u[user]
+	if !ok {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(want), []byte(pass)) == 1
+}
+
+func (s *MixedServer) hasAuth() bool {
+	s.mu.Lock()
+	n := len(s.users)
+	s.mu.Unlock()
+	return n > 0
 }
 
 // SetMITM attaches an optional MITM & Rewrite interceptor to this mixed inbound.
@@ -63,6 +103,10 @@ func (s *MixedServer) Listen() (string, error) {
 		return "", err
 	}
 	s.mu.Lock()
+	tc := s.tlsCfg
+	if tc != nil {
+		ln = tls.NewListener(ln, tc)
+	}
 	s.ln = ln
 	s.mu.Unlock()
 	go s.serve(ln)
@@ -119,9 +163,50 @@ func (s *MixedServer) handleSOCKS5(c net.Conn, br *bufio.Reader) {
 	if _, err := io.ReadFull(br, methods); err != nil {
 		return
 	}
-	// No authentication required (0x00)
-	if _, err := c.Write([]byte{0x05, 0x00}); err != nil {
-		return
+	if s.hasAuth() {
+		// Require RFC 1929 username/password auth (0x02).
+		hasUserPass := false
+		for _, m := range methods {
+			if m == 0x02 {
+				hasUserPass = true
+				break
+			}
+		}
+		if !hasUserPass {
+			_, _ = c.Write([]byte{0x05, 0xFF})
+			return
+		}
+		if _, err := c.Write([]byte{0x05, 0x02}); err != nil {
+			return
+		}
+		var aver [2]byte
+		if _, err := io.ReadFull(br, aver[:]); err != nil {
+			return
+		}
+		uBuf := make([]byte, aver[1])
+		if _, err := io.ReadFull(br, uBuf); err != nil {
+			return
+		}
+		var pLen [1]byte
+		if _, err := io.ReadFull(br, pLen[:]); err != nil {
+			return
+		}
+		pBuf := make([]byte, pLen[0])
+		if _, err := io.ReadFull(br, pBuf); err != nil {
+			return
+		}
+		if !s.checkUserPass(string(uBuf), string(pBuf)) {
+			_, _ = c.Write([]byte{0x01, 0x01})
+			return
+		}
+		if _, err := c.Write([]byte{0x01, 0x00}); err != nil {
+			return
+		}
+	} else {
+		// No authentication required (0x00)
+		if _, err := c.Write([]byte{0x05, 0x00}); err != nil {
+			return
+		}
 	}
 
 	var reqHdr [4]byte
@@ -233,6 +318,22 @@ func (s *MixedServer) handleHTTP(c net.Conn, br *bufio.Reader) {
 	req, err := http.ReadRequest(br)
 	if err != nil {
 		return
+	}
+	if s.hasAuth() {
+		ok := false
+		auth := req.Header.Get("Proxy-Authorization")
+		if strings.HasPrefix(strings.ToLower(auth), "basic ") {
+			if dec, derr := base64.StdEncoding.DecodeString(strings.TrimSpace(auth[6:])); derr == nil {
+				if idx := strings.IndexByte(string(dec), ':'); idx >= 0 {
+					ok = s.checkUserPass(string(dec[:idx]), string(dec[idx+1:]))
+				}
+			}
+		}
+		if !ok {
+			_, _ = c.Write([]byte("HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"Kwik\"\r\nContent-Length: 0\r\n\r\n"))
+			return
+		}
+		req.Header.Del("Proxy-Authorization")
 	}
 	target := req.Host
 	if !strings.Contains(target, ":") {

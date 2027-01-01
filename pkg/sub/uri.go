@@ -53,9 +53,14 @@ func ParseURI(raw string) (*Node, error) {
 		scheme = "hysteria2"
 	}
 	switch scheme {
-	case "kpp", "vless", "trojan", "hysteria2", "anytls", "tuic":
+	case "kpp", "vless", "trojan", "hysteria2", "anytls", "tuic", "socks5", "socks", "http", "https", "ssh", "wg", "wireguard", "naive+https", "naive+quic":
 	default:
 		return nil, fmt.Errorf("unsupported URI scheme %q", scheme)
+	}
+	if scheme == "socks" {
+		scheme = "socks5"
+	} else if scheme == "wg" {
+		scheme = "wireguard"
 	}
 	port, _ := strconv.Atoi(u.Port())
 	if port == 0 {
@@ -76,19 +81,21 @@ func ParseURI(raw string) (*Node, error) {
 		Insecure:   q.Get("insecure") == "1" || strings.EqualFold(q.Get("insecure"), "true") || q.Get("allow_insecure") == "1" || q.Get("allowInsecure") == "1",
 		Extra:      map[string]string{},
 	}
-	if scheme == "tuic" {
+	if scheme == "tuic" || scheme == "socks5" || scheme == "http" || scheme == "https" || scheme == "ssh" {
 		n.UUID = u.User.Username()
 		if pw, ok := u.User.Password(); ok {
 			n.Password = pw
-		} else {
+		} else if scheme == "tuic" {
 			n.Password = ""
 		}
-		n.Network = "quic"
-		if m := q.Get("udp_relay_mode"); m != "" {
-			n.Extra["udp_relay_mode"] = m
-		}
-		if cc := q.Get("congestion_control"); cc != "" {
-			n.Extra["cc"] = cc
+		if scheme == "tuic" {
+			n.Network = "quic"
+			if m := q.Get("udp_relay_mode"); m != "" {
+				n.Extra["udp_relay_mode"] = m
+			}
+			if cc := q.Get("congestion_control"); cc != "" {
+				n.Extra["cc"] = cc
+			}
 		}
 	}
 	if scheme == "hysteria2" {
@@ -321,8 +328,43 @@ func (n *Node) ToOutbound(tag string) (config.Outbound, error) {
 		out.Type = "hysteria2"
 		out.Password = n.Password
 		out.Transport = "quic"
+	case "vless":
+		out.Type = "vless"
+		out.UUID = n.Password
+		out.Transport = composeTransport("tls")
+		if n.Extra != nil {
+			out.Flow = n.Extra["flow"]
+		}
+	case "trojan":
+		out.Type = "trojan"
+		out.Password = n.Password
+		out.Transport = composeTransport("tls")
+	case "socks5", "socks":
+		out.Type = "socks5"
+		out.Username = n.UUID
+		out.Password = n.Password
+		out.Transport = "tcp"
+	case "http", "https":
+		out.Type = n.Protocol
+		out.Username = n.UUID
+		out.Password = n.Password
+		if n.Protocol == "https" {
+			out.Transport = "tls"
+		} else {
+			out.Transport = "tcp"
+		}
+	case "naive+https", "naive+quic":
+		out.Type = "naive"
+		out.Password = n.Password
+		out.QUIC = n.Protocol == "naive+quic"
+		out.Transport = "tls"
+	case "ssh":
+		out.Type = "ssh"
+		out.Username = n.UUID
+		out.Password = n.Password
+		out.Transport = "tcp"
 	default:
-		return config.Outbound{}, fmt.Errorf("protocol %q is parsed but not yet wired in Route A-Lite outbound", n.Protocol)
+		return config.Outbound{}, fmt.Errorf("protocol %q is parsed but not yet wired in outbound", n.Protocol)
 	}
 	return out, nil
 }

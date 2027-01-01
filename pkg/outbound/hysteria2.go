@@ -28,12 +28,16 @@ const (
 
 // Hysteria2Options configures a Hysteria2 QUIC/H3 outbound.
 type Hysteria2Options struct {
-	Tag        string
-	Server     string
-	Password   string
-	ServerName string
-	ALPN       []string
-	Insecure   bool
+	Tag          string
+	Server       string
+	Password     string
+	ServerName   string
+	ALPN         []string
+	Insecure     bool
+	ObfsType     string // optional: "salamander"
+	ObfsPassword string
+	UpMbps       int
+	DownMbps     int
 }
 
 type hy2Pkt struct {
@@ -128,7 +132,11 @@ func (h *Hysteria2Outbound) ensureConn(ctx context.Context) (quic.Connection, er
 	req, _ := http.NewRequestWithContext(dCtx, http.MethodPost, "https://hysteria/auth", nil)
 	req.Host = "hysteria"
 	req.Header.Set("Hysteria-Auth", h.opts.Password)
-	req.Header.Set("Hysteria-CC-RX", "0")
+	if h.opts.DownMbps > 0 {
+		req.Header.Set("Hysteria-CC-RX", fmt.Sprintf("%d", int64(h.opts.DownMbps)*125000))
+	} else {
+		req.Header.Set("Hysteria-CC-RX", "0")
+	}
 	padBytes := make([]byte, 32)
 	_, _ = rand.Read(padBytes)
 	req.Header.Set("Hysteria-Padding", fmt.Sprintf("%x", padBytes))

@@ -2,27 +2,36 @@ package engine
 
 import (
 	"fmt"
+	"hash/fnv"
+	"math"
+	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/psprt/kwik/pkg/config"
 )
 
-// MemberStatus reports live health and latency for one outbound group member.
+// MemberStatus reports live health, latency, and smart EWMA scoring for one outbound group member.
 type MemberStatus struct {
-	Tag       string `json:"tag"`
-	Healthy   bool   `json:"healthy"`
-	LatencyMS int64  `json:"latency_ms"`
+	Tag         string  `json:"tag"`
+	Healthy     bool    `json:"healthy"`
+	LatencyMS   int64   `json:"latency_ms"`
+	EWMAMS      float64 `json:"ewma_ms,omitempty"`
+	SuccessRate float64 `json:"success_rate,omitempty"`
+	Score       float64 `json:"score,omitempty"`
 }
 
-// GroupStatus summarizes an outbound group's state for /health and MCP tools.
+// GroupStatus summarizes an outbound group's state for /health, Clash API, and MCP tools.
 type GroupStatus struct {
-	Tag          string         `json:"tag"`
-	Type         string         `json:"type"` // "selector" | "fallback" | "urltest"
-	Active       string         `json:"active"`
-	StickyTTLSec int            `json:"sticky_ttl_sec"`
-	Members      []MemberStatus `json:"members"`
+	Tag                       string         `json:"tag"`
+	Type                      string         `json:"type"` // "selector" | "fallback" | "urltest" | "smart" | "load-balance"
+	Active                    string         `json:"active"`
+	StickyTTLSec              int            `json:"sticky_ttl_sec"`
+	InterruptExistConnections bool           `json:"interrupt_exist_connections,omitempty"`
+	Strategy                  string         `json:"strategy,omitempty"`
+	Members                   []MemberStatus `json:"members"`
 }
 
 type stickyEntry struct {
@@ -31,53 +40,135 @@ type stickyEntry struct {
 }
 
 type memberHealth struct {
-	healthy    bool
-	latencyMS  int64
-	lastFailed time.Time
+	healthy       bool
+	latencyMS     int64
+	ewmaMS        float64
+	successCount  uint64
+	failCount     uint64
+	consecFails   int
+	lastFailed    time.Time
 }
 
-// OutboundGroup manages selector, fallback, and urltest outbound groups with per-host sticky affinity
-// so long-lived AI API / SSE / WebSocket sessions stay pinned to a stable healthy exit IP.
+func (mh *memberHealth) successRate() float64 {
+	total := mh.successCount + mh.failCount
+	if total == 0 {
+		return 1.0
+	}
+	return float64(mh.successCount) / float64(total)
+}
+
+func (mh *memberHealth) smartScore() float64 {
+	lat := mh.ewmaMS
+	if lat <= 0 {
+		if mh.latencyMS > 0 {
+			lat = float64(mh.latencyMS)
+		} else {
+			lat = 180.0
+		}
+	}
+	sr := mh.successRate()
+	if sr < 0.1 {
+		sr = 0.1
+	}
+	penalty := float64(mh.consecFails) * 400.0
+	return math.Round((lat/sr+penalty)*10) / 10
+}
+
+// OutboundGroup manages selector, fallback, urltest, smart (Surge-style EWMA TTFB + success rate),
+// and load-balance (round-robin / consistent-hashing) groups with optional regex filters & sticky affinity.
 type OutboundGroup struct {
-	Tag       string
-	Type      string
-	Members   []string
-	StickyTTL time.Duration
-	ProbeURL  string
+	Tag                       string
+	Type                      string
+	Members                   []string
+	StickyTTL                 time.Duration
+	ProbeURL                  string
+	InterruptExistConnections bool
+	Strategy                  string
+	ToleranceMS               int
 
 	mu       sync.Mutex
 	selected string
+	rrCursor atomic.Uint64
 	health   map[string]*memberHealth
 	sticky   map[string]stickyEntry
 }
 
 func newOutboundGroup(o config.Outbound) *OutboundGroup {
-	gType := strings.ToLower(o.Type)
+	return newOutboundGroupWithAll(o, nil)
+}
+
+func newOutboundGroupWithAll(o config.Outbound, allTags []string) *OutboundGroup {
+	gType := strings.ToLower(strings.TrimSpace(o.Type))
+	if gType == "loadbalance" {
+		gType = "load-balance"
+	}
+	members := append([]string(nil), o.Outbounds...)
+	if len(members) == 0 && len(allTags) > 0 {
+		for _, t := range allTags {
+			if t != o.Tag && t != "block" {
+				members = append(members, t)
+			}
+		}
+	}
+	if o.Filter != "" {
+		if re, err := regexp.Compile(o.Filter); err == nil {
+			filtered := make([]string, 0, len(members))
+			for _, m := range members {
+				if re.MatchString(m) {
+					filtered = append(filtered, m)
+				}
+			}
+			if len(filtered) > 0 {
+				members = filtered
+			}
+		}
+	}
+	if o.ExcludeFilter != "" {
+		if re, err := regexp.Compile(o.ExcludeFilter); err == nil {
+			filtered := make([]string, 0, len(members))
+			for _, m := range members {
+				if !re.MatchString(m) {
+					filtered = append(filtered, m)
+				}
+			}
+			if len(filtered) > 0 {
+				members = filtered
+			}
+		}
+	}
+
 	ttl := time.Duration(o.StickyTTLSec) * time.Second
-	if ttl <= 0 && (gType == "urltest" || gType == "fallback") {
+	if ttl <= 0 && (gType == "urltest" || gType == "fallback" || gType == "smart") {
 		ttl = 600 * time.Second
 	}
 	sel := o.Default
-	if sel == "" && len(o.Outbounds) > 0 {
-		sel = o.Outbounds[0]
+	if sel == "" && len(members) > 0 {
+		sel = members[0]
 	}
-	health := make(map[string]*memberHealth, len(o.Outbounds))
-	for _, m := range o.Outbounds {
+	health := make(map[string]*memberHealth, len(members))
+	for _, m := range members {
 		health[m] = &memberHealth{healthy: true}
 	}
 	probeURL := o.URL
 	if probeURL == "" {
 		probeURL = "http://cp.cloudflare.com/generate_204"
 	}
+	strategy := strings.ToLower(strings.TrimSpace(o.Strategy))
+	if gType == "load-balance" && strategy == "" {
+		strategy = "round-robin"
+	}
 	return &OutboundGroup{
-		Tag:       o.Tag,
-		Type:      gType,
-		Members:   append([]string(nil), o.Outbounds...),
-		StickyTTL: ttl,
-		ProbeURL:  probeURL,
-		selected:  sel,
-		health:    health,
-		sticky:    make(map[string]stickyEntry),
+		Tag:                       o.Tag,
+		Type:                      gType,
+		Members:                   members,
+		StickyTTL:                 ttl,
+		ProbeURL:                  probeURL,
+		InterruptExistConnections: o.InterruptExistConnections,
+		Strategy:                  strategy,
+		ToleranceMS:               o.ToleranceMS,
+		selected:                  sel,
+		health:                    health,
+		sticky:                    make(map[string]stickyEntry),
 	}
 }
 
@@ -99,6 +190,7 @@ func (g *OutboundGroup) Select(member string) error {
 	g.sticky = make(map[string]stickyEntry)
 	if mh := g.health[member]; mh != nil {
 		mh.healthy = true
+		mh.consecFails = 0
 	}
 	return nil
 }
@@ -114,9 +206,23 @@ func (g *OutboundGroup) RecordProbe(member string, ok bool, latencyMS int64) {
 	mh.healthy = ok
 	if ok {
 		mh.latencyMS = latencyMS
+		mh.successCount++
+		mh.consecFails = 0
+		if mh.ewmaMS == 0 {
+			mh.ewmaMS = float64(latencyMS)
+		} else {
+			mh.ewmaMS = mh.ewmaMS*0.7 + float64(latencyMS)*0.3
+		}
 	} else {
+		mh.failCount++
+		mh.consecFails++
 		mh.lastFailed = time.Now()
 	}
+}
+
+// RecordDialResult feeds real-world dial outcomes and TTFB into the Smart Group scorer.
+func (g *OutboundGroup) RecordDialResult(member string, ok bool, ttfbMS int64) {
+	g.RecordProbe(member, ok, ttfbMS)
 }
 
 // MarkFailed marks member unhealthy for failover cooling.
@@ -124,11 +230,92 @@ func (g *OutboundGroup) MarkFailed(member string) {
 	g.RecordProbe(member, false, 0)
 }
 
+func (g *OutboundGroup) pickHealthyOrder(host string) string {
+	now := time.Now()
+	for _, m := range g.Members {
+		mh := g.health[m]
+		if !mh.healthy && !mh.lastFailed.IsZero() && now.Sub(mh.lastFailed) > 30*time.Second {
+			mh.healthy = true
+		}
+	}
+
+	if host != "" && g.StickyTTL > 0 && g.Type != "load-balance" {
+		if ent, ok := g.sticky[host]; ok && now.Before(ent.expiresAt) {
+			if mh := g.health[ent.member]; mh != nil && mh.healthy {
+				return ent.member
+			}
+		}
+	}
+
+	primary := ""
+	switch g.Type {
+	case "smart":
+		bestScore := math.MaxFloat64
+		for _, m := range g.Members {
+			mh := g.health[m]
+			if !mh.healthy {
+				continue
+			}
+			sc := mh.smartScore()
+			if primary == "" || sc < bestScore {
+				primary = m
+				bestScore = sc
+			}
+		}
+	case "urltest":
+		var bestLat int64 = -1
+		for _, m := range g.Members {
+			mh := g.health[m]
+			if !mh.healthy {
+				continue
+			}
+			lat := mh.latencyMS
+			if lat == 0 {
+				lat = 999999
+			}
+			if primary == "" || lat < bestLat {
+				primary = m
+				bestLat = lat
+			}
+		}
+	case "load-balance":
+		healthy := make([]string, 0, len(g.Members))
+		for _, m := range g.Members {
+			if g.health[m].healthy {
+				healthy = append(healthy, m)
+			}
+		}
+		if len(healthy) == 0 {
+			healthy = g.Members
+		}
+		if len(healthy) > 0 {
+			if g.Strategy == "consistent-hashing" && host != "" {
+				h := fnv.New32a()
+				_, _ = h.Write([]byte(host))
+				primary = healthy[int(h.Sum32())%len(healthy)]
+			} else {
+				idx := g.rrCursor.Add(1) - 1
+				primary = healthy[int(idx)%len(healthy)]
+			}
+		}
+	default: // "fallback"
+		for _, m := range g.Members {
+			if g.health[m].healthy {
+				primary = m
+				break
+			}
+		}
+	}
+	if primary == "" && len(g.Members) > 0 {
+		primary = g.Members[0]
+	}
+	return primary
+}
+
 // Candidates returns an ordered list of member tags to attempt for host, placing the sticky/preferred
 // healthy member first and remaining healthy members behind it for seamless failover.
 func (g *OutboundGroup) Candidates(host string) []string {
 	host = strings.ToLower(strings.TrimSpace(host))
-	now := time.Now()
 	g.mu.Lock()
 	defer g.mu.Unlock()
 
@@ -139,55 +326,7 @@ func (g *OutboundGroup) Candidates(host string) []string {
 		return append([]string(nil), g.Members...)
 	}
 
-	// Allow previously failed members to recover after 30s cooldown.
-	for _, m := range g.Members {
-		mh := g.health[m]
-		if !mh.healthy && !mh.lastFailed.IsZero() && now.Sub(mh.lastFailed) > 30*time.Second {
-			mh.healthy = true
-		}
-	}
-
-	primary := ""
-	if host != "" && g.StickyTTL > 0 {
-		if ent, ok := g.sticky[host]; ok && now.Before(ent.expiresAt) {
-			if mh := g.health[ent.member]; mh != nil && mh.healthy {
-				primary = ent.member
-			}
-		}
-	}
-
-	if primary == "" {
-		switch g.Type {
-		case "urltest":
-			var bestLat int64 = -1
-			for _, m := range g.Members {
-				mh := g.health[m]
-				if !mh.healthy {
-					continue
-				}
-				lat := mh.latencyMS
-				if lat == 0 {
-					lat = 999999
-				}
-				if primary == "" || lat < bestLat {
-					primary = m
-					bestLat = lat
-				}
-			}
-		default: // "fallback"
-			for _, m := range g.Members {
-				if g.health[m].healthy {
-					primary = m
-					break
-				}
-			}
-		}
-	}
-
-	if primary == "" && len(g.Members) > 0 {
-		primary = g.Members[0]
-	}
-
+	primary := g.pickHealthyOrder(host)
 	out := make([]string, 0, len(g.Members))
 	if primary != "" {
 		out = append(out, primary)
@@ -202,7 +341,7 @@ func (g *OutboundGroup) Candidates(host string) []string {
 
 // PinHost records member as the healthy sticky choice for host.
 func (g *OutboundGroup) PinHost(host, member string) {
-	if host == "" || g.StickyTTL <= 0 || g.Type == "selector" {
+	if host == "" || g.StickyTTL <= 0 || g.Type == "selector" || g.Type == "load-balance" {
 		return
 	}
 	g.mu.Lock()
@@ -219,30 +358,27 @@ func (g *OutboundGroup) Snapshot() GroupStatus {
 	defer g.mu.Unlock()
 	active := g.selected
 	if g.Type != "selector" {
-		for _, m := range g.Members {
-			if g.health[m].healthy {
-				active = m
-				break
-			}
-		}
-		if active == "" && len(g.Members) > 0 {
-			active = g.Members[0]
-		}
+		active = g.pickHealthyOrder("")
 	}
 	members := make([]MemberStatus, 0, len(g.Members))
 	for _, m := range g.Members {
 		mh := g.health[m]
 		members = append(members, MemberStatus{
-			Tag:       m,
-			Healthy:   mh.healthy,
-			LatencyMS: mh.latencyMS,
+			Tag:         m,
+			Healthy:     mh.healthy,
+			LatencyMS:   mh.latencyMS,
+			EWMAMS:      math.Round(mh.ewmaMS*10) / 10,
+			SuccessRate: math.Round(mh.successRate()*1000) / 1000,
+			Score:       mh.smartScore(),
 		})
 	}
 	return GroupStatus{
-		Tag:          g.Tag,
-		Type:         g.Type,
-		Active:       active,
-		StickyTTLSec: int(g.StickyTTL.Seconds()),
-		Members:      members,
+		Tag:                       g.Tag,
+		Type:                      g.Type,
+		Active:                    active,
+		StickyTTLSec:              int(g.StickyTTL.Seconds()),
+		InterruptExistConnections: g.InterruptExistConnections,
+		Strategy:                  g.Strategy,
+		Members:                   members,
 	}
 }

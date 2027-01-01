@@ -87,6 +87,7 @@ func TestDualStackIPv6FirewallRules(t *testing.T) {
 	for _, want := range []string{
 		"set bypass_v6",
 		"fc00::/7",
+		"ip6 saddr fe80::/10 return",
 		"ip6 daddr @bypass_v6 return",
 		"tproxy ip6 to [::1]:10813",
 	} {

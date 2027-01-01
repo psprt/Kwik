@@ -28,21 +28,34 @@ type compiledRule struct {
 	regexes       []*regexp.Regexp
 	ipSet         *ruleset.IPRangeSet
 	srcIPSet      *ruleset.IPRangeSet
+	ipIsPrivate   bool
+	inbounds      map[string]bool
 	inInterfaces  map[string]bool
 	processNames  map[string]bool
 	ports         map[uint16]bool
 	portRanges    []ruleset.PortRange
+	action        string
+	rejectMethod  string
 	outbound      string
 	summary       string
 }
 
+// RuleView is a serialized summary of a compiled routing rule for Clash API /rules.
+type RuleView struct {
+	Type    string `json:"type"`
+	Payload string `json:"payload"`
+	Proxy   string `json:"proxy"`
+}
+
 // ExplainResult describes which rule matched a target connection/packet.
 type ExplainResult struct {
-	Outbound    string `json:"outbound"`
-	Matched     bool   `json:"matched"`
-	RuleIndex   int    `json:"rule_index"` // -1 when falling through to final
-	RuleSummary string `json:"rule_summary"`
-	RuleSet     string `json:"rule_set,omitempty"`
+	Action       string `json:"action,omitempty"`
+	RejectMethod string `json:"reject_method,omitempty"`
+	Outbound     string `json:"outbound"`
+	Matched      bool   `json:"matched"`
+	RuleIndex    int    `json:"rule_index"` // -1 when falling through to final
+	RuleSummary  string `json:"rule_summary"`
+	RuleSet      string `json:"rule_set,omitempty"`
 }
 
 // Router dispatches connections and packets to outbound tags using succinct domain tries,
@@ -65,7 +78,14 @@ func NewWithRuleSets(rc config.Route, sets map[string]*ruleset.RuleSet) (*Router
 		if err != nil {
 			return nil, fmt.Errorf("route.rules[%d]: %w", i, err)
 		}
+		cr.action = strings.ToLower(strings.TrimSpace(r.Action))
+		cr.rejectMethod = strings.ToLower(strings.TrimSpace(r.RejectMethod))
 		cr.outbound = r.Outbound
+		if cr.action == "reject" && cr.outbound == "" {
+			cr.outbound = "block"
+		} else if cr.action == "bypass" && cr.outbound == "" {
+			cr.outbound = "direct"
+		}
 		rules = append(rules, cr)
 	}
 	final := rc.Final
@@ -94,7 +114,17 @@ func compileRule(r config.Rule, sets map[string]*ruleset.RuleSet) (compiledRule,
 	}
 
 	cr := compiledRule{
-		invert: r.Invert,
+		invert:      r.Invert,
+		ipIsPrivate: r.IPIsPrivate,
+	}
+	if len(r.Inbound) > 0 {
+		cr.inbounds = make(map[string]bool, len(r.Inbound))
+		for _, ib := range r.Inbound {
+			ib = strings.ToLower(strings.TrimSpace(ib))
+			if ib != "" {
+				cr.inbounds[ib] = true
+			}
+		}
 	}
 	for _, tag := range r.RuleSet {
 		rs, ok := sets[tag]
@@ -219,6 +249,15 @@ func buildRuleSummary(r config.Rule) string {
 	}
 	if len(r.IPCIDR) > 0 {
 		parts = append(parts, fmt.Sprintf("ip_cidr(%d)", len(r.IPCIDR)))
+	}
+	if r.IPIsPrivate {
+		parts = append(parts, "ip_is_private=true")
+	}
+	if len(r.Inbound) > 0 {
+		parts = append(parts, "inbound="+strings.Join(r.Inbound, ","))
+	}
+	if r.Action != "" {
+		parts = append(parts, "action="+r.Action)
 	}
 	if len(r.SrcIPCIDR) > 0 {
 		parts = append(parts, fmt.Sprintf("src_ip_cidr(%d)", len(r.SrcIPCIDR)))
@@ -374,6 +413,18 @@ func (cr *compiledRule) matchDefaultDetail(meta ruleset.MatchMeta) (bool, string
 			return false, ""
 		}
 	}
+	if cr.ipIsPrivate {
+		hasAny = true
+		if !meta.IP.IsValid() || !isPrivateAddr(meta.IP) {
+			return false, ""
+		}
+	}
+	if len(cr.inbounds) > 0 {
+		hasAny = true
+		if meta.Inbound == "" || !cr.inbounds[strings.ToLower(meta.Inbound)] {
+			return false, ""
+		}
+	}
 	if cr.srcIPSet != nil {
 		hasAny = true
 		if !meta.SrcIP.IsValid() || !cr.srcIPSet.Contains(meta.SrcIP) {
@@ -456,14 +507,21 @@ func (rt *Router) ExplainMeta(meta ruleset.MatchMeta) ExplainResult {
 		}
 	}
 	for i := range rt.rules {
+		// Skip pure declarative action markers (sniff/hijack-dns/resolve) during outbound routing match.
+		act := rt.rules[i].action
+		if act == "sniff" || act == "hijack-dns" || act == "resolve" {
+			continue
+		}
 		ok, rsTag := rt.rules[i].matchWithDetail(meta)
 		if ok {
 			return ExplainResult{
-				Outbound:    rt.rules[i].outbound,
-				Matched:     true,
-				RuleIndex:   i,
-				RuleSummary: rt.rules[i].summary,
-				RuleSet:     rsTag,
+				Action:       act,
+				RejectMethod: rt.rules[i].rejectMethod,
+				Outbound:     rt.rules[i].outbound,
+				Matched:      true,
+				RuleIndex:    i,
+				RuleSummary:  rt.rules[i].summary,
+				RuleSet:      rsTag,
 			}
 		}
 	}
@@ -473,4 +531,47 @@ func (rt *Router) ExplainMeta(meta ruleset.MatchMeta) ExplainResult {
 		RuleIndex:   -1,
 		RuleSummary: "final fallback",
 	}
+}
+
+// RulesSummary returns compiled rule views suitable for Clash API GET /rules.
+func (rt *Router) RulesSummary() []RuleView {
+	out := make([]RuleView, 0, len(rt.rules)+1)
+	for i := range rt.rules {
+		r := &rt.rules[i]
+		typ := "Rule"
+		if r.action != "" {
+			typ = strings.ToUpper(r.action)
+		} else if r.isLogical {
+			typ = "Logical"
+		}
+		proxy := r.outbound
+		if proxy == "" {
+			proxy = r.action
+		}
+		out = append(out, RuleView{
+			Type:    typ,
+			Payload: r.summary,
+			Proxy:   proxy,
+		})
+	}
+	out = append(out, RuleView{
+		Type:    "MATCH",
+		Payload: "final",
+		Proxy:   rt.final,
+	})
+	return out
+}
+
+func isPrivateAddr(ip netip.Addr) bool {
+	ip = ip.Unmap()
+	if ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsMulticast() || ip.IsUnspecified() {
+		return true
+	}
+	if ip.Is4() {
+		cgnat, _ := netip.ParsePrefix("100.64.0.0/10")
+		if cgnat.Contains(ip) {
+			return true
+		}
+	}
+	return false
 }

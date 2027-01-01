@@ -52,7 +52,7 @@ func runCtlCommand(args []string) {
 	base := strings.TrimRight(*api, "/")
 	rest := fs.Args()
 	if len(rest) == 0 {
-		log.Fatal("usage: kwik ctl [-api url] [-secret tok] <status|mode [name]|conns|kill <id>|logs|reload|select <group> <member>|gateway [on|off]|metrics|probe <outbound>>")
+		log.Fatal("usage: kwik ctl [-api url] [-secret tok] <status|groups|mode [name]|conns|kill <id>|trace <id>|captures|logs|reload|select <group> <member>|gateway [on|off]|metrics|probe [outbound]|flush-fakeip|doctor [host]>")
 	}
 
 	client := &http.Client{Timeout: 12 * time.Second}
@@ -114,6 +114,23 @@ func runCtlCommand(args []string) {
 			ep += "?outbound=" + url.QueryEscape(ob)
 		}
 		data, code, err = apiRequest(client, http.MethodGet, ep, *secret, nil)
+	case "groups", "proxies":
+		data, code, err = apiRequest(client, http.MethodGet, base+"/proxies", *secret, nil)
+	case "trace":
+		if len(rest) < 2 {
+			log.Fatal("usage: kwik ctl trace <conn-id>")
+		}
+		data, code, err = apiRequest(client, http.MethodGet, base+"/connections/"+url.PathEscape(rest[1])+"/trace", *secret, nil)
+	case "captures":
+		data, code, err = apiRequest(client, http.MethodGet, base+"/mitm/captures?limit=50", *secret, nil)
+	case "flush-fakeip":
+		data, code, err = apiRequest(client, http.MethodPost, base+"/cache/fakeip/flush", *secret, map[string]any{})
+	case "doctor":
+		host := "cloudflare.com"
+		if len(rest) >= 2 {
+			host = rest[1]
+		}
+		data, code, err = apiRequest(client, http.MethodGet, base+"/doctor?host="+url.QueryEscape(host), *secret, nil)
 	default:
 		log.Fatalf("unknown ctl action %q", action)
 	}

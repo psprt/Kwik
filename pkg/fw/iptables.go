@@ -93,7 +93,15 @@ func RenderIP6TablesSetup(opts Options) [][]string {
 		if o.RoutingMark > 0 {
 			cmds = append(cmds, []string{"ip6tables", "-t", "nat", "-A", iptRedirectChain, "-m", "mark", "--mark", fmt.Sprintf("0x%x", o.RoutingMark), "-j", "RETURN"})
 		}
+		// Never hijack IPv6 link-local (fe80::/10) so OpenWrt IPv6 Passthrough ND/DNS works cleanly.
+		cmds = append(cmds,
+			[]string{"ip6tables", "-t", "nat", "-A", iptRedirectChain, "-s", "fe80::/10", "-j", "RETURN"},
+			[]string{"ip6tables", "-t", "nat", "-A", iptRedirectChain, "-d", "fe80::/10", "-j", "RETURN"},
+		)
 		for _, cidr := range v6 {
+			if cidr == "fe80::/10" {
+				continue
+			}
 			cmds = append(cmds, []string{"ip6tables", "-t", "nat", "-A", iptRedirectChain, "-d", cidr, "-j", "RETURN"})
 		}
 		cmds = append(cmds,
@@ -114,7 +122,14 @@ func RenderIP6TablesSetup(opts Options) [][]string {
 	if o.RoutingMark > 0 {
 		cmds = append(cmds, []string{"ip6tables", "-t", "mangle", "-A", iptTProxyChain, "-m", "mark", "--mark", fmt.Sprintf("0x%x", o.RoutingMark), "-j", "RETURN"})
 	}
+	cmds = append(cmds,
+		[]string{"ip6tables", "-t", "mangle", "-A", iptTProxyChain, "-s", "fe80::/10", "-j", "RETURN"},
+		[]string{"ip6tables", "-t", "mangle", "-A", iptTProxyChain, "-d", "fe80::/10", "-j", "RETURN"},
+	)
 	for _, cidr := range v6 {
+		if cidr == "fe80::/10" {
+			continue
+		}
 		cmds = append(cmds, []string{"ip6tables", "-t", "mangle", "-A", iptTProxyChain, "-d", cidr, "-j", "RETURN"})
 	}
 	portStr := strconv.Itoa(o.Port)

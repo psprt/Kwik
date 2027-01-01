@@ -42,6 +42,7 @@ func RenderNFTables(opts Options) string {
 			}
 			fmt.Fprintf(&b, "    ip daddr @bypass_v4 return\n")
 			if o.EnableIPv6 && len(v6) > 0 {
+				fmt.Fprintf(&b, "    ip6 saddr fe80::/10 return\n")
 				fmt.Fprintf(&b, "    ip6 daddr @bypass_v6 return\n")
 			}
 			if o.Network == "tcp" || o.Network == "both" {
@@ -57,6 +58,7 @@ func RenderNFTables(opts Options) string {
 		}
 		fmt.Fprintf(&b, "    ip daddr @bypass_v4 return\n")
 		if o.EnableIPv6 && len(v6) > 0 {
+			fmt.Fprintf(&b, "    ip6 saddr fe80::/10 return\n")
 			fmt.Fprintf(&b, "    ip6 daddr @bypass_v6 return\n")
 		}
 		if o.Network == "tcp" || o.Network == "both" {

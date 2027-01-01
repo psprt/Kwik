@@ -21,8 +21,11 @@ func (e *Engine) ensureDNSServer() error {
 	var hosts map[string]netip.Addr
 	var fakeIP6 *dns.FakeIP6Pool
 	var servers map[string]string
+	var serverDetours map[string]string
 	var rules []dns.SplitRule
+	var fullRules []config.DNSRuleConfig
 	var cacheSize int
+	var optimistic, autoAAAAReject bool
 	if e.cfg.DNS != nil {
 		if e.cfg.DNS.FakeIPCIDR != "" {
 			cidr = e.cfg.DNS.FakeIPCIDR
@@ -39,6 +42,11 @@ func (e *Engine) ensureDNSServer() error {
 		}
 		directDomains = e.cfg.DNS.DirectDomains
 		cacheSize = e.cfg.DNS.CacheSize
+		optimistic = e.cfg.DNS.Optimistic
+		autoAAAAReject = e.cfg.DNS.AutoAAAAReject
+		if e.cfg.LowMemory && (cacheSize == 0 || cacheSize > 512) {
+			cacheSize = 512
+		}
 		if len(e.cfg.DNS.Hosts) > 0 {
 			hosts = make(map[string]netip.Addr, len(e.cfg.DNS.Hosts))
 			for k, v := range e.cfg.DNS.Hosts {
@@ -49,31 +57,50 @@ func (e *Engine) ensureDNSServer() error {
 		}
 		if len(e.cfg.DNS.Servers) > 0 {
 			servers = make(map[string]string, len(e.cfg.DNS.Servers))
+			serverDetours = make(map[string]string)
 			for _, s := range e.cfg.DNS.Servers {
-				if s.Tag != "" && s.Address != "" {
-					servers[s.Tag] = s.Address
+				eff := s.EffectiveAddress()
+				if s.Tag != "" && eff != "" {
+					servers[s.Tag] = eff
+					if s.Detour != "" {
+						serverDetours[s.Tag] = s.Detour
+					}
 				}
 			}
 		}
+		fullRules = e.cfg.DNS.Rules
 		for _, r := range e.cfg.DNS.Rules {
-			rules = append(rules, dns.SplitRule{
-				DomainSuffix: r.DomainSuffix,
-				Server:       r.Server,
-			})
+			if len(r.DomainSuffix) > 0 && r.Server != "" {
+				rules = append(rules, dns.SplitRule{
+					DomainSuffix: r.DomainSuffix,
+					Server:       r.Server,
+				})
+			}
 		}
 	}
 	pool, err := dns.NewFakeIPPool(cidr)
 	if err != nil {
 		return err
 	}
+	if e.cacheStore != nil && e.cfg.CacheFile != nil && e.cfg.CacheFile.ShouldStoreFakeIP() {
+		pool.Import(e.cacheStore.GetFakeIP4())
+		if fakeIP6 != nil {
+			fakeIP6.Import(e.cacheStore.GetFakeIP6())
+		}
+	}
 	srv, err := dns.NewServer(dns.Options{
-		FakeIP:    pool,
-		FakeIP6:   fakeIP6,
-		Upstream:  upstream,
-		Servers:   servers,
-		Rules:     rules,
-		Hosts:     hosts,
-		CacheSize: cacheSize,
+		FakeIP:         pool,
+		FakeIP6:        fakeIP6,
+		Upstream:       upstream,
+		Servers:        servers,
+		ServerDetours:  serverDetours,
+		Rules:          rules,
+		FullRules:      fullRules,
+		Hosts:          hosts,
+		CacheSize:      cacheSize,
+		Optimistic:     optimistic,
+		AutoAAAAReject: autoAAAAReject,
+		ModeFunc:       e.OutboundMode,
 		ShouldFake: func(domain string) bool {
 			rt := e.rt.Load()
 			if rt == nil {
