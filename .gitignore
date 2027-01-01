@@ -6,3 +6,5 @@ bin/
 *.key
 .DS_Store
 .wrangler/
+dist-android/
+clients/android/app/libs/*.aar

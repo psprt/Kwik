@@ -41,10 +41,11 @@ var exitBufPool = sync.Pool{
 
 // ExitHello is the client→server handshake JSON payload carried in ExitMsgHello.
 type ExitHello struct {
-	PubKey       map[string]any `json:"pubKey"`
-	Target       string         `json:"target,omitempty"`       // required for network="tcp"; optional for "udp"
-	Network      string         `json:"network,omitempty"`      // "tcp" (default) or "udp"
-	RequestDirect bool          `json:"requestDirect,omitempty"` // ask server to offer a KTP Direct UDP candidate
+	PubKey        map[string]any `json:"pubKey"`
+	Target        string         `json:"target,omitempty"`        // required for network="tcp"; optional for "udp"
+	Network       string         `json:"network,omitempty"`       // "tcp" (default) or "udp"
+	RequestDirect bool           `json:"requestDirect,omitempty"` // ask server to offer a KTP Direct UDP candidate
+	KeyMode       string         `json:"keyMode,omitempty"`       // "dir-v1" enables separated C2S/S2C HKDF keys
 }
 
 // ExitReady is the server→client handshake JSON payload carried in ExitMsgReady.
@@ -55,6 +56,7 @@ type ExitReady struct {
 	RemoteAddr string         `json:"remoteAddr,omitempty"`
 	DirectUDP  string         `json:"directUdp,omitempty"` // optional server UDP candidate for KTP Direct upgrade
 	SessionID  string         `json:"sessionId,omitempty"` // 16-byte hex session ID for KTP Direct probe
+	KeyMode    string         `json:"keyMode,omitempty"`   // "dir-v1" when server accepted directional keys
 	Error      string         `json:"error,omitempty"`
 }
 
@@ -285,20 +287,48 @@ func (s *Server) handleExitNode(w http.ResponseWriter, r *http.Request) {
 		_ = WriteExitJSON(wsW, ExitMsgReady, ExitReady{OK: false, Error: err.Error()})
 		return
 	}
-	aesKey, sas, err := DeriveSession(sPriv, hello.PubKey)
-	if err != nil {
-		_ = WriteExitJSON(wsW, ExitMsgReady, ExitReady{OK: false, Error: "ecdh failed: " + err.Error()})
-		return
-	}
-	sc, err := NewSessionCipher(aesKey)
-	if err != nil {
-		_ = WriteExitJSON(wsW, ExitMsgReady, ExitReady{OK: false, Error: err.Error()})
-		return
+	var c2sCipher, s2cCipher *SessionCipher
+	var sas, respKeyMode string
+	if hello.KeyMode == "dir-v1" {
+		binding := ""
+		if grant != nil {
+			binding = grant.Secret
+		}
+		c2sKey, s2cKey, sCode, derr := DeriveDirectionalSession(sPriv, hello.PubKey, binding)
+		if derr != nil {
+			_ = WriteExitJSON(wsW, ExitMsgReady, ExitReady{OK: false, Error: "ecdh failed: " + derr.Error()})
+			return
+		}
+		c2sCipher, err = NewSessionCipher(c2sKey)
+		if err != nil {
+			_ = WriteExitJSON(wsW, ExitMsgReady, ExitReady{OK: false, Error: err.Error()})
+			return
+		}
+		s2cCipher, err = NewSessionCipher(s2cKey)
+		if err != nil {
+			_ = WriteExitJSON(wsW, ExitMsgReady, ExitReady{OK: false, Error: err.Error()})
+			return
+		}
+		sas = sCode
+		respKeyMode = "dir-v1"
+	} else {
+		aesKey, sCode, derr := DeriveSession(sPriv, hello.PubKey)
+		if derr != nil {
+			_ = WriteExitJSON(wsW, ExitMsgReady, ExitReady{OK: false, Error: "ecdh failed: " + derr.Error()})
+			return
+		}
+		sc, serr := NewSessionCipher(aesKey)
+		if serr != nil {
+			_ = WriteExitJSON(wsW, ExitMsgReady, ExitReady{OK: false, Error: serr.Error()})
+			return
+		}
+		c2sCipher, s2cCipher = sc, sc
+		sas = sCode
 	}
 
 	if netMode == "udp" {
 		_ = ws.conn.SetDeadline(time.Time{})
-		s.serveExitUDP(r.Context(), ws, wsR, wsW, sc, sJWK, sas, grant)
+		s.serveExitUDP(r.Context(), ws, wsR, wsW, c2sCipher, s2cCipher, sJWK, sas, respKeyMode, grant)
 		return
 	}
 	if netMode != "tcp" {
@@ -325,7 +355,7 @@ func (s *Server) handleExitNode(w http.ResponseWriter, r *http.Request) {
 			if listen == "" {
 				listen = ":0"
 			}
-			if dc, derr := NewDirectChannel(listen, sid, sc); derr == nil {
+			if dc, derr := NewDirectChannel(listen, sid, c2sCipher); derr == nil {
 				directCand = dc
 				directSID = sid
 				directAddr = ResolveDirectAdvertiseAddr(dc.LocalAddr(), r.Host)
@@ -340,6 +370,7 @@ func (s *Server) handleExitNode(w http.ResponseWriter, r *http.Request) {
 		RemoteAddr: resolvedAddr,
 		DirectUDP:  directAddr,
 		SessionID:  directSID,
+		KeyMode:    respKeyMode,
 	}); err != nil {
 		if directCand != nil {
 			_ = directCand.Close()
@@ -415,7 +446,7 @@ func (s *Server) handleExitNode(w http.ResponseWriter, r *http.Request) {
 					directActive.Store(false)
 				}
 				seq++
-				if err := WriteExitDataFrameCipher(wsW, sc, txID, seq, nonce, buf[:n]); err != nil {
+				if err := WriteExitDataFrameCipher(wsW, s2cCipher, txID, seq, nonce, buf[:n]); err != nil {
 					return
 				}
 			}
@@ -427,7 +458,7 @@ func (s *Server) handleExitNode(w http.ResponseWriter, r *http.Request) {
 
 	// client → decrypt KTP/1 → target
 	for {
-		plain, rerr := ReadExitDataFrameCipher(wsR, sc)
+		plain, rerr := ReadExitDataFrameCipher(wsR, c2sCipher)
 		if rerr != nil {
 			if directActive.Load() {
 				// Keep connection alive on direct UDP until direct loop exits.
@@ -448,7 +479,7 @@ func (s *Server) handleExitNode(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (s *Server) serveExitUDP(ctx context.Context, ws *WSConn, wsR io.Reader, wsW io.Writer, sc *SessionCipher, sJWK map[string]any, sas string, grant *Grant) {
+func (s *Server) serveExitUDP(ctx context.Context, ws *WSConn, wsR io.Reader, wsW io.Writer, c2sCipher, s2cCipher *SessionCipher, sJWK map[string]any, sas, keyMode string, grant *Grant) {
 	pc, err := net.ListenPacket("udp", ":0")
 	if err != nil {
 		_ = WriteExitJSON(wsW, ExitMsgReady, ExitReady{OK: false, Error: "udp listen failed: " + err.Error()})
@@ -459,6 +490,7 @@ func (s *Server) serveExitUDP(ctx context.Context, ws *WSConn, wsR io.Reader, ws
 		PubKey:     sJWK,
 		SAS:        sas,
 		RemoteAddr: pc.LocalAddr().String(),
+		KeyMode:    keyMode,
 	}); err != nil {
 		_ = pc.Close()
 		return
@@ -490,7 +522,7 @@ func (s *Server) serveExitUDP(ctx context.Context, ws *WSConn, wsR io.Reader, ws
 			if n > 0 && from != nil {
 				seq++
 				pkt := EncodeExitUDP(from.String(), buf[:n])
-				if err := WriteExitDataFrameCipher(wsW, sc, txID, seq, nonce, pkt); err != nil {
+				if err := WriteExitDataFrameCipher(wsW, s2cCipher, txID, seq, nonce, pkt); err != nil {
 					return
 				}
 			}
@@ -502,7 +534,7 @@ func (s *Server) serveExitUDP(ctx context.Context, ws *WSConn, wsR io.Reader, ws
 
 	// client → decrypt KTP/1 → validate SSRF/grant per datagram → UDP socket
 	for {
-		plain, rerr := ReadExitDataFrameCipher(wsR, sc)
+		plain, rerr := ReadExitDataFrameCipher(wsR, c2sCipher)
 		if rerr != nil {
 			return
 		}

@@ -4,10 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"sync"
+	"time"
 
 	"github.com/psprt/kwik/pkg/config"
 	"github.com/psprt/kwik/pkg/engine"
+	"github.com/psprt/kwik/pkg/sub"
 	"github.com/psprt/kwik/pkg/tun"
 )
 
@@ -113,6 +116,17 @@ func SelectOutbound(group, member string) error {
 	return eng.SelectOutbound(group, member)
 }
 
+// SetOutboundMode switches the active runtime outbound mode ("rule", "global", "direct", or custom).
+func SetOutboundMode(mode string) error {
+	mu.Lock()
+	eng := active
+	mu.Unlock()
+	if eng == nil {
+		return errors.New("kwik engine not running")
+	}
+	return eng.SetOutboundMode(mode)
+}
+
 // ReloadRules atomically reloads route rules and rule-sets without dropping connections.
 func ReloadRules() error {
 	mu.Lock()
@@ -123,4 +137,50 @@ func ReloadRules() error {
 	}
 	_, err := eng.ReloadRules(context.Background())
 	return err
+}
+
+// FormatConfig formats a JSONC configuration string while preserving comments.
+func FormatConfig(src string) (string, error) {
+	out, err := config.FormatJSONC([]byte(src))
+	if err != nil {
+		return "", err
+	}
+	return string(out), nil
+}
+
+// ValidateConfig checks JSONC syntax and Kwik config schema semantics.
+func ValidateConfig(src string) error {
+	cfg, err := config.Parse([]byte(src))
+	if err != nil {
+		return err
+	}
+	return cfg.Validate()
+}
+
+// ImportURI parses a share URI (ss://, hy2://, tuic://, anytls://, vless://, kpp://, etc.)
+// and returns the corresponding Kwik outbound JSON object string.
+func ImportURI(uri string) (string, error) {
+	node, err := sub.ParseURI(strings.TrimSpace(uri))
+	if err != nil {
+		return "", err
+	}
+	b, err := json.Marshal(node)
+	if err != nil {
+		return "", err
+	}
+	return string(b), nil
+}
+
+// DoctorJSON runs end-to-end diagnostics for host:port on the running engine.
+func DoctorJSON(host string, port int32) string {
+	mu.Lock()
+	eng := active
+	mu.Unlock()
+	if eng == nil {
+		return `{"ok":false,"diagnosis":"engine not running"}`
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	b, _ := json.Marshal(eng.DoctorJSON(ctx, host, uint16(port)))
+	return string(b)
 }

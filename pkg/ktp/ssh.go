@@ -36,7 +36,8 @@ func (s *Server) handleSSH(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "ktp shell disabled (no sshTargets configured)", http.StatusForbidden)
 		return
 	}
-	if _, ok := s.authorize(r, "ssh"); !ok {
+	grant, ok := s.authorize(r, "ssh")
+	if !ok {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
@@ -67,15 +68,43 @@ func (s *Server) handleSSH(w http.ResponseWriter, r *http.Request) {
 		_ = WriteExitJSON(wsW, ExitMsgReady, ExitReady{OK: false, Error: err.Error()})
 		return
 	}
-	aesKey, sas, err := DeriveSession(sPriv, hello.PubKey)
-	if err != nil {
-		_ = WriteExitJSON(wsW, ExitMsgReady, ExitReady{OK: false, Error: "ecdh failed: " + err.Error()})
-		return
-	}
-	sc, err := NewSessionCipher(aesKey)
-	if err != nil {
-		_ = WriteExitJSON(wsW, ExitMsgReady, ExitReady{OK: false, Error: err.Error()})
-		return
+	var c2sCipher, s2cCipher *SessionCipher
+	var sas, respKeyMode string
+	if hello.KeyMode == "dir-v1" {
+		binding := ""
+		if grant != nil {
+			binding = grant.Secret
+		}
+		c2sKey, s2cKey, sCode, derr := DeriveDirectionalSession(sPriv, hello.PubKey, binding)
+		if derr != nil {
+			_ = WriteExitJSON(wsW, ExitMsgReady, ExitReady{OK: false, Error: "ecdh failed: " + derr.Error()})
+			return
+		}
+		c2sCipher, err = NewSessionCipher(c2sKey)
+		if err != nil {
+			_ = WriteExitJSON(wsW, ExitMsgReady, ExitReady{OK: false, Error: err.Error()})
+			return
+		}
+		s2cCipher, err = NewSessionCipher(s2cKey)
+		if err != nil {
+			_ = WriteExitJSON(wsW, ExitMsgReady, ExitReady{OK: false, Error: err.Error()})
+			return
+		}
+		sas = sCode
+		respKeyMode = "dir-v1"
+	} else {
+		aesKey, sCode, derr := DeriveSession(sPriv, hello.PubKey)
+		if derr != nil {
+			_ = WriteExitJSON(wsW, ExitMsgReady, ExitReady{OK: false, Error: "ecdh failed: " + derr.Error()})
+			return
+		}
+		sc, serr := NewSessionCipher(aesKey)
+		if serr != nil {
+			_ = WriteExitJSON(wsW, ExitMsgReady, ExitReady{OK: false, Error: serr.Error()})
+			return
+		}
+		c2sCipher, s2cCipher = sc, sc
+		sas = sCode
 	}
 
 	tcpConn, err := net.DialTimeout("tcp", targetAddr, 8*time.Second)
@@ -89,9 +118,10 @@ func (s *Server) handleSSH(w http.ResponseWriter, r *http.Request) {
 	_ = ws.conn.SetDeadline(time.Time{})
 
 	if err := WriteExitJSON(wsW, ExitMsgReady, ExitReady{
-		OK:     true,
-		PubKey: sJWK,
-		SAS:    sas,
+		OK:      true,
+		PubKey:  sJWK,
+		SAS:     sas,
+		KeyMode: respKeyMode,
 	}); err != nil {
 		_ = tcpConn.Close()
 		return
@@ -121,7 +151,7 @@ func (s *Server) handleSSH(w http.ResponseWriter, r *http.Request) {
 			n, rerr := tcpConn.Read(buf)
 			if n > 0 {
 				seq++
-				if err := WriteExitDataFrameCipher(wsW, sc, txID, seq, nonce, buf[:n]); err != nil {
+				if err := WriteExitDataFrameCipher(wsW, s2cCipher, txID, seq, nonce, buf[:n]); err != nil {
 					return
 				}
 			}
@@ -132,7 +162,7 @@ func (s *Server) handleSSH(w http.ResponseWriter, r *http.Request) {
 	}()
 
 	for {
-		plain, rerr := ReadExitDataFrameCipher(wsR, sc)
+		plain, rerr := ReadExitDataFrameCipher(wsR, c2sCipher)
 		if rerr != nil {
 			return
 		}

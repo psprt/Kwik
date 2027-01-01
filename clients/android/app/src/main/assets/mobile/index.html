@@ -1,0 +1,274 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light" data-lang="zh">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <title>Kwik</title>
+  <script>
+    (function(){
+      try {
+        var t = localStorage.getItem('km_theme') || 'system';
+        var dark = t === 'dark' || (t === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches);
+        document.documentElement.setAttribute('data-theme', dark ? 'dark' : 'light');
+        var l = localStorage.getItem('km_lang');
+        if (l === 'en' || l === 'zh') document.documentElement.setAttribute('data-lang', l);
+      } catch(_) {}
+    })();
+  </script>
+  <link rel="stylesheet" href="mobile.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Compact Mobile Header -->
+    <header class="topbar">
+      <div class="brand">
+        <img src="favicon.svg" alt="Kwik" width="28" height="28" class="logo" />
+        <span class="brand-name">Kwik</span>
+        <button type="button" class="profile-chip" id="btnProfileChip">
+          <span class="chip-dot" id="chipDot"></span>
+          <span id="activeProfName">Default</span>
+        </button>
+      </div>
+      <div class="top-actions">
+        <button type="button" class="icon-pill" id="btnLang"><span data-zh>EN</span><span data-en>中</span></button>
+        <button type="button" class="icon-pill sq" id="btnTheme" aria-label="Theme">
+          <svg class="ico-moon" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+          <svg class="ico-sun" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/></svg>
+        </button>
+      </div>
+    </header>
+
+    <!-- Scrollable Main Pages -->
+    <main class="pages">
+      <!-- PAGE 1: HOME -->
+      <section class="page active" id="page-home">
+        <div class="hero-card">
+          <button type="button" class="power-btn" id="btnPower" data-state="STOPPED" aria-label="Toggle VPN">
+            <span class="power-ring"></span>
+            <svg class="power-ico" viewBox="0 0 24 24" width="38" height="38" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 2v10"/>
+              <path d="M18.4 6.6a9 9 0 1 1-12.77.04"/>
+            </svg>
+          </button>
+          <div class="hero-status" id="heroStatus"><span data-zh>未连接</span><span data-en>Disconnected</span></div>
+          <div class="hero-sub" id="heroSub"><span data-zh>点击上方按钮启动本地 VPN</span><span data-en>Tap above to start Kwik VPN</span></div>
+
+          <div class="speed-row">
+            <div class="speed-cell">
+              <div class="speed-label">↑ TX</div>
+              <div class="speed-val" id="speedTx">0 B/s</div>
+              <div class="speed-tot" id="totalTx">0 B</div>
+            </div>
+            <div class="speed-divider"></div>
+            <div class="speed-cell">
+              <div class="speed-label">↓ RX</div>
+              <div class="speed-val" id="speedRx">0 B/s</div>
+              <div class="speed-tot" id="totalRx">0 B</div>
+            </div>
+            <div class="speed-divider"></div>
+            <div class="speed-cell">
+              <div class="speed-label"><span data-zh>连接</span><span data-en>Conns</span></div>
+              <div class="speed-val" id="homeConns">0</div>
+              <div class="speed-tot" id="homeUptime">0s</div>
+            </div>
+          </div>
+
+          <canvas id="homeSpark" width="600" height="84"></canvas>
+        </div>
+
+        <div class="card">
+          <div class="card-title"><span data-zh>出站模式</span><span data-en>Outbound Mode</span></div>
+          <div class="segmented" id="modeSeg">
+            <button type="button" data-mode="rule" class="active"><span data-zh>规则</span><span data-en>Rule</span></button>
+            <button type="button" data-mode="global"><span data-zh>全局</span><span data-en>Global</span></button>
+            <button type="button" data-mode="direct"><span data-zh>直连</span><span data-en>Direct</span></button>
+          </div>
+        </div>
+
+        <div class="quick-grid">
+          <button type="button" class="quick-btn" id="qaTest">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+            <span><span data-zh>延迟测速</span><span data-en>Latency</span></span>
+          </button>
+          <button type="button" class="quick-btn" id="qaReload">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M23 4v6h-6"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+            <span><span data-zh>热重载规则</span><span data-en>Reload</span></span>
+          </button>
+          <button type="button" class="quick-btn" id="qaDoctor">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+            <span><span data-zh>网络诊断</span><span data-en>Doctor</span></span>
+          </button>
+          <button type="button" class="quick-btn" id="qaImport">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+            <span><span data-zh>剪贴板导入</span><span data-en>Import URI</span></span>
+          </button>
+        </div>
+
+        <div class="card compact-card" id="homeActiveGroupCard" style="display:none;">
+          <div class="row-between">
+            <span class="card-title" style="margin:0;"><span data-zh>当前策略组</span><span data-en>Active Group</span></span>
+            <button type="button" class="link-btn" id="btnGoNodes"><span data-zh>查看全部</span><span data-en>All Nodes</span></button>
+          </div>
+          <div class="home-group-summary" id="homeGroupSummary"></div>
+        </div>
+      </section>
+
+      <!-- PAGE 2: NODES -->
+      <section class="page" id="page-nodes">
+        <div class="section-bar">
+          <h2 class="page-h"><span data-zh>节点与策略组</span><span data-en>Nodes &amp; Groups</span></h2>
+          <button type="button" class="pill-primary" id="btnOpenImport">+ <span data-zh>导入</span><span data-en>Import</span></button>
+        </div>
+        <div id="nodesContainer" class="stack"></div>
+        <div class="empty-box" id="nodesEmpty">
+          <div class="empty-title"><span data-zh>暂无可用策略组</span><span data-en>No policy groups yet</span></div>
+          <div class="empty-sub"><span data-zh>启动 VPN 或点击右上角「+ 导入」添加节点 URI</span><span data-en>Start VPN or tap + Import to add a node URI</span></div>
+        </div>
+      </section>
+
+      <!-- PAGE 3: TRAFFIC & MITM -->
+      <section class="page" id="page-traffic">
+        <div class="section-bar">
+          <h2 class="page-h"><span data-zh>流量监控</span><span data-en>Traffic</span></h2>
+          <div class="row-gap">
+            <button type="button" class="pill-ghost" id="btnTrafficPause"><span data-zh>暂停</span><span data-en>Pause</span></button>
+            <button type="button" class="pill-ghost danger" id="btnKillAll"><span data-zh>断开</span><span data-en>Kill</span></button>
+          </div>
+        </div>
+
+        <div class="segmented" id="trafficSeg">
+          <button type="button" data-ttab="active" class="active"><span data-zh>连接</span><span data-en>Active</span></button>
+          <button type="button" data-ttab="history"><span data-zh>记录</span><span data-en>History</span></button>
+          <button type="button" data-ttab="mitm">MITM</button>
+        </div>
+
+        <input type="search" class="search-inp" id="trafficSearch" placeholder="搜索域名 / 规则 / 节点…" />
+
+        <div id="mitmBar" class="card mitm-bar" style="display:none;">
+          <div class="row-between">
+            <div>
+              <div class="card-title" style="margin:0;">HTTPS MITM</div>
+              <div class="muted" id="mitmSub"><span data-zh>未配置</span><span data-en>Not configured</span></div>
+            </div>
+            <div class="row-gap">
+              <button type="button" class="pill-ghost" id="btnExportCA"><span data-zh>导出 CA</span><span data-en>Export CA</span></button>
+              <button type="button" class="pill-primary" id="btnToggleMitm"><span data-zh>开启</span><span data-en>Enable</span></button>
+            </div>
+          </div>
+        </div>
+
+        <div id="trafficList" class="stack"></div>
+      </section>
+
+      <!-- PAGE 4: CONFIG & SETTINGS -->
+      <section class="page" id="page-config">
+        <div class="section-bar">
+          <h2 class="page-h"><span data-zh>配置与设置</span><span data-en>Config &amp; Settings</span></h2>
+          <button type="button" class="pill-primary" id="btnNewProf">+ <span data-zh>新建</span><span data-en>New</span></button>
+        </div>
+
+        <div class="card">
+          <div class="card-title"><span data-zh>配置文件</span><span data-en>Profiles</span></div>
+          <div id="profList" class="stack"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-title"><span data-zh>偏好设置</span><span data-en>Preferences</span></div>
+          <div class="setting-row">
+            <span><span data-zh>绕过局域网 (Bypass LAN)</span><span data-en>Bypass LAN</span></span>
+            <label class="switch"><input type="checkbox" id="chkBypassLan" checked /><span class="slider"></span></label>
+          </div>
+          <div class="setting-row">
+            <span><span data-zh>外观主题</span><span data-en>Theme</span></span>
+            <div class="segmented mini" id="themeSeg">
+              <button type="button" data-th="system"><span data-zh>自动</span><span data-en>Auto</span></button>
+              <button type="button" data-th="light"><span data-zh>浅</span><span data-en>Light</span></button>
+              <button type="button" data-th="dark"><span data-zh>深</span><span data-en>Dark</span></button>
+            </div>
+          </div>
+          <div class="setting-row">
+            <span><span data-zh>界面语言</span><span data-en>Language</span></span>
+            <div class="segmented mini" id="langSeg">
+              <button type="button" data-lg="zh">中文</button>
+              <button type="button" data-lg="en">EN</button>
+            </div>
+          </div>
+          <div class="setting-row" style="border-bottom:none;">
+            <span><span data-zh>导出 MITM Root CA</span><span data-en>Export MITM Root CA</span></span>
+            <button type="button" class="pill-ghost" id="btnSettingsExportCA"><span data-zh>下载</span><span data-en>Save</span></button>
+          </div>
+        </div>
+
+        <div class="card compact-card muted mono" id="engineInfo">Kwik Android · Ready</div>
+      </section>
+    </main>
+
+    <!-- Fixed 4-Tab Bottom Navigation -->
+    <nav class="tabbar" role="tablist">
+      <button type="button" class="tab-btn active" data-page="home">
+        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m3 9 9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/></svg>
+        <span><span data-zh>首页</span><span data-en>Home</span></span>
+      </button>
+      <button type="button" class="tab-btn" data-page="nodes">
+        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="5" r="3"/><circle cx="5" cy="19" r="3"/><circle cx="19" cy="19" r="3"/><path d="M12 8v4l-5 4M12 12l5 4"/></svg>
+        <span><span data-zh>节点</span><span data-en>Nodes</span></span>
+      </button>
+      <button type="button" class="tab-btn" data-page="traffic">
+        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+        <span><span data-zh>流量</span><span data-en>Traffic</span></span>
+      </button>
+      <button type="button" class="tab-btn" data-page="config">
+        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+        <span><span data-zh>配置</span><span data-en>Config</span></span>
+      </button>
+    </nav>
+  </div>
+
+  <!-- Bottom Sheet: Import URI -->
+  <div class="sheet-bg" id="sheetImport">
+    <div class="sheet">
+      <div class="sheet-head">
+        <strong><span data-zh>导入节点 URI</span><span data-en>Import Node URI</span></strong>
+        <button type="button" class="pill-ghost" data-close="sheetImport">×</button>
+      </div>
+      <textarea id="inpUri" class="sheet-textarea" rows="4" placeholder="ss:// | hy2:// | tuic:// | anytls:// | vless:// | kpp://"></textarea>
+      <div class="row-gap" style="justify-content:flex-end;">
+        <button type="button" class="pill-ghost" id="btnPasteUri"><span data-zh>粘贴剪贴板</span><span data-en>Paste</span></button>
+        <button type="button" class="pill-primary" id="btnDoImport"><span data-zh>导入到当前配置</span><span data-en>Import</span></button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Fullscreen Sheet: JSONC Editor -->
+  <div class="sheet-bg" id="sheetEditor">
+    <div class="sheet full">
+      <div class="sheet-head">
+        <input id="inpProfName" class="name-inp" placeholder="Profile name" />
+        <button type="button" class="pill-ghost" data-close="sheetEditor">×</button>
+      </div>
+      <textarea id="inpJsonc" class="editor-area" spellcheck="false"></textarea>
+      <div class="row-between">
+        <div class="row-gap">
+          <button type="button" class="pill-ghost" id="btnFmtCfg"><span data-zh>格式化</span><span data-en>Format</span></button>
+          <button type="button" class="pill-ghost" id="btnValCfg"><span data-zh>校验</span><span data-en>Validate</span></button>
+        </div>
+        <button type="button" class="pill-primary" id="btnSaveCfg"><span data-zh>保存并应用</span><span data-en>Save &amp; Apply</span></button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Bottom Sheet: Doctor / Detail -->
+  <div class="sheet-bg" id="sheetInfo">
+    <div class="sheet">
+      <div class="sheet-head">
+        <strong id="infoTitle">Details</strong>
+        <button type="button" class="pill-ghost" data-close="sheetInfo">×</button>
+      </div>
+      <pre id="infoPre" class="info-pre"></pre>
+    </div>
+  </div>
+
+  <div class="toast" id="toast"></div>
+  <script src="mobile.js"></script>
+</body>
+</html>

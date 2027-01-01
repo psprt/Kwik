@@ -79,6 +79,102 @@
         "bypass_direct": { "type": "boolean", "default": true }
       }
     },
+    "mitm": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Pure-Go HTTP/HTTPS MITM, Header/Body rewrite, mock/map-local, and capture engine.",
+      "properties": {
+        "enabled": { "type": "boolean", "default": false },
+        "ca_cert": { "type": "string" },
+        "ca_key": { "type": "string" },
+        "auto_generate_ca": { "type": "boolean", "default": true },
+        "hostnames": {
+          "type": "array",
+          "description": "Host patterns: exact, *.suffix, *, and negative exclusions -host / -*.suffix.",
+          "items": { "type": "string" }
+        },
+        "skip_verify_upstream": { "type": "boolean", "default": false },
+        "capture_enabled": { "type": "boolean", "default": false },
+        "capture_sensitive": { "type": "boolean", "default": false },
+        "capture_limit": { "type": "integer", "minimum": 1, "default": 300 },
+        "max_body_bytes": { "type": "integer", "minimum": 1024, "default": 2097152 },
+        "rules": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["match_url"],
+            "additionalProperties": false,
+            "properties": {
+              "name": { "type": "string" },
+              "match_url": { "type": "string" },
+              "methods": { "type": "array", "items": { "type": "string" } },
+              "action": { "type": "string", "enum": ["", "redirect", "reject", "reject-200", "reject-img", "reject-dict", "reject-array", "mock"] },
+              "redirect_url": { "type": "string" },
+              "status_code": { "type": "integer" },
+              "url_rewrite": { "type": "string" },
+              "mock_status": { "type": "integer" },
+              "mock_headers": { "type": "object", "additionalProperties": { "type": "string" } },
+              "mock_body": { "type": "string" },
+              "local_file": { "type": "string" },
+              "request_headers": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": ["op", "name"],
+                  "additionalProperties": false,
+                  "properties": {
+                    "op": { "type": "string", "enum": ["set", "add", "del", "replace"] },
+                    "name": { "type": "string" },
+                    "value": { "type": "string" },
+                    "pattern": { "type": "string" }
+                  }
+                }
+              },
+              "response_headers": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": ["op", "name"],
+                  "additionalProperties": false,
+                  "properties": {
+                    "op": { "type": "string", "enum": ["set", "add", "del", "replace"] },
+                    "name": { "type": "string" },
+                    "value": { "type": "string" },
+                    "pattern": { "type": "string" }
+                  }
+                }
+              },
+              "request_body_replace": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": ["pattern"],
+                  "additionalProperties": false,
+                  "properties": {
+                    "pattern": { "type": "string" },
+                    "replace": { "type": "string" },
+                    "regex": { "type": "boolean" }
+                  }
+                }
+              },
+              "response_body_replace": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": ["pattern"],
+                  "additionalProperties": false,
+                  "properties": {
+                    "pattern": { "type": "string" },
+                    "replace": { "type": "string" },
+                    "regex": { "type": "boolean" }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "dns": {
       "type": "object",
       "additionalProperties": false,

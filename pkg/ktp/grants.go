@@ -156,6 +156,7 @@ func (s *Server) authorize(r *http.Request, requiredScope string) (*Grant, bool)
 			if subtle.ConstantTimeCompare([]byte(c), want) == 1 {
 				return &Grant{
 					ID:       "master",
+					Secret:   s.cfg.AuthToken,
 					scopeSet: map[string]bool{"*": true},
 				}, true
 			}

@@ -4,8 +4,8 @@
 
 KPP/1 (Kwik Proxy Protocol v1) supports **dual composable outer transports**:
 
-- **TCP Path (`tls` / `reality`)**: TLS 1.3 or uTLS browser-fingerprinted handshake with REALITY-style 32-byte `SessionID` HMAC authentication (`[shortID(8B) || timestamp(8B BE) || hmac(16B)]`). Unauthorized TCP probes are transparently spliced untouched to the configured `dest` / `fallback` decoy host.
-- **UDP Path (`quic`)**: QUIC / HTTP/3 (`quic-go v0.51.0`). Control stream `0` performs the KPP/1 mutual PSK handshake; each proxied TCP connection maps to an independent bidirectional QUIC stream (zero head-of-line blocking), and UDP relays over native RFC 9221 unreliable datagrams.
+- **TCP Path (`tls` / `reality`)**: TLS 1.3 or uTLS browser-fingerprinted handshake with REALITY-style **v2 ECDH-AEAD encrypted** 32-byte `SessionID` (ephemeral X25519 `key_share` ECDH + HKDF-SHA-256 `info="KPP1-REALITY-v2"` + AES-256-GCM sealing `[0x02, 0x00, 0x00, 0x00, uint32BE(unixTime), shortID(8B)]` with the zeroed-SessionID `ClientHello` as AAD — zero plaintext timestamp or shortID leakage). Unauthorized TCP probes and replay/tamper attempts are transparently spliced untouched to the configured `dest` / `fallback` decoy host.
+- **UDP Path (`quic`)**: QUIC / HTTP/3 (`quic-go v0.51.0`). Control stream `0` performs the KPP/1 mutual PSK handshake; unauthorized probes close quietly with standard HTTP/3 `H3_NO_ERROR (0x100)` and empty reason. Each proxied TCP connection maps to an independent bidirectional QUIC stream (zero head-of-line blocking), and UDP relays over native RFC 9221 unreliable datagrams.
 - **Combined Modes**: Server `"dual"` binds TCP and UDP on the same port; client `"auto"` races/attempts QUIC first (2s timeout) and transparently falls back to uTLS/REALITY TCP.
 
 ## 2. Standard XTLS REALITY Client (`pkg/transport/xtls_reality.go`)

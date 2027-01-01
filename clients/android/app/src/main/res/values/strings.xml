@@ -1,10 +1,7 @@
 <resources>
     <string name="app_name">Kwik</string>
-    <string name="status_stopped">Status: Stopped</string>
-    <string name="status_running">Status: Running (VpnService)</string>
-    <string name="btn_start">Start</string>
-    <string name="btn_stop">Stop</string>
-    <string name="btn_health">Check Health</string>
-    <string name="btn_board">Board</string>
-    <string name="btn_control">Config</string>
+    <string name="notif_channel_name">Kwik VPN</string>
+    <string name="notif_running_title">Kwik VPN is active</string>
+    <string name="notif_running_text">Routing traffic through Kwik engine</string>
+    <string name="notif_stop">Stop</string>
 </resources>

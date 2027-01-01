@@ -131,3 +131,53 @@ func TestGrantsFunnelAndCapabilities(t *testing.T) {
 		t.Fatalf("unexpected funnels/sshTargets: %+v", h)
 	}
 }
+
+func TestDirectionalSessionKeySeparationAndGrantBinding(t *testing.T) {
+	cPriv, cJWK, err := GenerateECDHKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sPriv, sJWK, err := GenerateECDHKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	c2sA, s2cA, sasA, err := DeriveDirectionalSession(cPriv, sJWK, "grant-secret-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c2sB, s2cB, sasB, err := DeriveDirectionalSession(sPriv, cJWK, "grant-secret-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sasA != sasB || string(c2sA) != string(c2sB) || string(s2cA) != string(s2cB) {
+		t.Fatal("directional session key derivation mismatch between peers")
+	}
+	if string(c2sA) == string(s2cA) {
+		t.Fatal("C2S and S2C keys must be distinct")
+	}
+
+	// Wrong authBinding yields completely different keys (prevents cross-grant MITM)
+	c2sWrong, _, _, err := DeriveDirectionalSession(sPriv, cJWK, "grant-secret-2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(c2sA) == string(c2sWrong) {
+		t.Fatal("grant binding failed to differentiate derived keys")
+	}
+
+	// Frame encrypted with C2S must NOT decrypt with S2C
+	scC2S, _ := NewSessionCipher(c2sA)
+	scS2C, _ := NewSessionCipher(s2cA)
+	frame, err := scC2S.EncryptFrame(FrameChunk, 0, NewTxID(), 1, NewCounterNonce(), []byte("hello-dir-v1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := scS2C.DecryptFrame(frame); err == nil {
+		t.Fatal("expected S2C cipher to reject frame encrypted with C2S key")
+	}
+	dec, err := scC2S.DecryptFrame(frame)
+	if err != nil || string(dec.Plain) != "hello-dir-v1" {
+		t.Fatalf("expected C2S decrypt success, got %v %q", err, string(dec.Plain))
+	}
+}

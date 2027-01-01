@@ -2,11 +2,12 @@ package transport
 
 import (
 	"context"
+	"crypto/aes"
+	"crypto/cipher"
 	"crypto/ecdh"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/hkdf"
-	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/tls"
@@ -28,7 +29,11 @@ import (
 	utls "github.com/refraction-networking/utls"
 )
 
-const RealityWindow = 90 * time.Second
+const (
+	RealityWindow   = 90 * time.Second
+	realityV2Info   = "KPP1-REALITY-v2"
+	realityV2Marker = byte(0x02)
+)
 
 // RealityKeypair holds an X25519 keypair and random 8-byte short ID for REALITY mode.
 type RealityKeypair struct {
@@ -90,46 +95,154 @@ func parseShortID(hexID string) [8]byte {
 	return out
 }
 
-// RealitySessionID packs [shortID(8B) || timestamp(8B BE) || hmac(16B)] into a 32-byte TLS SessionID.
-func buildRealitySessionID(pubKeyHex, shortIDHex string) ([]byte, error) {
-	pubBytes, err := hex.DecodeString(strings.TrimSpace(pubKeyHex))
-	if err != nil || len(pubBytes) != 32 {
-		return nil, errors.New("invalid reality public key (expected 32-byte hex)")
-	}
-	sid := parseShortID(shortIDHex)
-	var ts [8]byte
-	binary.BigEndian.PutUint64(ts[:], uint64(time.Now().Unix()))
-	key, err := hkdf.Key(sha256.New, pubBytes, sid[:], "KPP1 reality sid", 32)
-	if err != nil {
-		return nil, err
-	}
-	mac := hmac.New(sha256.New, key)
-	mac.Write(sid[:])
-	mac.Write(ts[:])
-	sum := mac.Sum(nil)
-	out := make([]byte, 32)
-	copy(out[0:8], sid[:])
-	copy(out[8:16], ts[:])
-	copy(out[16:32], sum[:16])
-	return out, nil
+type realityClientHelloFields struct {
+	random          []byte // 32 bytes
+	sessionID       []byte // 32 bytes
+	sessionIDOffset int    // offset within handshakeRaw (after 5B TLS record header)
+	handshakeRaw    []byte // ClientHello handshake message bytes
+	clientX25519Pub []byte // 32-byte X25519 public key from key_share extension (0x0033)
 }
 
-// verifyRealitySessionID checks a 32-byte ClientHello SessionID against server private key and allowed short IDs.
-func verifyRealitySessionID(sessionID []byte, privKeyBytes []byte, allowedShortIDs map[[8]byte]bool, replay *kpp.ReplayCache) bool {
-	if len(sessionID) != 32 {
+// extractClientHelloRealityFields parses a raw TLS ClientHello record to extract
+// Random, 32-byte SessionID (and its offset), handshake bytes (for AAD), and the
+// client's ephemeral X25519 key_share public key.
+func extractClientHelloRealityFields(record []byte) (*realityClientHelloFields, error) {
+	if len(record) < 5+4+2+32+1 || record[0] != 0x16 {
+		return nil, errors.New("not a TLS handshake record")
+	}
+	recLen := int(binary.BigEndian.Uint16(record[3:5]))
+	body := record[5:]
+	if len(body) < recLen || body[0] != 0x01 {
+		return nil, errors.New("not a complete TLS ClientHello")
+	}
+	body = body[:recLen]
+	// handshake header(4) + legacy_version(2) + random(32)
+	pos := 4 + 2
+	if pos+32 >= len(body) {
+		return nil, errors.New("truncated ClientHello random")
+	}
+	random := body[pos : pos+32]
+	pos += 32
+
+	sidLen := int(body[pos])
+	pos++
+	sidOff := pos
+	if sidLen != 32 || pos+sidLen > len(body) {
+		return nil, errors.New("invalid or truncated ClientHello session_id")
+	}
+	sid := make([]byte, 32)
+	copy(sid, body[pos:pos+32])
+	pos += sidLen
+
+	// cipher_suites
+	if pos+2 > len(body) {
+		return nil, errors.New("truncated cipher_suites")
+	}
+	csLen := int(binary.BigEndian.Uint16(body[pos : pos+2]))
+	pos += 2 + csLen
+	if pos+1 > len(body) {
+		return nil, errors.New("truncated compression_methods")
+	}
+	compLen := int(body[pos])
+	pos += 1 + compLen
+	if pos+2 > len(body) {
+		return nil, errors.New("missing ClientHello extensions")
+	}
+	extTotalLen := int(binary.BigEndian.Uint16(body[pos : pos+2]))
+	pos += 2
+	if pos+extTotalLen > len(body) {
+		return nil, errors.New("truncated ClientHello extensions")
+	}
+	extEnd := pos + extTotalLen
+	var clientPub []byte
+	for pos+4 <= extEnd {
+		extType := binary.BigEndian.Uint16(body[pos : pos+2])
+		extLen := int(binary.BigEndian.Uint16(body[pos+2 : pos+4]))
+		pos += 4
+		if pos+extLen > extEnd {
+			return nil, errors.New("truncated TLS extension")
+		}
+		if extType == 0x0033 && extLen >= 2 { // key_share
+			ksData := body[pos : pos+extLen]
+			listLen := int(binary.BigEndian.Uint16(ksData[0:2]))
+			if 2+listLen <= len(ksData) {
+				kp := 2
+				kEnd := 2 + listLen
+				for kp+4 <= kEnd {
+					group := binary.BigEndian.Uint16(ksData[kp : kp+2])
+					kLen := int(binary.BigEndian.Uint16(ksData[kp+2 : kp+4]))
+					kp += 4
+					if kp+kLen > kEnd {
+						break
+					}
+					if group == 0x001d && kLen == 32 { // X25519
+						clientPub = make([]byte, 32)
+						copy(clientPub, ksData[kp:kp+32])
+						break
+					}
+					kp += kLen
+				}
+			}
+		}
+		pos += extLen
+	}
+	if len(clientPub) != 32 {
+		return nil, errors.New("missing X25519 key_share in ClientHello")
+	}
+	return &realityClientHelloFields{
+		random:          random,
+		sessionID:       sid,
+		sessionIDOffset: sidOff,
+		handshakeRaw:    body,
+		clientX25519Pub: clientPub,
+	}, nil
+}
+
+// verifyRealityClientHello decrypts and authenticates a KPP/1 REALITY v2 encrypted SessionID
+// using ECDH(serverPriv, clientKeyShare) + HKDF-SHA256 + AES-256-GCM (zeroed-SessionID ClientHello AAD).
+func verifyRealityClientHello(fields *realityClientHelloFields, privKeyBytes []byte, allowedShortIDs map[[8]byte]bool, replay *kpp.ReplayCache) bool {
+	if fields == nil || len(fields.sessionID) != 32 || len(fields.random) != 32 || len(fields.clientX25519Pub) != 32 {
 		return false
 	}
 	priv, err := ecdh.X25519().NewPrivateKey(privKeyBytes)
 	if err != nil {
 		return false
 	}
-	pubBytes := priv.PublicKey().Bytes()
-	var sid [8]byte
-	copy(sid[:], sessionID[0:8])
-	if len(allowedShortIDs) > 0 && !allowedShortIDs[sid] {
+	clientPub, err := ecdh.X25519().NewPublicKey(fields.clientX25519Pub)
+	if err != nil {
 		return false
 	}
-	ts := int64(binary.BigEndian.Uint64(sessionID[8:16]))
+	shared, err := priv.ECDH(clientPub)
+	if err != nil {
+		return false
+	}
+	authKey, err := hkdf.Key(sha256.New, shared, fields.random[:20], realityV2Info, 32)
+	if err != nil {
+		return false
+	}
+	aad := make([]byte, len(fields.handshakeRaw))
+	copy(aad, fields.handshakeRaw)
+	if fields.sessionIDOffset+32 > len(aad) {
+		return false
+	}
+	clear(aad[fields.sessionIDOffset : fields.sessionIDOffset+32])
+
+	block, err := aes.NewCipher(authKey)
+	if err != nil {
+		return false
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		return false
+	}
+	plain, err := gcm.Open(nil, fields.random[20:32], fields.sessionID, aad)
+	if err != nil {
+		return false
+	}
+	if len(plain) != 16 || plain[0] != realityV2Marker {
+		return false
+	}
+	ts := int64(binary.BigEndian.Uint32(plain[4:8]))
 	delta := time.Now().Unix() - ts
 	if delta < 0 {
 		delta = -delta
@@ -137,19 +250,14 @@ func verifyRealitySessionID(sessionID []byte, privKeyBytes []byte, allowedShortI
 	if time.Duration(delta)*time.Second > RealityWindow {
 		return false
 	}
-	key, err := hkdf.Key(sha256.New, pubBytes, sid[:], "KPP1 reality sid", 32)
-	if err != nil {
-		return false
-	}
-	mac := hmac.New(sha256.New, key)
-	mac.Write(sessionID[0:16])
-	expected := mac.Sum(nil)
-	if !hmac.Equal(sessionID[16:32], expected[:16]) {
+	var sid [8]byte
+	copy(sid[:], plain[8:16])
+	if len(allowedShortIDs) > 0 && !allowedShortIDs[sid] {
 		return false
 	}
 	if replay != nil {
 		var tag [kpp.AuthTagSize]byte
-		copy(tag[:], sessionID)
+		copy(tag[:], fields.sessionID)
 		if !replay.CheckAndMark(tag, time.Now()) {
 			return false
 		}
@@ -182,6 +290,24 @@ func DialUTLS(ctx context.Context, addr string, opts UTLSOptions) (net.Conn, err
 	}
 	helloID := selectClientHelloID(opts.Fingerprint)
 	if opts.RealityPub != "" {
+		pubBytes, err := DecodeRealityPublicKey(opts.RealityPub)
+		if err != nil {
+			_ = rawConn.Close()
+			return nil, err
+		}
+		sid, err := DecodeShortIDHex(opts.ShortID)
+		if err != nil {
+			_ = rawConn.Close()
+			return nil, err
+		}
+		serverPub, err := ecdh.X25519().NewPublicKey(pubBytes)
+		if err != nil {
+			_ = rawConn.Close()
+			return nil, err
+		}
+		if helloID == utls.HelloGolang {
+			helloID = utls.HelloChrome_Auto
+		}
 		uConn := utls.UClient(rawConn, cfg, utls.HelloCustom)
 		spec, err := utls.UTLSIdToSpec(helloID)
 		if err != nil {
@@ -192,13 +318,65 @@ func DialUTLS(ctx context.Context, addr string, opts UTLSOptions) (net.Conn, err
 			_ = rawConn.Close()
 			return nil, err
 		}
-		sid, err := buildRealitySessionID(opts.RealityPub, opts.ShortID)
+		if err := uConn.BuildHandshakeState(); err != nil {
+			_ = rawConn.Close()
+			return nil, err
+		}
+		hello := uConn.HandshakeState.Hello
+		ksKeys := uConn.HandshakeState.State13.KeyShareKeys
+		if ksKeys == nil || ksKeys.Ecdhe == nil {
+			_ = rawConn.Close()
+			return nil, errors.New("uTLS preset missing X25519 KeyShareKeys.Ecdhe")
+		}
+		shared, err := ksKeys.Ecdhe.ECDH(serverPub)
+		if err != nil {
+			_ = rawConn.Close()
+			return nil, fmt.Errorf("kpp reality ECDH failed: %w", err)
+		}
+		if len(hello.Random) < 32 {
+			_ = rawConn.Close()
+			return nil, errors.New("ClientHello.Random too short")
+		}
+		authKey, err := hkdf.Key(sha256.New, shared, hello.Random[:20], realityV2Info, 32)
 		if err != nil {
 			_ = rawConn.Close()
 			return nil, err
 		}
-		uConn.HandshakeState.Hello.SessionId = sid
-		uConn.HandshakeState.Hello.Raw = nil
+		if len(hello.SessionId) != 32 {
+			hello.SessionId = make([]byte, 32)
+		}
+		clear(hello.SessionId)
+		if err := uConn.MarshalClientHello(); err != nil {
+			_ = rawConn.Close()
+			return nil, fmt.Errorf("marshal ClientHello: %w", err)
+		}
+		if len(hello.Raw) < 71 || hello.Raw[38] != 32 {
+			_ = rawConn.Close()
+			return nil, fmt.Errorf("unexpected ClientHello SessionId layout (len=%d)", len(hello.Raw))
+		}
+		var plain [16]byte
+		plain[0] = realityV2Marker
+		binary.BigEndian.PutUint32(plain[4:8], uint32(time.Now().Unix()))
+		copy(plain[8:16], sid[:])
+
+		clear(hello.Raw[39:71])
+		block, err := aes.NewCipher(authKey)
+		if err != nil {
+			_ = rawConn.Close()
+			return nil, err
+		}
+		gcm, err := cipher.NewGCM(block)
+		if err != nil {
+			_ = rawConn.Close()
+			return nil, err
+		}
+		sealed := gcm.Seal(nil, hello.Random[20:32], plain[:], hello.Raw)
+		if len(sealed) != 32 {
+			_ = rawConn.Close()
+			return nil, errors.New("unexpected sealed SessionId length")
+		}
+		copy(hello.SessionId, sealed)
+		copy(hello.Raw[39:71], sealed)
 		if err := uConn.HandshakeContext(ctx); err != nil {
 			_ = rawConn.Close()
 			return nil, err
@@ -272,8 +450,8 @@ func RealityAccept(rawConn net.Conn, privKeyBytes []byte, allowedShortIDs map[[8
 		return nil, false, nil
 	}
 
-	sid, err := ExtractClientHelloSessionID(peekBuf)
-	if err != nil || !verifyRealitySessionID(sid, privKeyBytes, allowedShortIDs, replay) {
+	fields, err := extractClientHelloRealityFields(peekBuf)
+	if err != nil || !verifyRealityClientHello(fields, privKeyBytes, allowedShortIDs, replay) {
 		go kpp.SpliceFallback(kpp.NewPeekConn(rawConn, peekBuf), destAddr)
 		return nil, false, nil
 	}

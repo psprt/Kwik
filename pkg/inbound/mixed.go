@@ -27,12 +27,20 @@ type UDPHandler interface {
 // OpenUDPFunc opens a Full-Cone UDP association.
 type OpenUDPFunc func() (UDPHandler, error)
 
+// MITMInterceptor handles selective HTTPS/HTTP TLS termination, rewrite rules, and capture.
+type MITMInterceptor interface {
+	ShouldIntercept(host string) bool
+	HandleHTTPS(clientConn net.Conn, targetAddr string, dialUpstream func(target string) (io.ReadWriteCloser, error)) error
+	HandleHTTP(clientConn net.Conn, firstReq *http.Request, br *bufio.Reader, dialUpstream func(target string) (io.ReadWriteCloser, error)) error
+}
+
 // MixedServer serves SOCKS5 (CONNECT + UDP ASSOCIATE) and HTTP (CONNECT + plain HTTP)
 // on a single listening TCP address.
 type MixedServer struct {
 	addr    string
 	dialTCP DialTCPFunc
 	openUDP OpenUDPFunc
+	mitm    MITMInterceptor
 	ln      net.Listener
 	mu      sync.Mutex
 	closed  bool
@@ -40,6 +48,13 @@ type MixedServer struct {
 
 func NewMixedServer(addr string, dialTCP DialTCPFunc, openUDP OpenUDPFunc) *MixedServer {
 	return &MixedServer{addr: addr, dialTCP: dialTCP, openUDP: openUDP}
+}
+
+// SetMITM attaches an optional MITM & Rewrite interceptor to this mixed inbound.
+func (s *MixedServer) SetMITM(m MITMInterceptor) {
+	s.mu.Lock()
+	s.mitm = m
+	s.mu.Unlock()
 }
 
 func (s *MixedServer) Listen() (string, error) {
@@ -227,6 +242,19 @@ func (s *MixedServer) handleHTTP(c net.Conn, br *bufio.Reader) {
 			target += ":80"
 		}
 	}
+	s.mu.Lock()
+	mitm := s.mitm
+	s.mu.Unlock()
+	if mitm != nil && mitm.ShouldIntercept(target) {
+		if req.Method == http.MethodConnect {
+			_, _ = c.Write([]byte("HTTP/1.1 200 Connection Established\r\n\r\n"))
+			_ = mitm.HandleHTTPS(c, target, s.dialTCP)
+			return
+		}
+		_ = mitm.HandleHTTP(c, req, br, s.dialTCP)
+		return
+	}
+
 	up, err := s.dialTCP(target)
 	if err != nil {
 		_, _ = c.Write([]byte("HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n"))

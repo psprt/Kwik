@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"github.com/psprt/kwik/pkg/mitm"
 )
 
 // Config represents the top-level JSONC configuration for Kwik.
@@ -22,12 +23,36 @@ type Config struct {
 	Gateway       *GatewayConfig       `json:"gateway,omitempty"`       // optional LAN gateway mode (DNS + routed proxy)
 	AgentSandbox  *AgentSandboxConfig  `json:"agent_sandbox,omitempty"` // isolated proxy inbound for local AI agents
 	EBPF          *EBPFConfig          `json:"ebpf,omitempty"`          // optional Linux eBPF tc/cgroup fast-path probe/config
+	MITM          *MITMConfig          `json:"mitm,omitempty"`          // optional pure-Go HTTP/HTTPS MITM & rewrite engine
 	DNS           *DNSConfig           `json:"dns,omitempty"`
 	Subscriptions []SubscriptionConfig `json:"subscriptions,omitempty"` // optional auto-refreshing subscription feeds
 	Kwikr         *KwikrConfig         `json:"kwikr,omitempty"`
 	Inbounds      []Inbound            `json:"inbounds"`
 	Outbounds     []Outbound           `json:"outbounds"`
 	Route         Route                `json:"route"`
+}
+
+// MITMConfig configures the pure-Go HTTP/HTTPS MITM, Header/Body rewrite, mock, and capture engine.
+type MITMConfig struct {
+	Enabled            bool        `json:"enabled"`
+	CACert             string      `json:"ca_cert,omitempty"`
+	CAKey              string      `json:"ca_key,omitempty"`
+	AutoGenerateCA     *bool       `json:"auto_generate_ca,omitempty"`
+	Hostnames          []string    `json:"hostnames,omitempty"`
+	SkipVerifyUpstream bool        `json:"skip_verify_upstream,omitempty"`
+	CaptureEnabled     bool        `json:"capture_enabled,omitempty"`
+	CaptureSensitive   bool        `json:"capture_sensitive,omitempty"`
+	CaptureLimit       int         `json:"capture_limit,omitempty"`
+	MaxBodyBytes       int64       `json:"max_body_bytes,omitempty"`
+	Rules              []mitm.Rule `json:"rules,omitempty"`
+}
+
+// ShouldAutoGenerateCA returns whether a missing CA should be generated automatically (default true).
+func (m *MITMConfig) ShouldAutoGenerateCA() bool {
+	if m == nil || m.AutoGenerateCA == nil {
+		return true
+	}
+	return *m.AutoGenerateCA
 }
 
 // SubscriptionConfig configures an auto-refreshing remote node subscription with rollback cache.
@@ -870,6 +895,13 @@ func (c *Config) Validate() error {
 	}
 	if c.Route.Final != "" && len(outTags) > 0 && !outTags[c.Route.Final] {
 		return fmt.Errorf("route.final outbound %q not found", c.Route.Final)
+	}
+	if c.MITM != nil {
+		for i := range c.MITM.Rules {
+			if err := c.MITM.Rules[i].Compile(); err != nil {
+				return fmt.Errorf("mitm.rules[%d]: %w", i, err)
+			}
+		}
 	}
 	return nil
 }

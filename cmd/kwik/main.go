@@ -21,6 +21,7 @@ import (
 	"github.com/psprt/kwik/pkg/engine"
 	"github.com/psprt/kwik/pkg/kpp"
 	"github.com/psprt/kwik/pkg/mcp"
+	"github.com/psprt/kwik/pkg/mitm"
 	"github.com/psprt/kwik/pkg/nlrule"
 	"github.com/psprt/kwik/pkg/outbound"
 	"github.com/psprt/kwik/pkg/ruleset"
@@ -52,6 +53,20 @@ func main() {
 		fmt.Printf("PublicKey:  %s\n", kp.PublicKey)
 		fmt.Printf("PrivateKey: %s\n", kp.PrivateKey)
 		fmt.Printf("ShortID:    %s\n", kp.ShortID)
+	case "ca":
+		if len(os.Args) < 3 || os.Args[2] != "init" {
+			log.Fatal("usage: kwik ca init [-cert kwik-ca.crt] [-key kwik-ca.key] [-cn \"Kwik Local MITM Root CA\"]")
+		}
+		fs := flag.NewFlagSet("ca init", flag.ExitOnError)
+		certPath := fs.String("cert", "kwik-ca.crt", "output Root CA certificate PEM path")
+		keyPath := fs.String("key", "kwik-ca.key", "output Root CA private key PEM path")
+		cn := fs.String("cn", "Kwik Local MITM Root CA", "Root CA common name")
+		_ = fs.Parse(os.Args[3:])
+		ca, err := mitm.GenerateCA(*certPath, *keyPath, *cn)
+		if err != nil {
+			log.Fatalf("ca init failed: %v", err)
+		}
+		fmt.Printf("CA cert:     %s\nCA key:      %s\nFingerprint: %s\n", *certPath, *keyPath, ca.Fingerprint())
 	case "parse-uri":
 		if len(os.Args) < 3 {
 			log.Fatal("usage: kwik parse-uri <uri>")

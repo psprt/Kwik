@@ -151,6 +151,35 @@ func DeriveSession(priv *ecdh.PrivateKey, peerPubJWK map[string]any) (aesKey []b
 	return aesKey, sas, nil
 }
 
+// DeriveDirectionalSession performs ECDH P-256 + HKDF-SHA-256 key derivation yielding
+// distinct client-to-server (c2sKey) and server-to-client (s2cKey) AES-256-GCM keys.
+// When authBinding is non-empty (e.g. a KTP Grant secret or AuthToken), its SHA-256 digest
+// is mixed into the HKDF salt to cryptographically bind session keys to the credential.
+func DeriveDirectionalSession(priv *ecdh.PrivateKey, peerPubJWK map[string]any, authBinding string) (c2sKey, s2cKey []byte, sas string, err error) {
+	peerPub, err := ImportPublicJWK(peerPubJWK)
+	if err != nil {
+		return nil, nil, "", err
+	}
+	shared, err := priv.ECDH(peerPub)
+	if err != nil {
+		return nil, nil, "", err
+	}
+	salt := ktpHKDFSalt
+	if authBinding != "" {
+		h := sha256.New()
+		_, _ = h.Write(ktpHKDFSalt)
+		_, _ = h.Write([]byte{0x00})
+		bSum := sha256.Sum256([]byte(authBinding))
+		_, _ = h.Write(bSum[:])
+		salt = h.Sum(nil)
+	}
+	c2sKey = hkdfSHA256(shared, salt, []byte("Kwikr-KTP/1-C2S"), 32)
+	s2cKey = hkdfSHA256(shared, salt, []byte("Kwikr-KTP/1-S2C"), 32)
+	sum := sha256.Sum256(shared)
+	sas = fmt.Sprintf("%04X", binary.BigEndian.Uint16(sum[0:2]))
+	return c2sKey, s2cKey, sas, nil
+}
+
 func newGCM(aesKey []byte) (cipher.AEAD, error) {
 	block, err := aes.NewCipher(aesKey)
 	if err != nil {

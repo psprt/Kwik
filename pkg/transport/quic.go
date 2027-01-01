@@ -145,7 +145,9 @@ func AcceptQUICSession(ctx context.Context, qConn quic.Connection, psk []byte, r
 	_, keys, err := kpp.ServerHandshake(qc, psk, replay)
 	_ = ctrl.Close()
 	if err != nil || keys == nil {
-		_ = qConn.CloseWithError(2, "unauthorized")
+		// Close quietly with standard HTTP/3 H3_NO_ERROR (0x100) and empty reason
+		// to avoid exposing a non-standard KPP error fingerprint to active probers.
+		_ = qConn.CloseWithError(quic.ApplicationErrorCode(0x100), "")
 		if err == nil {
 			err = errors.New("kpp quic auth failed")
 		}

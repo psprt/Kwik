@@ -29,6 +29,7 @@ import (
 	"github.com/psprt/kwik/pkg/kpp"
 	"github.com/psprt/kwik/pkg/ktp"
 	"github.com/psprt/kwik/pkg/mcp"
+	"github.com/psprt/kwik/pkg/mitm"
 	"github.com/psprt/kwik/pkg/nlrule"
 	"github.com/psprt/kwik/pkg/outbound"
 	"github.com/psprt/kwik/pkg/router"
@@ -115,6 +116,7 @@ type Engine struct {
 	groups        map[string]*OutboundGroup
 	tunStacks     []*tun.Stack
 	sandbox       *AgentSandbox
+	mitm          *mitm.Interceptor
 	closed        bool
 }
 
@@ -273,6 +275,25 @@ func New(cfg *config.Config) (*Engine, error) {
 			Interface:    cfg.EBPF.Interface,
 			BypassDirect: cfg.EBPF.BypassDirect,
 		})
+	}
+	if cfg.MITM != nil {
+		it, merr := mitm.NewInterceptor(mitm.Options{
+			Enabled:            cfg.MITM.Enabled,
+			CACertPath:         cfg.MITM.CACert,
+			CAKeyPath:          cfg.MITM.CAKey,
+			AutoGenerateCA:     cfg.MITM.ShouldAutoGenerateCA(),
+			Hostnames:          cfg.MITM.Hostnames,
+			SkipVerifyUpstream: cfg.MITM.SkipVerifyUpstream,
+			CaptureEnabled:     cfg.MITM.CaptureEnabled,
+			CaptureSensitive:   cfg.MITM.CaptureSensitive,
+			CaptureLimit:       cfg.MITM.CaptureLimit,
+			MaxBodyBytes:       cfg.MITM.MaxBodyBytes,
+			Rules:              cfg.MITM.Rules,
+		})
+		if merr != nil {
+			return nil, fmt.Errorf("init mitm: %w", merr)
+		}
+		eng.mitm = it
 	}
 	eng.rt.Store(rt)
 	if needDNS {
@@ -649,6 +670,8 @@ func (e *Engine) HealthJSON() any {
 		"total_connections":  totalConns,
 		"total_up_bytes":     upBytes,
 		"total_down_bytes":   downBytes,
+		"mitm_enabled":       e.mitm != nil && e.mitm.Enabled(),
+		"mitm_captures":      func() int { if e.mitm == nil { return 0 }; return len(e.mitm.Captures(0)) }(),
 		"kwikr_enabled":      kwikrEnabled,
 		"kwikr_listen":       kwikrListen,
 	}
@@ -1361,6 +1384,60 @@ func (e *Engine) startControlAPI(listen string) (string, error) {
 		}
 	})
 	mux.HandleFunc("/mcp", mcp.NewServer(e).ServeHTTP)
+	mux.HandleFunc("/mitm/status", func(w http.ResponseWriter, _ *http.Request) {
+		if e.mitm == nil {
+			writeJSON(w, http.StatusOK, map[string]any{"configured": false, "enabled": false})
+			return
+		}
+		st := e.mitm.Status()
+		st["configured"] = true
+		writeJSON(w, http.StatusOK, st)
+	})
+	mux.HandleFunc("/mitm/ca.crt", func(w http.ResponseWriter, _ *http.Request) {
+		if e.mitm == nil {
+			writeJSON(w, http.StatusNotFound, map[string]any{"error": "mitm not configured"})
+			return
+		}
+		w.Header().Set("Content-Type", "application/x-x509-ca-cert")
+		w.Header().Set("Content-Disposition", `attachment; filename="kwik-ca.crt"`)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(e.mitm.CertPEM())
+	})
+	mux.HandleFunc("/mitm/captures", func(w http.ResponseWriter, r *http.Request) {
+		if e.mitm == nil {
+			writeJSON(w, http.StatusOK, map[string]any{"captures": []any{}})
+			return
+		}
+		if r.Method == http.MethodDelete {
+			e.mitm.ClearCaptures()
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+			return
+		}
+		limit := 100
+		if l, err := strconv.Atoi(r.URL.Query().Get("limit")); err == nil && l > 0 {
+			limit = l
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"captures": e.mitm.Captures(limit)})
+	})
+	mux.HandleFunc("/mitm/toggle", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "method not allowed"})
+			return
+		}
+		if e.mitm == nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "mitm not configured"})
+			return
+		}
+		var body struct {
+			Enabled bool `json:"enabled"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
+			return
+		}
+		e.mitm.SetEnabled(body.Enabled)
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "enabled": e.mitm.Enabled()})
+	})
 	mux.HandleFunc("/probe", func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
 		ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
@@ -2009,6 +2086,9 @@ func (e *Engine) openUDP() (inbound.UDPHandler, error) {
 
 func (e *Engine) startMixedInbound(in config.Inbound) (string, error) {
 	srv := inbound.NewMixedServer(in.Listen, e.dialTCPTarget, e.openUDP)
+	if e.mitm != nil {
+		srv.SetMITM(e.mitm)
+	}
 	addr, err := srv.Listen()
 	if err != nil {
 		return "", err

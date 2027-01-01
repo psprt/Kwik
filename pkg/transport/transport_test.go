@@ -132,6 +132,102 @@ func TestRealityAuthorizedAndDecoyPassthrough(t *testing.T) {
 	}
 }
 
+func TestRealityV2EncryptedSessionIDAndTamperReplay(t *testing.T) {
+	kp, err := GenerateRealityKeypair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	privBytes, _ := hex.DecodeString(kp.PrivateKey)
+	sidBytes, _ := hex.DecodeString(kp.ShortID)
+	allowedSIDs := ParseShortIDs([]string{kp.ShortID})
+
+	// Capture the raw ClientHello emitted by DialUTLS
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+
+	rawHelloCh := make(chan []byte, 1)
+	go func() {
+		c, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		var hdr [5]byte
+		if _, err := io.ReadFull(c, hdr[:]); err != nil {
+			return
+		}
+		recLen := int(binary.BigEndian.Uint16(hdr[3:5]))
+		body := make([]byte, recLen)
+		if _, err := io.ReadFull(c, body); err != nil {
+			return
+		}
+		rec := append(hdr[:], body...)
+		rawHelloCh <- rec
+	}()
+
+	nowUnix := uint32(time.Now().Unix())
+	var ts4 [4]byte
+	binary.BigEndian.PutUint32(ts4[:], nowUnix)
+	var ts8 [8]byte
+	binary.BigEndian.PutUint64(ts8[:], uint64(nowUnix))
+
+	// Dial will fail handshake because our sniffer closes immediately, which is expected
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	_, _ = DialUTLS(ctx, ln.Addr().String(), UTLSOptions{
+		ServerName:  "decoy.example",
+		Fingerprint: "chrome",
+		RealityPub:  kp.PublicKey,
+		ShortID:     kp.ShortID,
+	})
+
+	rec := <-rawHelloCh
+	fields, err := extractClientHelloRealityFields(rec)
+	if err != nil {
+		t.Fatalf("extractClientHelloRealityFields failed: %v", err)
+	}
+	// Assert SessionId does NOT leak plaintext shortID or timestamp bytes
+	if bytes.Contains(fields.sessionID, sidBytes) {
+		t.Fatalf("REALITY v2 SessionID leaked plaintext shortID!")
+	}
+	if bytes.Contains(fields.sessionID, ts4[:]) || bytes.Contains(fields.sessionID, ts8[:]) {
+		t.Fatalf("REALITY v2 SessionID leaked plaintext timestamp!")
+	}
+
+	// Valid ClientHello verifies once, replay fails on second check
+	replay := kpp.NewReplayCache(2 * time.Minute)
+	if !verifyRealityClientHello(fields, privBytes, allowedSIDs, replay) {
+		priv, _ := ecdh.X25519().NewPrivateKey(privBytes)
+		cpub, _ := ecdh.X25519().NewPublicKey(fields.clientX25519Pub)
+		sh, _ := priv.ECDH(cpub)
+		ak, _ := hkdf.Key(sha256.New, sh, fields.random[:20], realityV2Info, 32)
+		aad := make([]byte, len(fields.handshakeRaw))
+		copy(aad, fields.handshakeRaw)
+		clear(aad[fields.sessionIDOffset : fields.sessionIDOffset+32])
+		blk, _ := aes.NewCipher(ak)
+		gcm, _ := cipher.NewGCM(blk)
+		pl, gerr := gcm.Open(nil, fields.random[20:32], fields.sessionID, aad)
+		t.Fatalf("expected valid REALITY v2 ClientHello to verify (len=%d sidOff=%d hsLen=%d gcmErr=%v plain=%x)", len(rec), fields.sessionIDOffset, len(fields.handshakeRaw), gerr, pl)
+	}
+	if verifyRealityClientHello(fields, privBytes, allowedSIDs, replay) {
+		t.Fatal("expected replayed REALITY v2 ClientHello to be rejected")
+	}
+
+	// Mutating a byte in handshakeRaw (outside SessionId) must fail AAD verification
+	tampered := make([]byte, len(rec))
+	copy(tampered, rec)
+	tampered[len(tampered)-1] ^= 0x01
+	tFields, err := extractClientHelloRealityFields(tampered)
+	if err == nil {
+		if verifyRealityClientHello(tFields, privBytes, allowedSIDs, kpp.NewReplayCache(2*time.Minute)) {
+			t.Fatal("expected AAD-tampered ClientHello to fail verification")
+		}
+	}
+}
+
 func TestQUICTransportStreamsAndDatagrams(t *testing.T) {
 	pskHex, _ := kpp.GeneratePSK()
 	psk, _ := kpp.ParsePSK(pskHex)

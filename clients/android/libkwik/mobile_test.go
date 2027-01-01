@@ -23,6 +23,12 @@ func TestStartStopHealthAndSelect(t *testing.T) {
 		],
 		"route": { "rules": [], "final": "grp" }
 	}`
+	if err := ValidateConfig(cfg); err != nil {
+		t.Fatalf("ValidateConfig failed: %v", err)
+	}
+	if fmted, err := FormatConfig(cfg); err != nil || !strings.Contains(fmted, `"mode"`) {
+		t.Fatalf("FormatConfig failed: %v", err)
+	}
 	if err := StartEngine(cfg, -1, dummyProtector{}); err != nil {
 		t.Fatalf("StartEngine failed: %v", err)
 	}
@@ -35,6 +41,9 @@ func TestStartStopHealthAndSelect(t *testing.T) {
 	}
 	if err := SelectOutbound("grp", "block"); err != nil {
 		t.Fatalf("SelectOutbound failed: %v", err)
+	}
+	if err := SetOutboundMode("direct"); err != nil {
+		t.Fatalf("SetOutboundMode failed: %v", err)
 	}
 	if err := ReloadRules(); err != nil {
 		t.Fatalf("ReloadRules failed: %v", err)
