@@ -308,9 +308,13 @@
           <h3>${esc(g.tag)}</h3>
           <span class="badge info">${esc(g.type)}</span>
         </div>
-        <div class="muted">${t('当前激活', 'Active')}: <strong class="mono">${esc(g.selected)}</strong></div>
+        <div class="muted">${t('当前激活', 'Active')}: <strong class="mono">${esc(g.active || g.selected || '—')}</strong></div>
         <div class="member-list">
-          ${(g.members || []).map((m) => `<button class="member-btn ${m === g.selected ? 'active' : ''}" data-grp="${esc(g.tag)}" data-mem="${esc(m)}" type="button">${esc(m)}</button>`).join('')}
+          ${(g.members || []).map((m) => {
+            const name = typeof m === 'string' ? m : (m && (m.tag || m.name) || '');
+            const act = name === (g.active || g.selected);
+            return `<button class="member-btn ${act ? 'active' : ''}" data-grp="${esc(g.tag)}" data-mem="${esc(name)}" type="button">${esc(name)}</button>`;
+          }).join('')}
         </div>
       </div>
     `).join('');

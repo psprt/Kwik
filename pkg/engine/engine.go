@@ -45,7 +45,7 @@ import (
 	"golang.org/x/net/http2"
 )
 
-const kwikVersion = "1.0.0-beta.1"
+const kwikVersion = "1.0.0-beta.2"
 
 type tunnelSession interface {
 	OpenTCP(targetAddr string) (io.ReadWriteCloser, error)
@@ -102,6 +102,7 @@ type Engine struct {
 	cfgProfile    string
 	cfgSets       []string
 	rt            atomic.Pointer[router.Router]
+	ruleSets      map[string]*ruleset.RuleSet
 	fakeIP        *dns.FakeIPPool
 	fakeIP6       *dns.FakeIP6Pool
 	dnsSrv        *dns.Server
@@ -190,6 +191,7 @@ func New(cfg *config.Config) (*Engine, error) {
 	eng := &Engine{
 		cfg:       cfg,
 		tracker:   NewConnTracker(),
+		ruleSets:  sets,
 		startedAt: time.Now(),
 		stopCh:    make(chan struct{}),
 		sessions:  make(map[string]tunnelSession),
@@ -1199,16 +1201,18 @@ func (e *Engine) ProbeOutbound(ctx context.Context, tag, probeURL string) ProbeR
 
 	var rw io.ReadWriter = raw
 	if scheme == "https" {
-		if nc, ok := raw.(net.Conn); ok {
-			tc := tls.Client(nc, &tls.Config{ServerName: host, MinVersion: tls.VersionTLS12})
-			_ = tc.SetDeadline(time.Now().Add(8 * time.Second))
-			if err := tc.HandshakeContext(ctx); err != nil {
-				res.LatencyMS = time.Since(start).Milliseconds()
-				res.Error = "tls handshake: " + err.Error()
-				return res
-			}
-			rw = tc
+		nc, ok := raw.(net.Conn)
+		if !ok {
+			nc = &rwcNetConnAdapter{ReadWriteCloser: raw}
 		}
+		tc := tls.Client(nc, &tls.Config{ServerName: host, MinVersion: tls.VersionTLS12})
+		_ = tc.SetDeadline(time.Now().Add(8 * time.Second))
+		if err := tc.HandshakeContext(ctx); err != nil {
+			res.LatencyMS = time.Since(start).Milliseconds()
+			res.Error = "tls handshake: " + err.Error()
+			return res
+		}
+		rw = tc
 	}
 	req := fmt.Sprintf("GET %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: kwik-probe/0.4\r\nConnection: close\r\n\r\n", path, u.Host)
 	if _, err := io.WriteString(rw, req); err != nil {
@@ -2036,8 +2040,8 @@ func (e *Engine) StartTUNWithDevice(in config.Inbound, dev tun.PacketDevice) (st
 		srv, err := dns.NewServer(dns.Options{
 			FakeIP: pool,
 			ShouldFake: func(d string) bool {
-				tag := e.rt.Load().MatchMeta(ruleset.MatchMeta{Host: d})
-				return tag != "direct" && tag != "block"
+				tag := e.rt.Load().MatchMeta(ruleset.MatchMeta{Host: d, OutboundMode: e.OutboundMode()})
+				return !strings.EqualFold(tag, "direct") && !strings.EqualFold(tag, "block")
 			},
 		})
 		if err != nil {

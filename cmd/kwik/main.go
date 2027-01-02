@@ -29,7 +29,7 @@ import (
 	"github.com/psprt/kwik/pkg/transport"
 )
 
-const version = "1.0.0-beta.1 (KPP/1 + Full Protocols + HTTPUpgrade/gRPC + Dual-Stack TUN/FakeIPv6 + MITM Diffs + ConnTrace + Controller API + OpenWrt + MCP)"
+const version = "1.0.0-beta.2 (KPP/1 + Full Protocols + HTTPUpgrade/gRPC + Dual-Stack TUN/FakeIPv6 + MITM Diffs + ConnTrace + Controller API + OpenWrt + MCP)"
 
 type stringSliceFlag []string
 

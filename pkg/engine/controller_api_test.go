@@ -2,11 +2,13 @@ package engine
 
 import (
 	"bytes"
+	"crypto/tls"
 	"encoding/json"
 	"io"
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/psprt/kwik/pkg/config"
 )
@@ -203,5 +205,88 @@ func TestControllerUIStaticShellExemptFromSecret(t *testing.T) {
 	resp2.Body.Close()
 	if resp2.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("expected /health 401 without secret, got %d", resp2.StatusCode)
+	}
+}
+
+func TestShouldFakeCaseInsensitiveDirectAndDNSRuleSets(t *testing.T) {
+	cfg, err := config.Parse([]byte(`{
+		"mode": "client",
+		"dns": {
+			"fakeip_enabled": true,
+			"fakeip_cidr": "198.18.0.0/15",
+			"upstream": "223.5.5.5:53"
+		},
+		"inbounds": [{ "tag": "mixed-in", "type": "mixed", "listen": "127.0.0.1:0" }],
+		"outbounds": [
+			{ "tag": "Direct", "type": "direct" },
+			{ "tag": "Block", "type": "block" }
+		],
+		"route": {
+			"rules": [
+				{ "domain_suffix": ["cn"], "outbound": "Direct" },
+				{ "domain_suffix": ["ads.invalid"], "outbound": "Block" }
+			],
+			"final": "Direct"
+		}
+	}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	eng, err := New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer eng.Close()
+	if eng.dnsSrv == nil {
+		t.Fatal("expected dnsSrv initialized")
+	}
+	// Make a minimal DNS A query for example.cn; should NOT return 198.18.x.x Fake-IP.
+	// Build wire query for example.cn (type A=1, class IN=1).
+	var q []byte
+	q = append(q, 0x12, 0x34, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00)
+	q = append(q, 7)
+	q = append(q, "example"...)
+	q = append(q, 2)
+	q = append(q, "cn"...)
+	q = append(q, 0x00, 0x00, 0x01, 0x00, 0x01)
+	resp, _ := eng.dnsSrv.HandlePacket(q)
+	if len(resp) > 0 && bytes.Contains(resp, []byte{198, 18}) {
+		t.Fatalf("expected capital Direct domain not to receive Fake-IP 198.18.x.x")
+	}
+}
+
+func TestProbeOutboundHTTPSWrapsNonNetConn(t *testing.T) {
+	// Ensure wrapping a bare io.ReadWriteCloser with rwcNetConnAdapter lets tls.Client emit a real ClientHello.
+	r1, w1 := io.Pipe()
+	r2, w2 := io.Pipe()
+	defer r1.Close()
+	defer w1.Close()
+	defer r2.Close()
+	defer w2.Close()
+
+	gotHello := make(chan byte, 1)
+	go func() {
+		var hdr [5]byte
+		if _, err := io.ReadFull(r2, hdr[:]); err == nil {
+			gotHello <- hdr[0]
+		}
+		_ = r2.Close()
+		_ = w1.Close()
+	}()
+	nc := &rwcNetConnAdapter{ReadWriteCloser: struct {
+		io.Reader
+		io.Writer
+		io.Closer
+	}{r1, w2, w2}}
+	tc := tls.Client(nc, &tls.Config{ServerName: "example.com", MinVersion: tls.VersionTLS12})
+	_ = tc.SetDeadline(time.Now().Add(2 * time.Second))
+	_ = tc.Handshake()
+	select {
+	case recType := <-gotHello:
+		if recType != 0x16 {
+			t.Fatalf("expected TLS Handshake record type 0x16, got 0x%02x", recType)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for TLS ClientHello over rwcNetConnAdapter")
 	}
 }

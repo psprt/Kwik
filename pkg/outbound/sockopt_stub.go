@@ -36,6 +36,11 @@ func applySocketOptions(network, address string, c syscall.RawConn) error {
 	return optErr
 }
 
+// NewResolver returns the platform default DNS resolver on non-Linux systems.
+func NewResolver() *net.Resolver {
+	return net.DefaultResolver
+}
+
 // NewDialer returns a net.Dialer applying platform socket protection.
 func NewDialer(timeout time.Duration) *net.Dialer {
 	return &net.Dialer{

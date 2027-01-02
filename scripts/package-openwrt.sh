@@ -5,7 +5,7 @@ set -euo pipefail
 # Usage: ./scripts/package-openwrt.sh <version> <dist_dir> [arch_filter]
 # Compatible with OpenWrt 21.02 (e.g. GL.iNet Brume 3 / ARM64) through OpenWrt 24.x.
 
-VERSION="${1:-1.0.0-beta.1}"
+VERSION="${1:-1.0.0-beta.2}"
 DIST_DIR="${2:-dist-openwrt}"
 ARCH_FILTER="${3:-}"
 

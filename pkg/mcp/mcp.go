@@ -218,7 +218,7 @@ func (s *Server) handleRaw(ctx context.Context, body []byte) *rpcResponse {
 				"protocolVersion": "2024-11-05",
 				"serverInfo": map[string]any{
 					"name":    "kwik-mcp",
-					"version": "1.0.0-beta.1",
+					"version": "1.0.0-beta.2",
 				},
 				"capabilities": map[string]any{
 					"tools": map[string]any{},

@@ -1,9 +1,12 @@
 package engine
 
 import (
+	"context"
 	"fmt"
 	"log"
+	"net"
 	"net/netip"
+	"strings"
 
 	"github.com/psprt/kwik/pkg/config"
 	"github.com/psprt/kwik/pkg/dns"
@@ -94,6 +97,19 @@ func (e *Engine) ensureDNSServer() error {
 		Upstream:       upstream,
 		Servers:        servers,
 		ServerDetours:  serverDetours,
+		DialForDetour: func(detour string) dns.DialContextFunc {
+			return func(ctx context.Context, network, addr string) (net.Conn, error) {
+				rwc, derr := e.dialOutboundTagDepth(ctx, detour, addr, 1)
+				if derr != nil {
+					return nil, derr
+				}
+				if nc, ok := rwc.(net.Conn); ok {
+					return nc, nil
+				}
+				return &rwcNetConnAdapter{ReadWriteCloser: rwc}, nil
+			}
+		},
+		RuleSets:       e.ruleSets,
 		Rules:          rules,
 		FullRules:      fullRules,
 		Hosts:          hosts,
@@ -111,8 +127,8 @@ func (e *Engine) ensureDNSServer() error {
 					return false
 				}
 			}
-			tag := rt.MatchMeta(ruleset.MatchMeta{Host: domain})
-			return tag != "direct" && tag != "block"
+			tag := rt.MatchMeta(ruleset.MatchMeta{Host: domain, OutboundMode: e.OutboundMode()})
+			return !strings.EqualFold(tag, "direct") && !strings.EqualFold(tag, "block")
 		},
 	})
 	if err != nil {
