@@ -33,7 +33,7 @@
   // Optional automatic outbound_mode switching by local subnet or interface
   "subnet_rules": [
     { "cidr": "192.168.8.0/24", "outbound_mode": "rule" },
-    { "cidr": "10.0.0.0/8",     "outbound_mode": "direct" }
+    { "cidr": "10.0.0.0/8", "outbound_mode": "direct" }
   ],
 
   // DNS v3: encrypted/split upstreams with detour, optimistic cache, and AAAA guard
@@ -48,20 +48,20 @@
     "upstream": "udp://223.5.5.5:53",
     "final": "local",
     "servers": [
-      { "tag": "local",  "type": "udp",   "server": "223.5.5.5", "server_port": 53 },
-      { "tag": "remote", "type": "https", "server": "1.1.1.1",   "path": "/dns-query", "detour": "smart-group" },
-      { "tag": "dot",    "type": "tls",   "server": "1.1.1.1",   "server_port": 853,   "detour": "smart-group" }
+      { "tag": "local", "type": "udp", "server": "223.5.5.5", "server_port": 53 },
+      { "tag": "remote", "type": "https", "server": "1.1.1.1", "path": "/dns-query", "detour": "smart-group" },
+      { "tag": "dot", "type": "tls", "server": "1.1.1.1", "server_port": 853, "detour": "smart-group" }
     ],
     "rules": [
       { "domain_suffix": ["local", "lan"], "server": "local" },
-      { "query_type": ["HTTPS", "SVCB"],   "action": "predefined", "rcode": "NOERROR" },
-      { "domain_suffix": "cn",             "server": "local" },
+      { "query_type": ["HTTPS", "SVCB"], "action": "predefined", "rcode": "NOERROR" },
+      { "domain_suffix": "cn", "server": "local" },
       { "domain_suffix": ["github.com", "cloudflare.com"], "server": "remote" }
     ],
     "direct_domains": ["local", "lan"],
     "hosts": {
       "gateway.lan": "192.168.8.1",
-      "nas.lan":     "192.168.8.20"
+      "nas.lan": "192.168.8.20"
     }
   },
 
@@ -112,7 +112,7 @@
   // Modular outbound adapters & intelligent policy groups
   "outbounds": [
     { "tag": "direct", "type": "direct" },
-    { "tag": "block",  "type": "block" },
+    { "tag": "block", "type": "block" },
 
     {
       "tag": "kpp-primary",
@@ -220,7 +220,15 @@
     "desktop": {
       "inbounds": [
         { "tag": "mixed-in", "type": "mixed", "listen": "127.0.0.1:10810" },
-        { "tag": "tun-in", "type": "tun", "interface_name": "kwik0", "inet4_address": "172.24.0.1/30", "mtu": 1500, "auto_route": true, "sniff": true }
+        {
+          "tag": "tun-in",
+          "type": "tun",
+          "interface_name": "kwik0",
+          "inet4_address": "172.24.0.1/30",
+          "mtu": 1500,
+          "auto_route": true,
+          "sniff": true
+        }
       ]
     },
     "sandbox": {

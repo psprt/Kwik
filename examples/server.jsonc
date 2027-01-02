@@ -7,10 +7,10 @@
     {
       "tag": "kpp-server",
       "type": "kpp",
-      "transport": "dual",      // Listens on TCP (REALITY/TLS) + UDP (QUIC/H3) simultaneously
+      "transport": "dual", // Listens on TCP (REALITY/TLS) + UDP (QUIC/H3) simultaneously
       "listen": "0.0.0.0:443",
       "psk": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
-      "auto_tls": true,         // Used for QUIC/dev; set tls_cert & tls_key for production cert
+      "auto_tls": true, // Used for QUIC/dev; set tls_cert & tls_key for production cert
       "fallback": "127.0.0.1:8080",
       "reality": {
         "enabled": true,
