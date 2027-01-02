@@ -11,7 +11,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/psprt/kwik/pkg/inbound"
@@ -126,16 +125,6 @@ func (d *chanDevice) recvFromStack(timeout time.Duration) ([]byte, error) {
 func (d *chanDevice) Close() error {
 	d.once.Do(func() { close(d.closed) })
 	return nil
-}
-
-func getCPUTimeMS() float64 {
-	var ru syscall.Rusage
-	if err := syscall.Getrusage(syscall.RUSAGE_SELF, &ru); err != nil {
-		return 0
-	}
-	user := float64(ru.Utime.Sec)*1000 + float64(ru.Utime.Usec)/1000
-	sys := float64(ru.Stime.Sec)*1000 + float64(ru.Stime.Usec)/1000
-	return user + sys
 }
 
 func getRSSKiB() uint64 {

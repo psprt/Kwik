@@ -4,14 +4,38 @@ package tun
 
 import (
 	"fmt"
-	"net/netip"
 	"os/exec"
 	"strconv"
 	"strings"
+	"sync"
 	"unsafe"
 
 	"golang.org/x/sys/unix"
 )
+
+var activeDarwinRouteCleanups sync.Map // map[string][][]string
+
+type darwinTUN struct {
+	PacketDevice
+}
+
+func (d *darwinTUN) Close() error {
+	TeardownDarwinRoutes(d.Name())
+	return d.PacketDevice.Close()
+}
+
+// TeardownDarwinRoutes removes any split-default IPv4/IPv6 routes recorded by
+// ConfigureInterfaceWithOptions for the given utun interface.
+func TeardownDarwinRoutes(name string) {
+	v, ok := activeDarwinRouteCleanups.LoadAndDelete(name)
+	if !ok {
+		return
+	}
+	cmds, _ := v.([][]string)
+	for i := len(cmds) - 1; i >= 0; i-- {
+		_ = exec.Command(cmds[i][0], cmds[i][1:]...).Run()
+	}
+}
 
 const (
 	utunControlName = "com.apple.net.utun_control"
@@ -91,67 +115,22 @@ func OpenTUN(name string, mtu int) (PacketDevice, error) {
 		_ = unix.Close(fd)
 		return nil, fmt.Errorf("tun: set nonblock on %s: %w", ifName, err)
 	}
-	return OpenFromFD(fd, ifName, mtu, true)
-}
-
-func ipv4MaskFromBitsDarwin(bits int) string {
-	var mask uint32
-	if bits > 0 {
-		if bits >= 32 {
-			mask = 0xffffffff
-		} else {
-			mask = ^uint32(0) << (32 - bits)
-		}
+	dev, err := OpenFromFD(fd, ifName, mtu, true)
+	if err != nil {
+		return nil, err
 	}
-	return fmt.Sprintf("%d.%d.%d.%d", byte(mask>>24), byte(mask>>16), byte(mask>>8), byte(mask))
+	return &darwinTUN{PacketDevice: dev}, nil
 }
 
 // ConfigureInterface configures the IPv4 point-to-point address, MTU, and optional split-default routes on macOS.
 // Requires root privileges.
 func ConfigureInterface(name, cidr string, mtu int, autoRoute bool) error {
-	if mtu <= 0 {
-		mtu = 1500
-	}
-	pfx, err := netip.ParsePrefix(cidr)
-	if err != nil {
-		return fmt.Errorf("tun: invalid inet4_address %q: %w", cidr, err)
-	}
-	addr := pfx.Addr()
-	if !addr.Is4() {
-		return fmt.Errorf("tun: macOS ConfigureInterface currently supports IPv4 CIDR, got %q", cidr)
-	}
-	peer := addr.Next()
-	if !peer.IsValid() || !pfx.Contains(peer) {
-		peer = addr
-	}
-
-	mask := ipv4MaskFromBitsDarwin(pfx.Bits())
-	cmds := [][]string{
-		{"ifconfig", name, "inet", addr.String(), peer.String(), "netmask", mask, "mtu", strconv.Itoa(mtu), "up"},
-	}
-	if autoRoute {
-		// Split default route into two /1 routes to avoid overwriting the host's default route.
-		cmds = append(cmds,
-			[]string{"route", "-n", "add", "-net", "0.0.0.0/1", "-interface", name},
-			[]string{"route", "-n", "add", "-net", "128.0.0.0/1", "-interface", name},
-		)
-	}
-	for _, args := range cmds {
-		cmd := exec.Command(args[0], args[1:]...)
-		if out, err := cmd.CombinedOutput(); err != nil {
-			// If route already exists on reconnect, replace it cleanly.
-			if args[0] == "route" && strings.Contains(string(out), "File exists") {
-				delArgs := append([]string{"route", "-n", "delete"}, args[3:]...)
-				_ = exec.Command(delArgs[0], delArgs[1:]...).Run()
-				if out2, err2 := exec.Command(args[0], args[1:]...).CombinedOutput(); err2 != nil {
-					return fmt.Errorf("%v failed: %w (%s)", args, err2, string(out2))
-				}
-				continue
-			}
-			return fmt.Errorf("%v failed: %w (%s)", args, err, string(out))
-		}
-	}
-	return nil
+	return ConfigureInterfaceWithOptions(RouteOptions{
+		Name:      name,
+		CIDR:      cidr,
+		MTU:       mtu,
+		AutoRoute: autoRoute,
+	})
 }
 
 // OpenTUNWithOptions opens a macOS utun device (Linux-only options ignored).
@@ -159,9 +138,38 @@ func OpenTUNWithOptions(opts TUNOptions) (PacketDevice, error) {
 	return OpenTUN(opts.Name, opts.MTU)
 }
 
-// ConfigureInterfaceWithOptions configures a macOS utun interface (Linux-only options ignored).
+// ConfigureInterfaceWithOptions configures a macOS utun interface with optional
+// dual-stack IPv4/IPv6 addressing and split-default routes, tracking cleanups.
 func ConfigureInterfaceWithOptions(opts RouteOptions) error {
-	return ConfigureInterface(opts.Name, opts.CIDR, opts.MTU, opts.AutoRoute)
+	cmds, cleanups, err := buildDarwinRouteCommands(opts)
+	if err != nil {
+		return err
+	}
+	TeardownDarwinRoutes(opts.Name)
+	for _, args := range cmds {
+		cmd := exec.Command(args[0], args[1:]...)
+		if out, cerr := cmd.CombinedOutput(); cerr != nil {
+			if args[0] == "route" && strings.Contains(string(out), "File exists") {
+				delArgs := append([]string{"route", "-n", "delete"}, args[3:]...)
+				_ = exec.Command(delArgs[0], delArgs[1:]...).Run()
+				if out2, err2 := exec.Command(args[0], args[1:]...).CombinedOutput(); err2 != nil {
+					for i := len(cleanups) - 1; i >= 0; i-- {
+						_ = exec.Command(cleanups[i][0], cleanups[i][1:]...).Run()
+					}
+					return fmt.Errorf("%v failed: %w (%s)", args, err2, string(out2))
+				}
+				continue
+			}
+			for i := len(cleanups) - 1; i >= 0; i-- {
+				_ = exec.Command(cleanups[i][0], cleanups[i][1:]...).Run()
+			}
+			return fmt.Errorf("%v failed: %w (%s)", args, cerr, string(out))
+		}
+	}
+	if len(cleanups) > 0 {
+		activeDarwinRouteCleanups.Store(opts.Name, cleanups)
+	}
+	return nil
 }
 
 // OpenLinuxTUN returns an error on macOS (kept for callers referencing the legacy name).

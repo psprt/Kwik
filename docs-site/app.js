@@ -15,7 +15,7 @@ const UI_TEXT = {
     copy: '复制',
     copied: '已复制',
     noMatch: '无匹配条目',
-    footLeft: '<strong>Kwik</strong> · v0.7.0-alpha.1 · Technical Reference Manual',
+    footLeft: '<strong>Kwik</strong> · v1.0.0 · Technical Reference Manual',
     footRight: 'MIT License · Pre-release 0.x',
     switchTo: 'EN'
   },
@@ -26,7 +26,7 @@ const UI_TEXT = {
     copy: 'Copy',
     copied: 'Copied',
     noMatch: 'No matching entries',
-    footLeft: '<strong>Kwik</strong> · v0.7.0-alpha.1 · Technical Reference Manual',
+    footLeft: '<strong>Kwik</strong> · v1.0.0 · Technical Reference Manual',
     footRight: 'MIT License · Pre-release 0.x',
     switchTo: '中文'
   }
@@ -93,7 +93,7 @@ const HERO_SVG = `
   <circle cx="20" cy="22" r="3" fill="var(--line-strong)"/>
   <circle cx="31" cy="22" r="3" fill="var(--line-strong)"/>
   <circle cx="42" cy="22" r="3" fill="var(--line-strong)"/>
-  <text x="56" y="25.5" font-family="ui-monospace,Consolas,monospace" font-size="9.5" fill="var(--muted)">kwik v0.7.0-alpha.1 · data / control plane</text>
+  <text x="56" y="25.5" font-family="ui-monospace,Consolas,monospace" font-size="9.5" fill="var(--muted)">kwik v1.0.0 · data / control plane</text>
 
   <rect x="18" y="56" width="90" height="30" rx="7" fill="var(--surface)" stroke="var(--line)"/>
   <text x="63" y="74.5" text-anchor="middle" font-family="ui-monospace,Consolas,monospace" font-size="8.2" font-weight="600" fill="var(--ink)">mixed :10810</text>
@@ -128,12 +128,12 @@ function getPages(lang) {
       isHome: true,
       title: zh ? '概览与架构' : 'Overview & Architecture',
       lead: zh
-        ? 'Kwik v0.7.0-alpha.1 技术参考手册：基于纯 Go（CGO_ENABLED=0）的自托管网络工作台、可观测性与 MITM 检查网关、AI Agent 出口沙箱与 KTP/1 远程访问内核。'
-        : 'Kwik v0.7.0-alpha.1 technical reference manual: pure-Go (CGO_ENABLED=0) self-hosted network workbench, observability & MITM inspection gateway, AI agent egress sandbox, and KTP/1 remote access kernel.',
+        ? 'Kwik v1.0.0 技术参考手册：基于纯 Go（CGO_ENABLED=0）的自托管网络工作台、可观测性与 MITM 检查网关、AI Agent 出口沙箱与 KTP/1 远程访问内核。'
+        : 'Kwik v1.0.0 technical reference manual: pure-Go (CGO_ENABLED=0) self-hosted network workbench, observability & MITM inspection gateway, AI agent egress sandbox, and KTP/1 remote access kernel.',
       html: `
         <div class="hero-card">
           <div>
-            <div class="hero-eyebrow">REFERENCE MANUAL · V0.7.0-ALPHA.1</div>
+            <div class="hero-eyebrow">REFERENCE MANUAL · V1.0.0 GA</div>
             <div class="hero-title-row">
               <img src="icon.svg" alt="Kwik logo" width="38" height="38" style="border-radius:10px;display:block;box-shadow:0 2px 8px rgba(0,0,0,0.16);" />
               <h1>Kwik</h1>
@@ -178,7 +178,17 @@ function getPages(lang) {
             <tr><td><code>dns</code> Fake-IP</td><td><code>198.18.0.0/15</code> · <code>fc00::/18</code></td><td><code>dns.fakeip_cidr</code> / <code>dns.fakeip6_cidr</code></td><td>${zh ? '双栈虚拟 IPv4 (RFC 2544) 与 IPv6 (ULA) 分配池' : 'Dual-stack synthetic IPv4 (RFC 2544) &amp; IPv6 (ULA) pools'}</td></tr>
           </tbody>
         </table></div>
-        <div class="callout"><strong>${zh ? '版本说明：' : 'Versioning: '}</strong>${zh ? '当前处于 <code>0.x</code> 预发布阶段（Alpha → Beta）。在 <code>1.0.0</code> 前，配置字段与 HTTP/MCP 响应结构可能随次版本调整，请以对应 Release Tag 文档为准。' : 'Currently in <code>0.x</code> pre-release (Alpha → Beta). Schema fields and HTTP/MCP payloads may evolve before <code>1.0.0</code>; refer to the matching release tag.'}</div>
+        <div class="callout"><strong>${zh ? 'v1.0.0 正式版说明：' : 'v1.0.0 GA Status: '}</strong>${zh ? 'Linux（5 架构）与 OpenWrt 21.02–24.x（7 架构）已通过真实路由器（MT7987 ARM64）双栈 TUN、<code>REDIRECT/TPROXY</code> 透明接管、7.1 万+ <code>.srs</code> 分流与多协议实机验证；macOS / Windows CLI 同步发布（<code>mixed</code> 与全协议共享同一跨平台内核，<code>utun</code>/Wintun 双栈 <code>inet6_address</code> 代码已补齐，待真机终验）。' : 'Linux (5-arch) and OpenWrt 21.02–24.x (7-arch) are real-hardware verified on MT7987 ARM64 (dual-stack TUN, <code>REDIRECT/TPROXY</code>, 71k+ <code>.srs</code> rules, multi-protocol). macOS &amp; Windows CLI ship alongside (shared core + code-complete <code>utun</code>/Wintun dual-stack <code>inet6_address</code> pending live host check).'}</div>
+
+        <h2>${zh ? '实测性能与资源基准（kwik bench）' : 'Hardware Benchmark &amp; Footprint (kwik bench)'}</h2>
+        <div class="table-card"><table>
+          <thead><tr><th>${zh ? '平台' : 'Platform'}</th><th><code>tcp-splice</code> ${zh ? '零拷贝' : 'Zero-Copy'}</th><th><code>tun-userspace</code></th><th>${zh ? '全功能常驻 RSS' : 'Active RSS'}</th></tr></thead>
+          <tbody>
+            <tr><td><strong>Linux x86_64</strong> (<code>go1.24.13</code>)</td><td><code>3448 MiB/s</code> (<code>28.9 Gbps</code>) · <code>p50=0.022ms</code></td><td><code>324 MiB/s</code> (<code>2.72 Gbps</code>) · <code>p50=0.008ms</code></td><td><code>13.5–17.9 MiB</code></td></tr>
+            <tr><td><strong>OpenWrt 21 · MT7987 ARM64</strong></td><td><code>653 MiB/s</code> (<code>5.48 Gbps</code>) · <code>p50=0.111ms</code></td><td><code>116 MiB/s</code> (<code>0.97 Gbps</code>) · <code>p50=0.031ms</code></td><td><code>13.2 MiB</code> (<code>low_memory</code>) / <code>18.5 MiB</code><sup>*</sup></td></tr>
+          </tbody>
+        </table></div>
+        <p style="font-size:12.5px;color:var(--muted);margin-top:-6px;">${zh ? '<sup>*</sup> MT7987 内存数据同时加载 6 份真实二进制 <code>.srs</code>（<code>71,767</code> 域名 + <code>6,211</code> IP 段）、10 个 TUIC v5 节点、Control API、Agent Sandbox 与内嵌 Kwikr。' : '<sup>*</sup> MT7987 RSS measured with 6 real binary <code>.srs</code> rule-sets (<code>71,767</code> domains + <code>6,211</code> IP ranges), 10 TUIC v5 outbounds, Control API, Agent Sandbox, and embedded Kwikr loaded.'}</p>
       `
     },
     install: {
@@ -187,18 +197,17 @@ function getPages(lang) {
         ? '命令行核心、桌面 GUI 与 Android APK 独立分发，所有二进制均附带 SHA-256 校验清单。'
         : 'CLI core binaries, Desktop GUI bundles, and the Android APK ship as distinct release assets verified by SHA-256 checksums.',
       html: `
-        <h2>${zh ? '发布产物（v0.7.0-alpha.1）' : 'Release Assets (v0.7.0-alpha.1)'}</h2>
+        <h2>${zh ? '发布产物（v1.0.0 GA — 全平台 CLI 与 OpenWrt，不含 GUI）' : 'Release Assets (v1.0.0 GA — CLI &amp; OpenWrt, No GUI)'}</h2>
         <div class="table-card"><table>
           <thead><tr><th>${zh ? '分类' : 'Track'}</th><th>${zh ? '文件名' : 'Assets'}</th><th>${zh ? '规格说明' : 'Details'}</th></tr></thead>
           <tbody>
-            <tr><td><strong>Core CLI</strong></td><td><code>kwik-{linux,darwin,windows}-{amd64,arm64}[.exe]</code></td><td>${zh ? '无 GUI，<code>CGO_ENABLED=0</code> 静态构建（6 平台，含 <code>windows/arm64</code>，约 10–11 MiB）' : 'Headless static <code>CGO_ENABLED=0</code> builds (6 targets incl. <code>windows/arm64</code>, ~10–11 MiB)'}</td></tr>
-            <tr><td><strong>Desktop GUI</strong></td><td><code>kwik-desktop-{linux,darwin,windows}-{amd64,arm64}[.exe]</code></td><td>${zh ? '内嵌双语控制面板与在线 JSONC 配置编辑器（6 平台，含 <code>windows/arm64</code>）' : 'Embeds bilingual control board and live JSONC editor (6 targets incl. <code>windows/arm64</code>)'}</td></tr>
-            <tr><td><strong>Android</strong></td><td><code>kwik-android-{arm64-v8a,armeabi-v7a,x86_64}.apk</code> · <code>libkwik.aar</code></td><td>${zh ? '按 ABI 分包发布的签名 <code>VpnService</code> APK（不含 universal 包），以及独立 <code>gomobile</code> 归档' : 'Signed ABI-split <code>VpnService</code> APKs (no universal bundle) and standalone <code>gomobile</code> AAR'}</td></tr>
-            <tr><td><strong>OpenWrt</strong></td><td><code>kwik-openwrt-{arm64,armv7,amd64,386,mipsle-softfloat,mips-softfloat,riscv64}.{ipk,tar.gz}</code></td><td>${zh ? '适配 OpenWrt 21.02–24.x（含 ARM64 路由器），内置 <code>procd</code> 自启动、<code>kwik-ram.sh</code> 与 <code>SIGHUP</code> 热重载脚本' : 'OpenWrt 21.02–24.x packages (incl. ARM64 routers) with <code>procd</code> init script, <code>kwik-ram.sh</code>, and <code>SIGHUP</code> reload'}</td></tr>
-            <tr><td><strong>Mobile / macOS Source</strong></td><td><code>kwik-mobile-macos-src.tar.gz</code></td><td>${zh ? 'Android Gradle 工程与 macOS SwiftUI 菜单栏伴侣源码' : 'Android Gradle project and macOS SwiftUI menu-bar companion source'}</td></tr>
+            <tr><td><strong>Core CLI (Linux)</strong></td><td><code>kwik-linux-{amd64,arm64,armv7,386,riscv64}</code></td><td>${zh ? '无 GUI，<code>CGO_ENABLED=0</code> 静态构建（5 架构，实机全量验证）' : 'Headless static <code>CGO_ENABLED=0</code> builds (5 arches, hardware-verified)'}</td></tr>
+            <tr><td><strong>Core CLI (macOS / Win)</strong></td><td><code>kwik-{darwin,windows}-{amd64,arm64}[.exe]</code></td><td>${zh ? '无 GUI，<code>CGO_ENABLED=0</code> 静态构建（4 架构，含 <code>windows/arm64</code>）' : 'Headless static <code>CGO_ENABLED=0</code> builds (4 arches incl. <code>windows/arm64</code>)'}</td></tr>
+            <tr><td><strong>OpenWrt</strong></td><td><code>kwik-openwrt-{arm64,armv7,amd64,386,mipsle-softfloat,mips-softfloat,riscv64}.{ipk,tar.gz}</code></td><td>${zh ? '适配 OpenWrt 21.02–24.x（7 架构），内置 <code>procd</code> 自启动、<code>/usr/bin/kwik-ram.sh</code> 与 <code>SIGHUP</code> 热重载脚本' : 'OpenWrt 21.02–24.x packages (7 arches) with <code>procd</code> init script, <code>/usr/bin/kwik-ram.sh</code>, and <code>SIGHUP</code> reload'}</td></tr>
             <tr><td><strong>Checksums</strong></td><td><code>SHA256SUMS.txt</code></td><td>${zh ? '全量发布产物 SHA-256 摘要' : 'SHA-256 digests for all release artifacts'}</td></tr>
           </tbody>
         </table></div>
+        <div class="callout"><strong>${zh ? 'GUI 说明：' : 'GUI Note: '}</strong>${zh ? '<code>clients/desktop</code>、<code>clients/android</code> 与 <code>clients/macos-menubar</code> 仍处于预览迭代阶段，不包含在 <code>v1.0.0</code> 正式发布包中（可在仓库 Actions 中勾选 <code>include_gui=true</code> 手动构建）。' : '<code>clients/desktop</code>, <code>clients/android</code>, and <code>clients/macos-menubar</code> remain preview tracks excluded from <code>v1.0.0</code> (trigger manually via <code>include_gui=true</code> in Actions).'}</div>
         ${code('bash', 'sha256sum -c SHA256SUMS.txt --ignore-missing\ninstall -m 0755 kwik-linux-amd64 /usr/local/bin/kwik\nkwik version\n\n# OpenWrt 21+ (e.g. ARM64 router)\nopkg install kwik-openwrt-arm64.ipk\nkwik check -c /etc/kwik/config.jsonc --profile openwrt\n/etc/init.d/kwik start')}
 
         <h2>${zh ? 'OpenWrt 零闪存磨损内存运行' : 'OpenWrt Zero-Flash-Wear RAM Mode'}</h2>
@@ -335,6 +344,7 @@ function getPages(lang) {
         ${fieldTable([
           ['interface_name', 'string', OPT('"kwik0"'), zh ? '虚拟网卡名称。' : 'TUN interface name.'],
           ['inet4_address', 'string', OPT('"172.24.0.1/30"'), zh ? '网卡 IPv4 CIDR 地址。' : 'Interface IPv4 CIDR.'],
+          ['inet6_address', 'string', OPT('—'), zh ? '可选网卡 IPv6 CIDR（如 <code>"fdfe:dcba:9876::1/126"</code>），Linux/macOS/Windows 全支持自动配置与退出零残留清理。' : 'Optional interface IPv6 CIDR (e.g. <code>"fdfe:dcba:9876::1/126"</code>) with automatic dual-stack setup &amp; zero-residue teardown across Linux, macOS, and Windows.'],
           ['mtu', 'int', OPT('1500'), zh ? '有效范围 <code>0..65535</code>（<code>0</code> 使用默认 1500）。' : 'Range <code>0..65535</code> (<code>0</code> defaults to 1500).'],
           ['auto_route', 'bool', OPT('false'), zh ? '自动配置分流默认路由（指定 <code>route_table</code> / <code>routing_mark</code> 时走策略路由表排除，否则走 <code>/1</code>）。' : 'Install policy-routing table exclusion when <code>route_table</code>/<code>routing_mark</code> is set, else split <code>/1</code> routes.'],
           ['vnet_hdr', 'bool', OPT('false'), zh ? 'Linux 可选 <code>IFF_VNET_HDR</code> 帧头（内核不支持时自动回退标准 L3 TUN）。' : 'Optional Linux <code>IFF_VNET_HDR</code> framing (auto-fallback if unsupported).'],
@@ -349,10 +359,11 @@ function getPages(lang) {
         <div class="spec-section-meta">pkg/inbound · pkg/fw · splice(2) · SO_MARK · nftables (OpenWrt 22+) · iptables (OpenWrt 21)</div>
         ${fieldTable([
           ['network', 'string', OPT('"both"'), zh ? '<code>"tcp"</code>、<code>"udp"</code> 或 <code>"both"</code>（<code>redirect</code> 为 TCP，<code>tproxy</code> 支持 TCP/UDP）。' : '<code>"tcp"</code>, <code>"udp"</code>, or <code>"both"</code>.'],
-          ['auto_firewall', 'string', OPT('"auto"'), zh ? '<code>"auto"</code>（现代 Linux/OpenWrt 22+ 走 <code>nftables</code>，OpenWrt 21 自动降级 <code>iptables</code>）、<code>"nftables"</code>、<code>"iptables"</code> 或 <code>"none"</code>；退出时自动清理规则。' : '<code>"auto"</code> (<code>nftables</code> on OpenWrt 22+, <code>iptables</code> fallback on OpenWrt 21), <code>"nftables"</code>, <code>"iptables"</code>, or <code>"none"</code>; cleaned up on shutdown.'],
+          ['auto_firewall', 'string', OPT('"auto"'), zh ? '<code>"auto"</code>（OpenWrt 22+ 走 <code>nftables</code>，OpenWrt 21 自动检测失败并无缝回退至双栈 <code>iptables</code>+<code>ip6tables</code>）、<code>"nftables"</code>、<code>"iptables"</code> 或 <code>"none"</code>；退出时连同策略路由一并清理。' : '<code>"auto"</code> (<code>nftables</code> on OpenWrt 22+, automatic dual-stack <code>iptables</code>+<code>ip6tables</code> fallback on OpenWrt 21), <code>"nftables"</code>, <code>"iptables"</code>, or <code>"none"</code>; cleaned up with policy routes on shutdown.'],
+          ['sniff', 'bool', OPT('false'), zh ? '启用透明 TCP 连接 HTTP <code>Host</code> / TLS <code>SNI</code> 嗅探（使域名规则集在 <code>redirect</code> / <code>tproxy</code> 下精准生效）。' : 'Enable HTTP <code>Host</code> / TLS <code>SNI</code> peeking on transparent TCP connections so domain rule-sets work accurately in <code>redirect</code> / <code>tproxy</code>.'],
           ['enable_ipv6', 'bool', OPT('true'), zh ? '双栈 IPv6 透明防火墙（<code>nftables</code> 与 OpenWrt 21 <code>ip6tables</code>），显式放行源/目的 <code>fe80::/10</code> 链路本地流量避免 IPv6 Passthrough 掉包。' : 'Dual-stack IPv6 firewall excluding source/dest <code>fe80::/10</code> link-local traffic for safe IPv6 Passthrough.'],
           ['tproxy_mark', 'uint32', OPT('1'), zh ? 'TPROXY 策略路由标记（配合 <code>route_table</code> 默认 100）。' : 'TPROXY fwmark for policy routing (default table 100).'],
-          ['route.routing_mark', 'uint32', OPT('0'), zh ? '应用到 Kwik 自身出站 socket 的 Linux <code>SO_MARK</code>，避免回环。' : 'Linux <code>SO_MARK</code> applied to outbound sockets to prevent routing loops.']
+          ['route.routing_mark', 'uint32', OPT('0'), zh ? '应用到 Kwik 自身 TCP/QUIC/UDP 全链路出站 socket 的 Linux <code>SO_MARK</code>，避免 TUN/TPROXY/REDIRECT 回环。' : 'Linux <code>SO_MARK</code> applied to all TCP/QUIC/UDP outbound sockets to prevent TUN/TPROXY/REDIRECT routing loops.']
         ], lang)}
         ${code('jsonc', '{\n  "inbounds": [\n    { "tag": "tp-in", "type": "tproxy", "listen": "0.0.0.0:10813", "network": "both", "auto_firewall": "auto", "tproxy_mark": 1, "route_table": 100 }\n  ],\n  "route": { "outbound_mode": "rule", "outbound_modes": ["home-lab"], "routing_mark": 255, "rules": [], "final": "direct" }\n}')}
 
@@ -370,7 +381,7 @@ function getPages(lang) {
         ${fieldTable([
           ['enabled', 'bool', OPT('false'), zh ? '启用隔离 mixed 代理。' : 'Enable sandbox listener.'],
           ['listen', 'string', OPT('"127.0.0.1:10815"'), zh ? '监听地址。' : 'Listen address.'],
-          ['block_private', 'bool', OPT('true'), zh ? '解析目标 DNS 并拒绝 loopback、RFC1918、CGNAT、link-local 与云元数据 IP（<code>100.100.100.200</code>）。' : 'DNS-resolve and deny loopback, RFC1918, CGNAT, link-local, and metadata IPs.'],
+          ['block_private', 'bool', OPT('true'), zh ? '解析目标 DNS 并拒绝 loopback、RFC1918、CGNAT、link-local 与云元数据 IP（拦截返回 HTTP <code>403 Forbidden</code> / SOCKS5 <code>0x02</code>）。' : 'DNS-resolve and deny loopback, RFC1918, CGNAT, link-local, and metadata IPs (returns HTTP <code>403 Forbidden</code> / SOCKS5 <code>0x02</code>).'],
           ['allowed_domains', 'string[]', OPT('[]'), zh ? '可选域名后缀白名单。' : 'Optional domain suffix allowlist.'],
           ['allowed_presets', 'string[]', OPT('[]'), zh ? '内置预设白名单（见 <a href="#nlrule">预设表</a>）。' : 'Preset allowlist (see <a href="#nlrule">Presets</a>).'],
           ['outbound', 'string', OPT('route.final'), zh ? '放行流量转发目标出站 tag。' : 'Target outbound tag for allowed traffic.'],
@@ -570,7 +581,7 @@ function getPages(lang) {
           <tbody>
             <tr><td><code>run</code></td><td><code>-c &lt;config.jsonc&gt; [--profile name] [--set k=v]</code></td><td>${zh ? '启动内核，支持多端覆写与 <code>SIGHUP</code> 零断流热重载。' : 'Start engine with profile/override flags and <code>SIGHUP</code> reload.'}</td></tr>
             <tr><td><code>check</code></td><td><code>-c &lt;config.jsonc&gt; [--profile name] [--set k=v]</code></td><td>${zh ? '校验 JSONC 语法、引用完整性与 CIDR/IP 字段。' : 'Validate JSONC syntax, tag references, and CIDRs/IPs.'}</td></tr>
-            <tr><td><code>fmt</code></td><td><code>[-w] [-check] &lt;file.jsonc&gt;</code></td><td>${zh ? '保留行/块注释的 JSONC 格式化器。' : 'Comment-preserving JSONC formatter.'}</td></tr>
+            <tr><td><code>fmt</code></td><td><code>[-w] [-check] &lt;file.jsonc&gt; [...]</code></td><td>${zh ? '保留行/块注释与短行内对象的多文件 JSONC 格式化器。' : 'Multi-file comment- &amp; inline-preserving JSONC formatter.'}</td></tr>
             <tr><td><code>ca</code></td><td><code>-out &lt;dir&gt;</code></td><td>${zh ? '生成用于本地 MITM 检查的自签名根 CA 证书与私钥。' : 'Generate local CA certificate and key for MITM inspection.'}</td></tr>
             <tr><td><code>doctor</code></td><td><code>[-api url] [-secret tok] [-system] [-json] [host[:port]]</code></td><td>${zh ? '单域名诊断（路由/DNS/沙箱/拨号）或 <code>-system</code> 全机健康巡检与一键修复建议。' : 'Domain diagnosis (route/DNS/sandbox/dial) or <code>-system</code> full health audit with fix recommendations.'}</td></tr>
             <tr><td><code>ctl</code></td><td><code>[-api url] [-secret tok] [-json] &lt;action&gt;</code></td><td><code>status | mode | groups | conns [-outbound t] [-host s] [-network tcp|udp] | trace &lt;id&gt; [-follow] | mitm rules [list|add|del] | dlp [stats|events] | llm [stats|calls] | sandbox [audit|grants|grant|approvals|decide] | cassette [status|record|replay|stop] | evolve [-apply] &lt;intent&gt; | subscriptions [status|refresh [tag]] | cache [status|flush [fakeip|all]] | ebpf [status] | bench [run|history] | captures | kill &lt;id|all&gt; | logs | reload | select &lt;g&gt; &lt;m&gt; | gateway [on|off] | flush-fakeip | doctor [host] | metrics | probe [ob]</code></td></tr>
@@ -633,7 +644,7 @@ function getPages(lang) {
             <tr><td><span class="method-badge">GET / POST</span></td><td><code>/mitm/status</code> · <code>/mitm/ca.crt</code> · <code>/mitm/captures</code> · <code>/mitm/toggle</code></td><td>—</td><td>${zh ? 'MITM 状态、下载 CA、查询抓包与运行期开关。' : 'MITM status, CA download, captures, and runtime toggle.'}</td></tr>
             <tr><td><span class="method-badge post">GET / POST / DELETE</span></td><td><code>/mitm/rules</code></td><td><code>Rule</code> / <code>?name=</code></td><td>${zh ? '运行时热增删改查 MITM 重写规则。' : 'Live CRUD for MITM rewrite rules.'}</td></tr>
             <tr><td><span class="method-badge">GET</span></td><td><code>/ebpf/status</code> · <code>/firewall/status</code></td><td>—</td><td>${zh ? 'Linux eBPF BTF 快路径探测与透明防火墙后端状态。' : 'Linux eBPF probe and active firewall backend status.'}</td></tr>
-            <tr><td><span class="method-badge">GET / PUT</span></td><td><code>/ui/</code> · <code>/version</code> · <code>/rules</code> · <code>/proxies</code> · <code>/proxies/{name}</code> · <code>/proxies/{name}/delay</code> · <code>/group/{name}/delay</code> · <code>/dns/query</code> · <code>/cache/fakeip/flush</code></td><td>Controller</td><td>${zh ? '内置同源 <code>Kwik Board</code> 与标准 External Controller 接口。' : 'Embedded same-origin <code>Kwik Board</code> and standard External Controller endpoints.'}</td></tr>
+            <tr><td><span class="method-badge">GET / PUT</span></td><td><code>/ui/</code> · <code>/version</code> · <code>/rules</code> · <code>/proxies</code> · <code>/proxies/{name}</code> · <code>/proxies/{name}/delay</code> · <code>/group/{name}/delay</code> · <code>/dns/query</code> · <code>/cache/fakeip/flush</code></td><td>Controller</td><td>${zh ? '内置同源 <code>Kwik Board</code>（<code>GET/HEAD /ui/</code> 豁免 <code>api_secret</code> 以便直接打开登录页，所有 API 仍强制鉴权）与标准 External Controller 接口。' : 'Embedded same-origin <code>Kwik Board</code> (<code>GET/HEAD /ui/</code> exempt from <code>api_secret</code>; all API endpoints stay auth-protected) and standard External Controller endpoints.'}</td></tr>
             <tr><td><span class="method-badge post">POST</span></td><td><code>/mcp</code> · <code>/ktp-mcp</code></td><td>JSON-RPC 2.0</td><td>${zh ? 'Streamable HTTP MCP 入口及 KTP 联邦端点（<code>/ktp-mcp</code> 需 <code>auth_token</code> 或 <code>mcp</code> Grant）。' : 'Streamable HTTP MCP endpoint and KTP federation route (<code>/ktp-mcp</code> requires <code>auth_token</code> or <code>mcp</code> Grant).'}</td></tr>
           </tbody>
         </table></div>
@@ -789,7 +800,7 @@ function renderRail() {
   }
   const mob = document.createElement('div');
   mob.className = 'rail-mobile-links';
-  mob.innerHTML = `<span class="pill-ver" style="display:inline-flex;">v0.7.0-alpha.1</span><a class="nav-pill" href="https://github.com/psprt/Kwik" target="_blank" rel="noopener noreferrer">GitHub</a><a class="nav-pill subtle" style="display:inline-flex;" href="https://github.com/psprt/Kwik/releases" target="_blank" rel="noopener noreferrer">Releases</a>`;
+  mob.innerHTML = `<span class="pill-ver" style="display:inline-flex;">v1.0.0</span><a class="nav-pill" href="https://github.com/psprt/Kwik" target="_blank" rel="noopener noreferrer">GitHub</a><a class="nav-pill subtle" style="display:inline-flex;" href="https://github.com/psprt/Kwik/releases" target="_blank" rel="noopener noreferrer">Releases</a>`;
   rail.appendChild(mob);
 }
 

@@ -473,6 +473,7 @@
         },
         "interface_name": { "type": "string", "default": "kwik0" },
         "inet4_address": { "type": "string", "default": "172.24.0.1/30" },
+        "inet6_address": { "type": "string", "description": "Optional IPv6 TUN address CIDR (e.g. fdfe:dcba:9876::1/126) for dual-stack auto_route across Linux, macOS, and Windows." },
         "mtu": { "type": "integer", "minimum": 0, "maximum": 65535, "default": 1500 },
         "auto_route": { "type": "boolean" },
         "strict_route": { "type": "boolean" },

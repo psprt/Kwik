@@ -35,16 +35,18 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
         run: |
           mkdir -p dist
-          # 1. Core CLI binaries (headless, static CGO_ENABLED=0)
-          for target in "linux amd64" "linux arm64" "linux arm 7" "linux 386" "linux riscv64"; do
+          # 1. Core CLI binaries (headless, static CGO_ENABLED=0: Linux 5-arch + macOS 2-arch + Windows 2-arch)
+          for target in "linux amd64" "linux arm64" "linux arm 7" "linux 386" "linux riscv64" "darwin amd64" "darwin arm64" "windows amd64" "windows arm64"; do
             set -- $target
             goos="$1"; goarch="$2"; goarm="${3:-}"
+            ext=""
+            if [ "$goos" = "windows" ]; then ext=".exe"; fi
             label="${goos}-${goarch}"
             if [ -n "$goarm" ]; then label="${goos}-armv${goarm}"; fi
             (
               export GOOS="$goos" GOARCH="$goarch" CGO_ENABLED=0
               if [ -n "$goarm" ]; then export GOARM="$goarm"; else unset GOARM || true; fi
-              go build -trimpath -ldflags="-s -w" -o "dist/kwik-${label}" ./cmd/kwik
+              go build -trimpath -ldflags="-s -w" -o "dist/kwik-${label}${ext}" ./cmd/kwik
             )
           done
 

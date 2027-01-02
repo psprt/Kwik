@@ -6,14 +6,27 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/netip"
 	"os/exec"
-	"strconv"
 	"sync"
 	"sync/atomic"
 	"syscall"
 	"unsafe"
 )
+
+var activeWindowsRouteCleanups sync.Map // map[string][][]string
+
+// TeardownWindowsRoutes removes any split-default IPv4/IPv6 routes recorded by
+// ConfigureInterfaceWithOptions for the given Wintun adapter.
+func TeardownWindowsRoutes(name string) {
+	v, ok := activeWindowsRouteCleanups.LoadAndDelete(name)
+	if !ok {
+		return
+	}
+	cmds, _ := v.([][]string)
+	for i := len(cmds) - 1; i >= 0; i-- {
+		_ = exec.Command(cmds[i][0], cmds[i][1:]...).Run()
+	}
+}
 
 const (
 	wintunRingCapacity = 0x400000 // 4 MiB ring buffer
@@ -187,6 +200,7 @@ func (w *windowsTUN) WritePacket(pkt []byte) (int, error) {
 
 func (w *windowsTUN) Close() error {
 	w.closeOnce.Do(func() {
+		TeardownWindowsRoutes(w.name)
 		w.closed.Store(true)
 		// Acquire exclusive lock so all in-flight Receive/Send calls finish before EndSession.
 		w.sessionMu.Lock()
@@ -203,60 +217,15 @@ func (w *windowsTUN) Close() error {
 	return nil
 }
 
-func ipv4MaskFromBits(bits int) string {
-	var mask uint32
-	if bits > 0 {
-		if bits >= 32 {
-			mask = 0xffffffff
-		} else {
-			mask = ^uint32(0) << (32 - bits)
-		}
-	}
-	return fmt.Sprintf("%d.%d.%d.%d", byte(mask>>24), byte(mask>>16), byte(mask>>8), byte(mask))
-}
-
 // ConfigureInterface configures IPv4 address, MTU, and optional split-default routes via netsh.
 // Requires Administrator privileges on Windows.
 func ConfigureInterface(name, cidr string, mtu int, autoRoute bool) error {
-	if mtu <= 0 {
-		mtu = 1500
-	}
-	pfx, err := netip.ParsePrefix(cidr)
-	if err != nil {
-		return fmt.Errorf("tun: invalid inet4_address %q: %w", cidr, err)
-	}
-	addr := pfx.Addr()
-	if !addr.Is4() {
-		return fmt.Errorf("tun: Windows ConfigureInterface currently supports IPv4 CIDR, got %q", cidr)
-	}
-	mask := ipv4MaskFromBits(pfx.Bits())
-	cmds := [][]string{
-		{"netsh", "interface", "ipv4", "set", "address", "name=" + name, "source=static", "address=" + addr.String(), "mask=" + mask},
-		{"netsh", "interface", "ipv4", "set", "subinterface", name, "mtu=" + strconv.Itoa(mtu), "store=active"},
-	}
-	if autoRoute {
-		cmds = append(cmds,
-			[]string{"netsh", "interface", "ipv4", "add", "route", "0.0.0.0/1", name, "metric=5", "store=active"},
-			[]string{"netsh", "interface", "ipv4", "add", "route", "128.0.0.0/1", name, "metric=5", "store=active"},
-		)
-	}
-	for _, args := range cmds {
-		cmd := exec.Command(args[0], args[1:]...)
-		if out, err := cmd.CombinedOutput(); err != nil {
-			// Make route configuration idempotent across reconnects.
-			if len(args) >= 5 && args[0] == "netsh" && args[3] == "add" && args[4] == "route" {
-				setArgs := append([]string(nil), args...)
-				setArgs[3] = "set"
-				if out2, err2 := exec.Command(setArgs[0], setArgs[1:]...).CombinedOutput(); err2 == nil {
-					continue
-				} else {
-					return fmt.Errorf("%v failed: %w (%s); fallback %v failed: %v (%s)", args, err, string(out), setArgs, err2, string(out2))
-				}
-			}
-			return fmt.Errorf("%v failed: %w (%s)", args, err, string(out))
-		}
-	}
-	return nil
+	return ConfigureInterfaceWithOptions(RouteOptions{
+		Name:      name,
+		CIDR:      cidr,
+		MTU:       mtu,
+		AutoRoute: autoRoute,
+	})
 }
 
 // OpenTUNWithOptions opens a Windows Wintun adapter (Linux-only options ignored).
@@ -264,9 +233,40 @@ func OpenTUNWithOptions(opts TUNOptions) (PacketDevice, error) {
 	return OpenTUN(opts.Name, opts.MTU)
 }
 
-// ConfigureInterfaceWithOptions configures a Windows Wintun adapter (Linux-only options ignored).
+// ConfigureInterfaceWithOptions configures a Windows Wintun adapter with optional
+// dual-stack IPv4/IPv6 addressing and split-default routes, tracking cleanups.
 func ConfigureInterfaceWithOptions(opts RouteOptions) error {
-	return ConfigureInterface(opts.Name, opts.CIDR, opts.MTU, opts.AutoRoute)
+	cmds, cleanups, err := buildWindowsRouteCommands(opts)
+	if err != nil {
+		return err
+	}
+	TeardownWindowsRoutes(opts.Name)
+	for _, args := range cmds {
+		cmd := exec.Command(args[0], args[1:]...)
+		if out, cerr := cmd.CombinedOutput(); cerr != nil {
+			// Make route configuration idempotent across reconnects (IPv4 & IPv6).
+			if len(args) >= 5 && args[0] == "netsh" && args[3] == "add" && args[4] == "route" {
+				setArgs := append([]string(nil), args...)
+				setArgs[3] = "set"
+				if out2, err2 := exec.Command(setArgs[0], setArgs[1:]...).CombinedOutput(); err2 == nil {
+					continue
+				} else {
+					for i := len(cleanups) - 1; i >= 0; i-- {
+						_ = exec.Command(cleanups[i][0], cleanups[i][1:]...).Run()
+					}
+					return fmt.Errorf("%v failed: %w (%s); fallback %v failed: %v (%s)", args, cerr, string(out), setArgs, err2, string(out2))
+				}
+			}
+			for i := len(cleanups) - 1; i >= 0; i-- {
+				_ = exec.Command(cleanups[i][0], cleanups[i][1:]...).Run()
+			}
+			return fmt.Errorf("%v failed: %w (%s)", args, cerr, string(out))
+		}
+	}
+	if len(cleanups) > 0 {
+		activeWindowsRouteCleanups.Store(opts.Name, cleanups)
+	}
+	return nil
 }
 
 // OpenLinuxTUN delegates to OpenTUN on Windows.
