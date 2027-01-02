@@ -1982,7 +1982,9 @@ func (e *Engine) startControlAPIWithSecret(listen, secret string) (string, error
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
-		if secret != "" {
+		isUIPath := (r.Method == http.MethodGet || r.Method == http.MethodHead) &&
+			(r.URL.Path == "/ui" || strings.HasPrefix(r.URL.Path, "/ui/"))
+		if secret != "" && !isUIPath {
 			got := r.Header.Get("X-Kwik-Secret")
 			if got == "" {
 				if auth := r.Header.Get("Authorization"); strings.HasPrefix(strings.ToLower(auth), "bearer ") {

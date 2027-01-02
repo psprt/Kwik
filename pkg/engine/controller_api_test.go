@@ -163,3 +163,45 @@ func TestFakeIP6WiringAndReverseLookup(t *testing.T) {
 		t.Fatalf("FakeIP6 lookup failed: %s -> (%q, %v)", a6, dom, ok)
 	}
 }
+
+func TestControllerUIStaticShellExemptFromSecret(t *testing.T) {
+	cfg, err := config.Parse([]byte(`{
+		"mode": "client",
+		"api_listen": "127.0.0.1:0",
+		"api_secret": "super-secret-token",
+		"inbounds": [{ "tag": "mixed-in", "type": "mixed", "listen": "127.0.0.1:0" }],
+		"outbounds": [{ "tag": "direct", "type": "direct" }],
+		"route": { "rules": [], "final": "direct" }
+	}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	eng, err := New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bound, err := eng.Start()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer eng.Close()
+
+	api := bound["api"]
+	resp, err := http.Get(api + "/ui/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), "Kwik Board") {
+		t.Fatalf("expected /ui/ 200 without secret, got %d len=%d", resp.StatusCode, len(body))
+	}
+	resp2, err := http.Get(api + "/health")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp2.Body.Close()
+	if resp2.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected /health 401 without secret, got %d", resp2.StatusCode)
+	}
+}
