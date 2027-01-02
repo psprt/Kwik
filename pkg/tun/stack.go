@@ -858,7 +858,9 @@ func (s *Stack) serveTCPFlow(f *tcpFlow) {
 
 	var clientConn io.ReadWriteCloser = f
 	if s.opts.Sniff && dstAddr.String() == meta.Host {
-		peek, err := f.ReadPeekTimeout(400 * time.Millisecond)
+		peek, err := sniff.ReadPeekTLS(func(rem time.Duration) ([]byte, error) {
+			return f.ReadPeekTimeout(rem)
+		}, 400*time.Millisecond, 16*1024)
 		if err != nil && len(peek) == 0 {
 			return
 		}

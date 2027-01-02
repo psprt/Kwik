@@ -103,19 +103,43 @@ type realityClientHelloFields struct {
 	clientX25519Pub []byte // 32-byte X25519 public key from key_share extension (0x0033)
 }
 
-// extractClientHelloRealityFields parses a raw TLS ClientHello record to extract
+// reassembleTLSHandshakeRecords concatenates payloads of contiguous TLS Handshake records (0x16 0x03 ...).
+func reassembleTLSHandshakeRecords(records []byte) (hs []byte, complete bool) {
+	const maxTotal = 16384
+	pos := 0
+	var out []byte
+	for pos+5 <= len(records) && records[pos] == 0x16 {
+		recLen := int(binary.BigEndian.Uint16(records[pos+3 : pos+5]))
+		if recLen <= 0 || recLen > maxTotal || pos+5+recLen > len(records) {
+			return out, false
+		}
+		out = append(out, records[pos+5:pos+5+recLen]...)
+		pos += 5 + recLen
+		if len(out) >= 4 && out[0] == 0x01 {
+			hsLen := int(out[1])<<16 | int(out[2])<<8 | int(out[3])
+			total := 4 + hsLen
+			if total > maxTotal {
+				return out, false
+			}
+			if len(out) >= total {
+				return out[:total], true
+			}
+		}
+	}
+	return out, false
+}
+
+// extractClientHelloRealityFields parses one or more raw TLS ClientHello records to extract
 // Random, 32-byte SessionID (and its offset), handshake bytes (for AAD), and the
-// client's ephemeral X25519 key_share public key.
+// client's ephemeral X25519 key_share public key (even when preceded by a 1216B X25519MLKEM768 key_share).
 func extractClientHelloRealityFields(record []byte) (*realityClientHelloFields, error) {
 	if len(record) < 5+4+2+32+1 || record[0] != 0x16 {
 		return nil, errors.New("not a TLS handshake record")
 	}
-	recLen := int(binary.BigEndian.Uint16(record[3:5]))
-	body := record[5:]
-	if len(body) < recLen || body[0] != 0x01 {
+	body, ok := reassembleTLSHandshakeRecords(record)
+	if !ok || len(body) < 4+2+32+1 || body[0] != 0x01 {
 		return nil, errors.New("not a complete TLS ClientHello")
 	}
-	body = body[:recLen]
 	// handshake header(4) + legacy_version(2) + random(32)
 	pos := 4 + 2
 	if pos+32 >= len(body) {
@@ -426,29 +450,40 @@ func ExtractClientHelloSessionID(record []byte) ([]byte, error) {
 // conn; otherwise it transparently splices the untouched raw TCP bytes straight to destAddr!
 func RealityAccept(rawConn net.Conn, privKeyBytes []byte, allowedShortIDs map[[8]byte]bool, replay *kpp.ReplayCache, serverCert tls.Certificate, destAddr string) (net.Conn, bool, error) {
 	_ = rawConn.SetReadDeadline(time.Now().Add(5 * time.Second))
-	var hdr [5]byte
-	nHdr, err := io.ReadFull(rawConn, hdr[:])
-	peekBuf := make([]byte, 0, 512)
-	peekBuf = append(peekBuf, hdr[:nHdr]...)
-	if err != nil || hdr[0] != 0x16 {
-		_ = rawConn.SetReadDeadline(time.Time{})
-		go kpp.SpliceFallback(kpp.NewPeekConn(rawConn, peekBuf), destAddr)
-		return nil, false, nil
+	peekBuf := make([]byte, 0, 2048)
+	const maxRealityPeek = 16384
+	for len(peekBuf) < maxRealityPeek {
+		var hdr [5]byte
+		nHdr, err := io.ReadFull(rawConn, hdr[:])
+		peekBuf = append(peekBuf, hdr[:nHdr]...)
+		if err != nil || hdr[0] != 0x16 {
+			_ = rawConn.SetReadDeadline(time.Time{})
+			go kpp.SpliceFallback(kpp.NewPeekConn(rawConn, peekBuf), destAddr)
+			return nil, false, nil
+		}
+		recLen := int(binary.BigEndian.Uint16(hdr[3:5]))
+		if recLen <= 0 || recLen > maxRealityPeek || len(peekBuf)+recLen > maxRealityPeek {
+			_ = rawConn.SetReadDeadline(time.Time{})
+			go kpp.SpliceFallback(kpp.NewPeekConn(rawConn, peekBuf), destAddr)
+			return nil, false, nil
+		}
+		body := make([]byte, recLen)
+		nBody, err := io.ReadFull(rawConn, body)
+		peekBuf = append(peekBuf, body[:nBody]...)
+		if err != nil {
+			_ = rawConn.SetReadDeadline(time.Time{})
+			go kpp.SpliceFallback(kpp.NewPeekConn(rawConn, peekBuf), destAddr)
+			return nil, false, nil
+		}
+		if _, complete := reassembleTLSHandshakeRecords(peekBuf); complete {
+			break
+		}
+		// If the first record is not a ClientHello, fail fast to decoy fallback.
+		if len(peekBuf) >= 6 && peekBuf[5] != 0x01 {
+			break
+		}
 	}
-	recLen := int(binary.BigEndian.Uint16(hdr[3:5]))
-	if recLen <= 0 || recLen > 16384 {
-		_ = rawConn.SetReadDeadline(time.Time{})
-		go kpp.SpliceFallback(kpp.NewPeekConn(rawConn, peekBuf), destAddr)
-		return nil, false, nil
-	}
-	body := make([]byte, recLen)
-	nBody, err := io.ReadFull(rawConn, body)
-	peekBuf = append(peekBuf, body[:nBody]...)
 	_ = rawConn.SetReadDeadline(time.Time{})
-	if err != nil {
-		go kpp.SpliceFallback(kpp.NewPeekConn(rawConn, peekBuf), destAddr)
-		return nil, false, nil
-	}
 
 	fields, err := extractClientHelloRealityFields(peekBuf)
 	if err != nil || !verifyRealityClientHello(fields, privKeyBytes, allowedShortIDs, replay) {

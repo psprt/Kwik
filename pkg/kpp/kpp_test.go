@@ -137,7 +137,7 @@ func TestReplayAttackRejected(t *testing.T) {
 		_ = c1.Close()
 	}()
 	go func() {
-		buf := make([]byte, 512)
+		buf := make([]byte, 4096)
 		n, _ := s1.Read(buf)
 		captured <- buf[:n]
 		_ = s1.Close()
@@ -153,8 +153,8 @@ func TestReplayAttackRejected(t *testing.T) {
 	_, k2, e2 := ServerHandshake(s2, psk, replay)
 	_ = s2.Close()
 	_ = c2.Close()
-	if e2 != nil || k2 == nil {
-		t.Fatalf("first handshake should pass, got err=%v", e2)
+	if e2 != nil || k2 == nil || !k2.PostQuantum {
+		t.Fatalf("first PQ handshake should pass, got keys=%v err=%v", k2, e2)
 	}
 
 	// Attempt 2: exact replay -> MUST return ErrFallback
@@ -167,6 +167,86 @@ func TestReplayAttackRejected(t *testing.T) {
 	_ = s3.Close()
 	if e3 != ErrFallback || k3 != nil {
 		t.Fatalf("replayed handshake must trigger ErrFallback, got err=%v", e3)
+	}
+}
+
+func TestPQHybridHandshakeAndLegacyCompat(t *testing.T) {
+	pskHex, _ := GeneratePSK()
+	psk, _ := ParsePSK(pskHex)
+	replay := NewReplayCache(time.Minute)
+
+	// 1. Default PQ hybrid (X25519 + ML-KEM-768 + PSK)
+	c1, s1 := net.Pipe()
+	sErr := make(chan error, 1)
+	sPQ := make(chan bool, 1)
+	go func() {
+		_, sk, err := ServerHandshake(s1, psk, replay)
+		if err != nil {
+			sErr <- err
+			return
+		}
+		sPQ <- sk.PostQuantum
+		ms := NewMuxSession(s1, sk, false)
+		ms.OnOpenTCP = func(_ uint32, _ string, st *MuxStream) {
+			defer st.Close()
+			_, _ = io.Copy(st, st)
+		}
+		ms.Start()
+		<-ms.Done()
+		sErr <- nil
+	}()
+	ck, err := ClientHandshake(c1, psk)
+	if err != nil {
+		t.Fatalf("PQ ClientHandshake failed: %v", err)
+	}
+	if !ck.PostQuantum {
+		t.Fatal("expected client session keys PostQuantum=true")
+	}
+	cm := NewMuxSession(c1, ck, true)
+	cm.Start()
+	st, err := cm.OpenTCP("example.com:443")
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg := []byte("pq-mlkem768-psk-payload")
+	if _, err := st.Write(msg); err != nil {
+		t.Fatal(err)
+	}
+	got := make([]byte, len(msg))
+	if _, err := io.ReadFull(st, got); err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != string(msg) {
+		t.Fatalf("PQ echo mismatch: %q", string(got))
+	}
+	_ = st.Close()
+	_ = cm.Close()
+	if !<-sPQ {
+		t.Fatal("expected server session keys PostQuantum=true")
+	}
+	if err := <-sErr; err != nil {
+		t.Fatalf("PQ server err: %v", err)
+	}
+
+	// 2. Legacy X25519-only client (flags=0x00) remains compatible
+	c2, s2 := net.Pipe()
+	sDone := make(chan bool, 1)
+	go func() {
+		_, sk, err := ServerHandshake(s2, psk, replay)
+		if err != nil {
+			sDone <- false
+			return
+		}
+		sDone <- !sk.PostQuantum
+		_ = s2.Close()
+	}()
+	ck2, err := ClientHandshakeLegacy(c2, psk)
+	_ = c2.Close()
+	if err != nil || ck2.PostQuantum {
+		t.Fatalf("legacy compat handshake failed: keys=%v err=%v", ck2, err)
+	}
+	if !<-sDone {
+		t.Fatal("expected server to downgrade cleanly to legacy flags=0x00")
 	}
 }
 

@@ -796,7 +796,9 @@ func (c *xhttpServerConn) Write(p []byte) (int, error) {
 }
 
 func (c *xhttpServerConn) Close() error {
+	c.wMu.Lock()
 	c.closed.Store(true)
+	c.wMu.Unlock()
 	return c.r.Close()
 }
 func (c *xhttpServerConn) LocalAddr() net.Addr                { return dummyAddr("xhttp-server") }

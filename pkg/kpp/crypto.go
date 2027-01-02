@@ -112,10 +112,12 @@ func (dc *directionCipher) open(ciphertext []byte) ([]byte, error) {
 	return dc.aead.Open(nil, nonce[:], ciphertext, nil)
 }
 
-// SessionKeys holds bidirectional AES-256-GCM ciphers derived via X25519 + HKDF-SHA256.
+// SessionKeys holds bidirectional AES-256-GCM ciphers derived via X25519
+// (or hybrid X25519 + ML-KEM-768 + PSK when PostQuantum is true) + HKDF-SHA256.
 type SessionKeys struct {
-	Send *directionCipher
-	Recv *directionCipher
+	Send        *directionCipher
+	Recv        *directionCipher
+	PostQuantum bool
 }
 
 func deriveSessionKeys(priv *ecdh.PrivateKey, peerPubBytes []byte, clientSalt, serverSalt []byte, isClient bool) (*SessionKeys, error) {
@@ -160,6 +162,58 @@ func deriveSessionKeys(priv *ecdh.PrivateKey, peerPubBytes []byte, clientSalt, s
 		return &SessionKeys{Send: c2s, Recv: s2c}, nil
 	}
 	return &SessionKeys{Send: s2c, Recv: c2s}, nil
+}
+
+// deriveSessionKeysPQ derives post-quantum hybrid KPP/1 session keys by binding
+// X25519 ECDH shared secret, ML-KEM-768 shared secret, and the 32-byte PSK
+// into HKDF-SHA-256 with domain-separated KPP1-PQ info strings.
+func deriveSessionKeysPQ(priv *ecdh.PrivateKey, peerPubBytes, pqShared, psk, clientSalt, serverSalt []byte, isClient bool) (*SessionKeys, error) {
+	peerPub, err := ecdh.X25519().NewPublicKey(peerPubBytes)
+	if err != nil {
+		return nil, fmt.Errorf("invalid peer X25519 pubkey: %w", err)
+	}
+	shared, err := priv.ECDH(peerPub)
+	if err != nil {
+		return nil, fmt.Errorf("ECDH failed: %w", err)
+	}
+	ikm := make([]byte, 0, len(shared)+len(pqShared)+len(psk))
+	ikm = append(ikm, shared...)
+	ikm = append(ikm, pqShared...)
+	ikm = append(ikm, psk...)
+
+	salt := make([]byte, 0, len(clientSalt)+len(serverSalt))
+	salt = append(salt, clientSalt...)
+	salt = append(salt, serverSalt...)
+
+	c2sKey, err := hkdf.Key(sha256.New, ikm, salt, "KPP1-PQ c2s key", 32)
+	if err != nil {
+		return nil, err
+	}
+	s2cKey, err := hkdf.Key(sha256.New, ikm, salt, "KPP1-PQ s2c key", 32)
+	if err != nil {
+		return nil, err
+	}
+	c2sIV, err := hkdf.Key(sha256.New, ikm, salt, "KPP1-PQ c2s iv", IVSaltSize)
+	if err != nil {
+		return nil, err
+	}
+	s2cIV, err := hkdf.Key(sha256.New, ikm, salt, "KPP1-PQ s2c iv", IVSaltSize)
+	if err != nil {
+		return nil, err
+	}
+
+	c2s, err := newDirectionCipher(c2sKey, c2sIV)
+	if err != nil {
+		return nil, err
+	}
+	s2c, err := newDirectionCipher(s2cKey, s2cIV)
+	if err != nil {
+		return nil, err
+	}
+	if isClient {
+		return &SessionKeys{Send: c2s, Recv: s2c, PostQuantum: true}, nil
+	}
+	return &SessionKeys{Send: s2c, Recv: c2s, PostQuantum: true}, nil
 }
 
 // ReplayCache tracks seen handshake auth tags within a sliding TTL window.

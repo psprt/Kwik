@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"strings"
+	"time"
 
 	"golang.org/x/crypto/hkdf"
 )
@@ -58,18 +59,125 @@ func SniffTCP(peek []byte) Result {
 	return Result{}
 }
 
-// SniffTLSClientHello extracts the SNI hostname from a TLS record containing a ClientHello.
+// maxTLSHandshakePeek bounds multi-record PQ ClientHello reassembly (e.g. X25519MLKEM768).
+const maxTLSHandshakePeek = 16 * 1024
+
+// reassembleTLSRecords concatenates payloads of contiguous TLS Handshake records (0x16 0x03 ...).
+func reassembleTLSRecords(b []byte) (hs []byte, complete bool, wantBytes int) {
+	if len(b) < 5 || b[0] != 0x16 || b[1] != 0x03 {
+		return nil, false, 0
+	}
+	pos := 0
+	var out []byte
+	for pos+5 <= len(b) && b[pos] == 0x16 && b[pos+1] == 0x03 {
+		recLen := int(binary.BigEndian.Uint16(b[pos+3 : pos+5]))
+		if recLen <= 0 || recLen > maxTLSHandshakePeek {
+			return out, false, 0
+		}
+		if pos+5+recLen > len(b) {
+			need := pos + 5 + recLen
+			if need > maxTLSHandshakePeek {
+				need = maxTLSHandshakePeek
+			}
+			out = append(out, b[pos+5:]...)
+			return out, false, need
+		}
+		out = append(out, b[pos+5:pos+5+recLen]...)
+		pos += 5 + recLen
+		if len(out) >= 4 && out[0] == 0x01 {
+			hsLen := int(out[1])<<16 | int(out[2])<<8 | int(out[3])
+			totalHS := 4 + hsLen
+			if totalHS > maxTLSHandshakePeek {
+				return out, false, 0
+			}
+			if len(out) >= totalHS {
+				return out[:totalHS], true, pos
+			}
+		}
+	}
+	if len(out) >= 4 && out[0] == 0x01 {
+		hsLen := int(out[1])<<16 | int(out[2])<<8 | int(out[3])
+		totalHS := 4 + hsLen
+		if totalHS <= maxTLSHandshakePeek && len(out) < totalHS {
+			remaining := totalHS - len(out)
+			need := pos + 5 + remaining
+			if need > maxTLSHandshakePeek {
+				need = maxTLSHandshakePeek
+			}
+			return out, false, need
+		}
+	}
+	return out, false, 0
+}
+
+// NeedsMoreTLSBytes reports whether b looks like an incomplete TLS ClientHello
+// (for example, a ~1700-byte X25519MLKEM768 ClientHello split across TCP segments
+// or multiple TLS Handshake records).
+func NeedsMoreTLSBytes(b []byte) (want int, need bool) {
+	if len(b) == 0 || b[0] != 0x16 {
+		return 0, false
+	}
+	if len(b) < 9 {
+		return 9, true
+	}
+	if b[1] != 0x03 {
+		return 0, false
+	}
+	_, complete, wantBytes := reassembleTLSRecords(b)
+	if complete || wantBytes <= len(b) {
+		return 0, false
+	}
+	return wantBytes, true
+}
+
+// ReadPeekTLS reads an initial peek chunk and continues accumulating bytes when
+// a TLS ClientHello spans multiple TCP segments or TLS Handshake records (up to maxBytes).
+func ReadPeekTLS(readChunk func(time.Duration) ([]byte, error), timeout time.Duration, maxBytes int) ([]byte, error) {
+	if maxBytes <= 0 {
+		maxBytes = maxTLSHandshakePeek
+	}
+	if timeout <= 0 {
+		timeout = 400 * time.Millisecond
+	}
+	deadline := time.Now().Add(timeout)
+	var buf []byte
+	for len(buf) < maxBytes {
+		rem := time.Until(deadline)
+		if rem <= 0 {
+			break
+		}
+		chunk, err := readChunk(rem)
+		if len(chunk) > 0 {
+			buf = append(buf, chunk...)
+		}
+		if len(buf) == 0 {
+			return nil, err
+		}
+		if sr := SniffTCP(buf); sr.Host != "" {
+			return buf, nil
+		}
+		if _, need := NeedsMoreTLSBytes(buf); !need {
+			return buf, nil
+		}
+		if err != nil {
+			return buf, nil
+		}
+	}
+	return buf, nil
+}
+
+// SniffTLSClientHello extracts the SNI hostname from one or more contiguous TLS
+// Handshake records containing a ClientHello (including large PQ X25519MLKEM768).
 func SniffTLSClientHello(b []byte) string {
 	// TLS record header: type(1)=0x16, version(2)=0x03xx, length(2)
 	if len(b) < 9 || b[0] != 0x16 || b[1] != 0x03 {
 		return ""
 	}
-	recLen := int(binary.BigEndian.Uint16(b[3:5]))
-	end := 5 + recLen
-	if end > len(b) {
-		end = len(b)
+	hs, _, _ := reassembleTLSRecords(b)
+	if len(hs) == 0 {
+		return ""
 	}
-	return parseClientHelloHandshake(b[5:end])
+	return parseClientHelloHandshake(hs)
 }
 
 // parseClientHelloHandshake parses a raw TLS Handshake message (starting with msg_type=0x01)
