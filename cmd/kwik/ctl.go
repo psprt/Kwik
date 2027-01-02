@@ -71,7 +71,7 @@ func runCtlCommand(args []string) {
 	base := strings.TrimRight(*api, "/")
 	rest := fs.Args()
 	if len(rest) == 0 {
-		log.Fatal("usage: kwik ctl [-api url] [-secret tok] [-json] <status|groups|mode [name]|conns [-outbound tag] [-host s] [-network tcp|udp]|kill <id>|trace <id> [-follow]|mitm rules [list|add|del]|captures|logs|reload|select <group> <member>|gateway [on|off]|metrics|probe [outbound]|flush-fakeip|doctor [host]>")
+		log.Fatal("usage: kwik ctl [-api url] [-secret tok] [-json] <status|groups|mode [name]|conns [-outbound tag] [-host s] [-network tcp|udp]|kill <id>|trace <id> [-follow]|mitm rules [list|add|del]|subscriptions [status|refresh [tag]]|cache [status|flush [fakeip|all]]|ebpf [status]|bench [run|history]|captures|logs|reload|select <group> <member>|gateway [on|off]|metrics|probe [outbound]|flush-fakeip|doctor [host]>")
 	}
 
 	client := &http.Client{Timeout: 12 * time.Second}
@@ -142,6 +142,66 @@ func runCtlCommand(args []string) {
 	case "mitm":
 		runCtlMITM(client, base, *secret, *rawJSON, rest[1:])
 		return
+	case "subscriptions", "subs":
+		subAct := "status"
+		if len(rest) >= 2 {
+			subAct = strings.ToLower(rest[1])
+		}
+		switch subAct {
+		case "status", "list", "ls":
+			data, code, err = apiRequest(client, http.MethodGet, base+"/subscriptions", *secret, nil)
+		case "refresh", "update":
+			ep := base + "/subscriptions/refresh"
+			if len(rest) >= 3 && strings.TrimSpace(rest[2]) != "" {
+				ep += "?tag=" + url.QueryEscape(rest[2])
+			}
+			data, code, err = apiRequest(client, http.MethodPost, ep, *secret, map[string]any{})
+		default:
+			log.Fatalf("unknown subscriptions action %q (use status or refresh [tag])", subAct)
+		}
+	case "cache":
+		subAct := "status"
+		if len(rest) >= 2 {
+			subAct = strings.ToLower(rest[1])
+		}
+		switch subAct {
+		case "status":
+			data, code, err = apiRequest(client, http.MethodGet, base+"/cache/status", *secret, nil)
+		case "flush", "clear":
+			scope := "all"
+			if len(rest) >= 3 {
+				scope = strings.ToLower(rest[2])
+			}
+			if scope == "fakeip" {
+				data, code, err = apiRequest(client, http.MethodPost, base+"/cache/fakeip/flush", *secret, map[string]any{})
+			} else {
+				data, code, err = apiRequest(client, http.MethodPost, base+"/cache/flush", *secret, map[string]any{})
+			}
+		default:
+			log.Fatalf("unknown cache action %q (use status or flush [fakeip|all])", subAct)
+		}
+	case "ebpf":
+		subAct := "status"
+		if len(rest) >= 2 {
+			subAct = strings.ToLower(rest[1])
+		}
+		if subAct != "status" {
+			log.Fatalf("unknown ebpf action %q (use status)", subAct)
+		}
+		data, code, err = apiRequest(client, http.MethodGet, base+"/ebpf/status", *secret, nil)
+	case "bench":
+		subAct := "run"
+		if len(rest) >= 2 {
+			subAct = strings.ToLower(rest[1])
+		}
+		switch subAct {
+		case "history", "hist", "list":
+			data, code, err = apiRequest(client, http.MethodGet, base+"/bench/history", *secret, nil)
+		case "run":
+			data, code, err = apiRequest(client, http.MethodPost, base+"/bench", *secret, map[string]any{})
+		default:
+			log.Fatalf("unknown bench action %q (use run or history)", subAct)
+		}
 	case "captures":
 		data, code, err = apiRequest(client, http.MethodGet, base+"/mitm/captures?limit=50", *secret, nil)
 	case "flush-fakeip":

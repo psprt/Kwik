@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/psprt/kwik/pkg/bench"
 	"github.com/psprt/kwik/pkg/mitm"
 )
 
@@ -270,6 +271,72 @@ func (e *Engine) registerControllerAPI(mux *http.ServeMux, writeJSON func(http.R
 			_ = e.cacheStore.Flush(true)
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	})
+	mux.HandleFunc("/cache/status", func(w http.ResponseWriter, _ *http.Request) {
+		st := e.cacheStore.Stats()
+		st["dns_fakeip_enabled"] = e.fakeIP != nil
+		st["dns_fakeip6_enabled"] = e.fakeIP6 != nil
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "cache": st})
+	})
+	mux.HandleFunc("/cache/flush", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "method not allowed"})
+			return
+		}
+		if e.dnsSrv != nil {
+			e.dnsSrv.FlushFakeIP()
+		}
+		if e.cacheStore != nil {
+			e.cacheStore.ClearFakeIP()
+			e.cacheStore.ClearDNSCache()
+			_ = e.cacheStore.Flush(true)
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "cache": e.cacheStore.Stats()})
+	})
+	mux.HandleFunc("/bench/history", func(w http.ResponseWriter, _ *http.Request) {
+		e.benchMu.Lock()
+		hist := append([]bench.Report(nil), e.benchHistory...)
+		e.benchMu.Unlock()
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "history": hist})
+	})
+	mux.HandleFunc("/bench", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "method not allowed"})
+			return
+		}
+		opts := bench.Options{SizeMB: 4, TUNMB: 1, LatIters: 15}
+		if r.Body != nil {
+			var req bench.Options
+			if json.NewDecoder(r.Body).Decode(&req) == nil {
+				if req.SizeMB > 0 {
+					opts.SizeMB = req.SizeMB
+				}
+				if req.TUNMB > 0 {
+					opts.TUNMB = req.TUNMB
+				}
+				if req.LatIters > 0 {
+					opts.LatIters = req.LatIters
+				}
+			}
+		}
+		if opts.SizeMB > 16 {
+			opts.SizeMB = 16
+		}
+		if opts.TUNMB > 4 {
+			opts.TUNMB = 4
+		}
+		if opts.LatIters > 50 {
+			opts.LatIters = 50
+		}
+		rep := bench.Run(opts)
+		e.benchMu.Lock()
+		e.benchHistory = append(e.benchHistory, rep)
+		if len(e.benchHistory) > 20 {
+			e.benchHistory = append([]bench.Report(nil), e.benchHistory[len(e.benchHistory)-20:]...)
+		}
+		hist := append([]bench.Report(nil), e.benchHistory...)
+		e.benchMu.Unlock()
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "report": rep, "history": hist})
 	})
 	// Live MITM rule CRUD
 	mux.HandleFunc("/mitm/rules", func(w http.ResponseWriter, r *http.Request) {

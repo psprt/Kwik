@@ -407,6 +407,8 @@ type Outbound struct {
 	GRPCServiceName string        `json:"grpc_service_name,omitempty"`
 	XHTTPMode       string        `json:"xhttp_mode,omitempty"`
 	XHTTPPath       string        `json:"xhttp_path,omitempty"`
+	XHTTPMaxConns   int           `json:"xhttp_max_conns,omitempty"`
+	XHTTPMaxReuse   int           `json:"xhttp_max_reuse,omitempty"`
 	Insecure bool          `json:"insecure,omitempty"`
 	Reality  RealityConfig `json:"reality,omitempty"`
 

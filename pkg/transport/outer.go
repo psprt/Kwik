@@ -30,6 +30,8 @@ type OuterOptions struct {
 	GRPCServiceName    string
 	XHTTPMode          string
 	XHTTPPath          string
+	XHTTPMaxConns      int
+	XHTTPMaxReuse      int
 	TLSFragment        bool
 	TLSFragmentSize    int
 	TLSFragmentDelayMS int
@@ -169,6 +171,80 @@ func DialOuterStream(ctx context.Context, addr string, opts OuterOptions) (net.C
 	}
 	origALPN := opts.ALPN
 	opts.ALPN = alpnOverride
+	dialBase := func(dCtx context.Context) (net.Conn, error) {
+		switch mode {
+		case "tcp", "ws", "httpupgrade", "grpc", "xhttp":
+			return baseDial(dCtx, "tcp", addr)
+		case "tls", "ws+tls", "httpupgrade+tls", "grpc+tls", "xhttp+tls":
+			raw, rErr := baseDial(dCtx, "tcp", addr)
+			if rErr != nil {
+				return nil, rErr
+			}
+			raw = wrapTLSFragment(raw, opts)
+			if opts.Fingerprint != "" && !strings.EqualFold(opts.Fingerprint, "go") && opts.DialContext == nil && !opts.TLSFragment {
+				_ = raw.Close()
+				return DialUTLS(dCtx, addr, UTLSOptions{
+					ServerName:  sni,
+					Fingerprint: opts.Fingerprint,
+					ALPN:        opts.ALPN,
+					Insecure:    opts.Insecure,
+				})
+			}
+			alpn := opts.ALPN
+			if len(alpn) == 0 {
+				alpn = []string{"h2", "http/1.1"}
+			}
+			tc := tls.Client(raw, &tls.Config{
+				ServerName:         sni,
+				InsecureSkipVerify: opts.Insecure,
+				MinVersion:         tls.VersionTLS12,
+				NextProtos:         alpn,
+			})
+			if hErr := tc.HandshakeContext(dCtx); hErr != nil {
+				_ = raw.Close()
+				return nil, hErr
+			}
+			return tc, nil
+		case "utls", "ws+utls", "httpupgrade+utls", "grpc+utls", "xhttp+utls":
+			if opts.DialContext != nil || opts.TLSFragment {
+				return dialTLS()
+			}
+			return DialUTLS(dCtx, addr, UTLSOptions{
+				ServerName:  sni,
+				Fingerprint: opts.Fingerprint,
+				ALPN:        opts.ALPN,
+				Insecure:    opts.Insecure,
+			})
+		case "reality", "ws+reality", "httpupgrade+reality", "grpc+reality", "xhttp+reality":
+			return DialXTLSReality(dCtx, addr, UTLSOptions{
+				ServerName:  sni,
+				Fingerprint: opts.Fingerprint,
+				ALPN:        opts.ALPN,
+				Insecure:    opts.Insecure,
+				RealityPub:  opts.RealityPub,
+				ShortID:     opts.ShortID,
+			})
+		default:
+			return nil, fmt.Errorf("unsupported outer transport %q", mode)
+		}
+	}
+
+	if isXHTTP && (opts.XHTTPMaxConns > 0 || opts.XHTTPMaxReuse > 0) {
+		xp := opts.XHTTPPath
+		if xp == "" {
+			xp = opts.WSPath
+		}
+		poolKey := fmt.Sprintf("%s|%s|%s|%s|%s|%s|%s|%s|%s",
+			mode, addr, sni, wsHost, xp, opts.XHTTPMode, opts.RealityPub, opts.ShortID, opts.Fingerprint)
+		return DialXHTTPPooled(ctx, poolKey, dialBase, XHTTPOptions{
+			Host:     wsHost,
+			Path:     xp,
+			Mode:     opts.XHTTPMode,
+			MaxConns: opts.XHTTPMaxConns,
+			MaxReuse: opts.XHTTPMaxReuse,
+		})
+	}
+
 	switch mode {
 	case "tcp", "ws", "httpupgrade", "grpc", "xhttp":
 		conn, err = dialRaw()

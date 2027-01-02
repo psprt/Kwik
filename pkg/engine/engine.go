@@ -20,6 +20,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/psprt/kwik/pkg/bench"
 	"github.com/psprt/kwik/pkg/cachefile"
 	"github.com/psprt/kwik/pkg/config"
 	"github.com/psprt/kwik/pkg/dns"
@@ -117,6 +118,8 @@ type Engine struct {
 	lastReloadErr atomic.Value
 	stopCh        chan struct{}
 	mu            sync.Mutex
+	benchMu       sync.Mutex
+	benchHistory  []bench.Report
 	closers       []io.Closer
 	sessions      map[string]tunnelSession
 	outbounds     map[string]outbound.Outbound
@@ -238,6 +241,8 @@ func New(cfg *config.Config) (*Engine, error) {
 			GRPCServiceName:    o.GRPCServiceName,
 			XHTTPMode:          o.XHTTPMode,
 			XHTTPPath:          o.XHTTPPath,
+			XHTTPMaxConns:      o.XHTTPMaxConns,
+			XHTTPMaxReuse:      o.XHTTPMaxReuse,
 			TLSFragment:        o.TLSFragment,
 			TLSFragmentSize:    o.TLSFragmentSize,
 			TLSFragmentDelayMS: o.TLSFragmentDelayMS,
@@ -863,6 +868,7 @@ func (e *Engine) HealthJSON() any {
 		"firewall":           fwStatuses,
 		"ebpf":               ebpfSt,
 		"reload_count":       e.reloadCount.Load(),
+		"reload":             e.reloadStatusMap(),
 		"active_connections": activeConns,
 		"total_connections":  totalConns,
 		"total_up_bytes":     upBytes,
@@ -1364,6 +1370,40 @@ func (e *Engine) startControlAPIWithSecret(listen, secret string) (string, error
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "subscriptions": e.subMgr.Status()})
+	})
+	mux.HandleFunc("/subscriptions/refresh", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "POST required"})
+			return
+		}
+		if e.subMgr == nil {
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "subscriptions": []sub.FeedStatus{}})
+			return
+		}
+		targetTag := strings.TrimSpace(r.URL.Query().Get("tag"))
+		ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+		defer cancel()
+		var errs []string
+		refreshed := 0
+		for _, f := range e.subMgr.Status() {
+			if targetTag != "" && f.Tag != targetTag {
+				continue
+			}
+			refreshed++
+			if _, err := e.subMgr.Refresh(ctx, f.Tag); err != nil {
+				errs = append(errs, f.Tag+": "+err.Error())
+			}
+		}
+		if targetTag != "" && refreshed == 0 {
+			writeJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "subscription not found: " + targetTag})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":            len(errs) == 0,
+			"refreshed":     refreshed,
+			"errors":        errs,
+			"subscriptions": e.subMgr.Status(),
+		})
 	})
 	mux.HandleFunc("/connections", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, e.tracker.Snapshot())

@@ -30,9 +30,11 @@ const (
 
 // XHTTPOptions configures a pure-Go XHTTP (SplitHTTP) client stream.
 type XHTTPOptions struct {
-	Host string
-	Path string
-	Mode string // "stream-one" (default) or "packet-up"
+	Host     string
+	Path     string
+	Mode     string // "stream-one" (default), "stream-up", or "packet-up"
+	MaxConns int    // optional H2 pool cap (0 = disabled unless MaxReuse > 0)
+	MaxReuse int    // optional max streams per pooled H2 conn (0 = unlimited while healthy)
 }
 
 // randomXHTTPPadding generates an ASCII padding string of length [100, 1000]
@@ -68,6 +70,8 @@ func normalizeXHTTPMode(m string) string {
 	switch strings.ToLower(strings.TrimSpace(m)) {
 	case "packet-up", "packetup":
 		return "packet-up"
+	case "stream-up", "streamup":
+		return "stream-up"
 	default:
 		return "stream-one"
 	}
@@ -88,17 +92,258 @@ func newXHTTPSessionID() string {
 	return hex.EncodeToString(b[:])
 }
 
+type xhttpRoundTripper interface {
+	RoundTrip(req *http.Request) (*http.Response, error)
+}
+
+type xhttpPoolEntry struct {
+	cc       *http2.ClientConn
+	raw      net.Conn
+	used     int
+	lastUsed time.Time
+}
+
+type xhttpH2Pool struct {
+	mu      sync.Mutex
+	buckets map[string][]*xhttpPoolEntry
+	dialing map[string]bool
+	cond    *sync.Cond
+}
+
+var defaultXHTTPPool = &xhttpH2Pool{
+	buckets: make(map[string][]*xhttpPoolEntry),
+	dialing: make(map[string]bool),
+}
+
+func (p *xhttpH2Pool) initCond() {
+	if p.cond == nil {
+		p.cond = sync.NewCond(&p.mu)
+	}
+}
+
+func (p *xhttpH2Pool) acquire(ctx context.Context, key string, maxConns, maxReuse int, dialBase func(context.Context) (net.Conn, error)) (*xhttpPoolEntry, error) {
+	if maxConns <= 0 {
+		maxConns = 1
+	}
+	for {
+		p.mu.Lock()
+		p.initCond()
+		list := p.buckets[key]
+		kept := list[:0]
+		var picked *xhttpPoolEntry
+		for _, e := range list {
+			if e.cc == nil || e.cc.State().Closed || e.cc.State().Closing {
+				continue
+			}
+			if maxReuse > 0 && e.used >= maxReuse {
+				continue
+			}
+			kept = append(kept, e)
+			if picked == nil && e.cc.CanTakeNewRequest() {
+				if e.used == 0 || picked == nil || e.used < picked.used {
+					picked = e
+				}
+			}
+		}
+		p.buckets[key] = kept
+
+		if picked != nil {
+			picked.used++
+			picked.lastUsed = time.Now()
+			p.mu.Unlock()
+			return picked, nil
+		}
+
+		// If below capacity and no concurrent dial is currently opening a slot, dial one now.
+		if len(kept) < maxConns && !p.dialing[key] {
+			p.dialing[key] = true
+			p.mu.Unlock()
+
+			raw, err := dialBase(ctx)
+			if err != nil {
+				p.mu.Lock()
+				delete(p.dialing, key)
+				p.cond.Broadcast()
+				p.mu.Unlock()
+				return nil, err
+			}
+			tr := &http2.Transport{AllowHTTP: true}
+			cc, err := tr.NewClientConn(raw)
+			if err != nil {
+				_ = raw.Close()
+				p.mu.Lock()
+				delete(p.dialing, key)
+				p.cond.Broadcast()
+				p.mu.Unlock()
+				return nil, fmt.Errorf("xhttp h2 pool handshake: %w", err)
+			}
+			entry := &xhttpPoolEntry{
+				cc:       cc,
+				raw:      raw,
+				used:     1,
+				lastUsed: time.Now(),
+			}
+			p.mu.Lock()
+			p.buckets[key] = append(p.buckets[key], entry)
+			delete(p.dialing, key)
+			p.cond.Broadcast()
+			p.mu.Unlock()
+			return entry, nil
+		}
+
+		// If another goroutine is dialing or all slots are saturated, wait briefly.
+		if ctx.Err() != nil {
+			p.mu.Unlock()
+			return nil, ctx.Err()
+		}
+		waitDone := make(chan struct{})
+		go func() {
+			p.mu.Lock()
+			p.cond.Wait()
+			p.mu.Unlock()
+			close(waitDone)
+		}()
+		p.mu.Unlock()
+		select {
+		case <-waitDone:
+		case <-ctx.Done():
+			p.mu.Lock()
+			p.cond.Broadcast()
+			p.mu.Unlock()
+			return nil, ctx.Err()
+		}
+	}
+}
+
+func (p *xhttpH2Pool) evict(key string, entry *xhttpPoolEntry) {
+	if entry == nil {
+		return
+	}
+	p.mu.Lock()
+	list := p.buckets[key]
+	out := list[:0]
+	for _, e := range list {
+		if e != entry {
+			out = append(out, e)
+		}
+	}
+	if len(out) == 0 {
+		delete(p.buckets, key)
+	} else {
+		p.buckets[key] = out
+	}
+	p.mu.Unlock()
+	if entry.cc != nil {
+		_ = entry.cc.Close()
+	}
+	if entry.raw != nil {
+		_ = entry.raw.Close()
+	}
+}
+
+// DialXHTTPPooled opens an XHTTP stream reusing pooled HTTP/2 ClientConns according to opts.MaxConns / opts.MaxReuse.
+// When a pooled stream closes, only the HTTP/2 stream is terminated while the underlying connection remains reusable.
+func DialXHTTPPooled(ctx context.Context, poolKey string, dialBase func(context.Context) (net.Conn, error), opts XHTTPOptions) (net.Conn, error) {
+	entry, err := defaultXHTTPPool.acquire(ctx, poolKey, opts.MaxConns, opts.MaxReuse, dialBase)
+	if err != nil {
+		return nil, err
+	}
+	c, err := dialXHTTPWithRT(ctx, entry.raw, entry.cc, nil, opts, true)
+	if err != nil {
+		if entry.cc.State().Closed || entry.cc.State().Closing {
+			defaultXHTTPPool.evict(poolKey, entry)
+		}
+		return nil, err
+	}
+	return c, nil
+}
+
 // DialXHTTP opens a pure-Go XHTTP (SplitHTTP) stream over a pre-dialed net.Conn.
-// Supports "stream-one" (single bidirectional HTTP/2 POST) and "packet-up"
-// (persistent GET download paired with sequential POST chunk uploads).
+// Supports "stream-one" (single bidirectional HTTP/2 POST), "stream-up"
+// (persistent GET download paired with persistent streaming POST upload), and
+// "packet-up" (persistent GET download paired with sequential POST chunk uploads).
 func DialXHTTP(ctx context.Context, conn net.Conn, opts XHTTPOptions) (net.Conn, error) {
+	tr := newXHTTPTransport(conn)
+	return dialXHTTPWithRT(ctx, conn, tr, tr, opts, false)
+}
+
+func dialXHTTPWithRT(ctx context.Context, conn net.Conn, rt xhttpRoundTripper, tr *http2.Transport, opts XHTTPOptions, pooled bool) (net.Conn, error) {
 	host := strings.TrimSpace(opts.Host)
 	if host == "" {
 		host = "localhost"
 	}
 	path := normalizeXHTTPPath(opts.Path)
 	mode := normalizeXHTTPMode(opts.Mode)
-	tr := newXHTTPTransport(conn)
+	cleanupOnErr := func() {
+		if !pooled && tr != nil {
+			tr.CloseIdleConnections()
+		}
+	}
+
+	if mode == "stream-up" {
+		sid := newXHTTPSessionID()
+		pad := randomXHTTPPadding()
+		getURL := fmt.Sprintf("https://%s%s/%s?x_padding=%s", host, path, sid, url.QueryEscape(pad[:min(len(pad), 120)]))
+		getReq, err := http.NewRequestWithContext(ctx, http.MethodGet, getURL, nil)
+		if err != nil {
+			cleanupOnErr()
+			return nil, err
+		}
+		getReq.Header.Set("X-Padding", pad)
+		getReq.Header.Set("Cache-Control", "no-store")
+		getReq.Header.Set("Accept", "application/octet-stream")
+
+		getResp, err := rt.RoundTrip(getReq)
+		if err != nil {
+			cleanupOnErr()
+			return nil, fmt.Errorf("xhttp stream-up GET: %w", err)
+		}
+		if getResp.StatusCode != http.StatusOK {
+			_ = getResp.Body.Close()
+			cleanupOnErr()
+			return nil, fmt.Errorf("xhttp stream-up GET unexpected status %d", getResp.StatusCode)
+		}
+
+		pr, pw := io.Pipe()
+		padUp := randomXHTTPPadding()
+		postURL := fmt.Sprintf("https://%s%s/%s?x_padding=%s", host, path, sid, url.QueryEscape(padUp[:min(len(padUp), 120)]))
+		postReq, err := http.NewRequestWithContext(ctx, http.MethodPost, postURL, pr)
+		if err != nil {
+			_ = pr.Close()
+			_ = pw.Close()
+			_ = getResp.Body.Close()
+			cleanupOnErr()
+			return nil, err
+		}
+		postReq.Header.Set("Content-Type", "application/octet-stream")
+		postReq.Header.Set("Cache-Control", "no-store")
+		postReq.Header.Set("X-Padding", padUp)
+
+		postResp, err := rt.RoundTrip(postReq)
+		if err != nil {
+			_ = pr.Close()
+			_ = pw.Close()
+			_ = getResp.Body.Close()
+			cleanupOnErr()
+			return nil, fmt.Errorf("xhttp stream-up POST: %w", err)
+		}
+		if postResp.StatusCode != http.StatusOK && postResp.StatusCode != http.StatusNoContent {
+			_ = postResp.Body.Close()
+			_ = pr.Close()
+			_ = pw.Close()
+			_ = getResp.Body.Close()
+			cleanupOnErr()
+			return nil, fmt.Errorf("xhttp stream-up POST unexpected status %d", postResp.StatusCode)
+		}
+		return &xhttpStreamOneConn{
+			raw:     conn,
+			tr:      tr,
+			pw:      pw,
+			rc:      getResp.Body,
+			extraRC: postResp.Body,
+			pooled:  pooled,
+		}, nil
+	}
 
 	if mode == "packet-up" {
 		sid := newXHTTPSessionID()
@@ -106,31 +351,33 @@ func DialXHTTP(ctx context.Context, conn net.Conn, opts XHTTPOptions) (net.Conn,
 		getURL := fmt.Sprintf("https://%s%s/%s?x_padding=%s", host, path, sid, url.QueryEscape(pad[:min(len(pad), 120)]))
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, getURL, nil)
 		if err != nil {
-			tr.CloseIdleConnections()
+			cleanupOnErr()
 			return nil, err
 		}
 		req.Header.Set("X-Padding", pad)
 		req.Header.Set("Cache-Control", "no-store")
 		req.Header.Set("Accept", "application/octet-stream")
 
-		resp, err := tr.RoundTrip(req)
+		resp, err := rt.RoundTrip(req)
 		if err != nil {
-			tr.CloseIdleConnections()
+			cleanupOnErr()
 			return nil, fmt.Errorf("xhttp packet-up GET: %w", err)
 		}
 		if resp.StatusCode != http.StatusOK {
 			_ = resp.Body.Close()
-			tr.CloseIdleConnections()
+			cleanupOnErr()
 			return nil, fmt.Errorf("xhttp packet-up GET unexpected status %d", resp.StatusCode)
 		}
 		return &xhttpPacketUpConn{
-			ctx:  ctx,
-			raw:  conn,
-			tr:   tr,
-			host: host,
-			path: path,
-			sid:  sid,
-			rc:   resp.Body,
+			ctx:    ctx,
+			raw:    conn,
+			rt:     rt,
+			tr:     tr,
+			host:   host,
+			path:   path,
+			sid:    sid,
+			rc:     resp.Body,
+			pooled: pooled,
 		}, nil
 	}
 
@@ -142,41 +389,44 @@ func DialXHTTP(ctx context.Context, conn net.Conn, opts XHTTPOptions) (net.Conn,
 	if err != nil {
 		_ = pr.Close()
 		_ = pw.Close()
-		tr.CloseIdleConnections()
+		cleanupOnErr()
 		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/octet-stream")
 	req.Header.Set("Cache-Control", "no-store")
 	req.Header.Set("X-Padding", pad)
 
-	resp, err := tr.RoundTrip(req)
+	resp, err := rt.RoundTrip(req)
 	if err != nil {
 		_ = pr.Close()
 		_ = pw.Close()
-		tr.CloseIdleConnections()
+		cleanupOnErr()
 		return nil, fmt.Errorf("xhttp stream-one POST: %w", err)
 	}
 	if resp.StatusCode != http.StatusOK {
 		_ = resp.Body.Close()
 		_ = pr.Close()
 		_ = pw.Close()
-		tr.CloseIdleConnections()
+		cleanupOnErr()
 		return nil, fmt.Errorf("xhttp stream-one POST unexpected status %d", resp.StatusCode)
 	}
 	return &xhttpStreamOneConn{
-		raw: conn,
-		tr:  tr,
-		pw:  pw,
-		rc:  resp.Body,
+		raw:    conn,
+		tr:     tr,
+		pw:     pw,
+		rc:     resp.Body,
+		pooled: pooled,
 	}, nil
 }
 
 type xhttpStreamOneConn struct {
-	raw    net.Conn
-	tr     *http2.Transport
-	pw     *io.PipeWriter
-	rc     io.ReadCloser
-	closed atomic.Bool
+	raw     net.Conn
+	tr      *http2.Transport
+	pw      *io.PipeWriter
+	rc      io.ReadCloser
+	extraRC io.ReadCloser
+	pooled  bool
+	closed  atomic.Bool
 }
 
 func (c *xhttpStreamOneConn) Read(p []byte) (int, error)  { return c.rc.Read(p) }
@@ -190,7 +440,15 @@ func (c *xhttpStreamOneConn) Close() error {
 	if c.rc != nil {
 		_ = c.rc.Close()
 	}
-	c.tr.CloseIdleConnections()
+	if c.extraRC != nil {
+		_ = c.extraRC.Close()
+	}
+	if c.pooled {
+		return nil
+	}
+	if c.tr != nil {
+		c.tr.CloseIdleConnections()
+	}
 	return c.raw.Close()
 }
 
@@ -203,11 +461,13 @@ func (c *xhttpStreamOneConn) SetWriteDeadline(t time.Time) error { return c.raw.
 type xhttpPacketUpConn struct {
 	ctx    context.Context
 	raw    net.Conn
+	rt     xhttpRoundTripper
 	tr     *http2.Transport
 	host   string
 	path   string
 	sid    string
 	rc     io.ReadCloser
+	pooled bool
 	wMu    sync.Mutex
 	seq    uint64
 	closed atomic.Bool
@@ -241,7 +501,7 @@ func (c *xhttpPacketUpConn) Write(p []byte) (int, error) {
 		req.Header.Set("Content-Type", "application/octet-stream")
 		req.Header.Set("Cache-Control", "no-store")
 		req.Header.Set("X-Padding", randomXHTTPPadding())
-		resp, err := c.tr.RoundTrip(req)
+		resp, err := c.rt.RoundTrip(req)
 		if err != nil {
 			return total, fmt.Errorf("xhttp packet-up POST seq=%d: %w", seq, err)
 		}
@@ -262,7 +522,12 @@ func (c *xhttpPacketUpConn) Close() error {
 	if c.rc != nil {
 		_ = c.rc.Close()
 	}
-	c.tr.CloseIdleConnections()
+	if c.pooled {
+		return nil
+	}
+	if c.tr != nil {
+		c.tr.CloseIdleConnections()
+	}
 	return c.raw.Close()
 }
 
@@ -272,7 +537,8 @@ func (c *xhttpPacketUpConn) SetDeadline(t time.Time) error      { return c.raw.S
 func (c *xhttpPacketUpConn) SetReadDeadline(t time.Time) error  { return c.raw.SetReadDeadline(t) }
 func (c *xhttpPacketUpConn) SetWriteDeadline(t time.Time) error { return c.raw.SetWriteDeadline(t) }
 
-// NewXHTTPHandler returns an http.Handler supporting both stream-one (POST /path)
+// NewXHTTPHandler returns an http.Handler supporting stream-one (POST /path),
+// stream-up (GET /path/{sid} + persistent streaming POST /path/{sid}),
 // and packet-up (GET /path/{sid} + sequential POST /path/{sid}/{seq}) for servers/tests.
 func NewXHTTPHandler(basePath string, onStream func(net.Conn)) http.Handler {
 	base := normalizeXHTTPPath(basePath)
@@ -336,7 +602,7 @@ func NewXHTTPHandler(basePath string, onStream func(net.Conn)) http.Handler {
 		rest := strings.TrimPrefix(p, base+"/")
 		parts := strings.Split(rest, "/")
 
-		// packet-up download: GET {base}/{sid}
+		// stream-up / packet-up download: GET {base}/{sid}
 		if len(parts) == 1 && r.Method == http.MethodGet && parts[0] != "" {
 			sid := parts[0]
 			fl, ok := w.(http.Flusher)
@@ -361,6 +627,31 @@ func NewXHTTPHandler(basePath string, onStream func(net.Conn)) http.Handler {
 
 			c := &xhttpServerConn{r: sess.pr, w: w, fl: fl}
 			onStream(c)
+			return
+		}
+
+		// stream-up upload: persistent streaming POST {base}/{sid}
+		if len(parts) == 1 && r.Method == http.MethodPost && parts[0] != "" {
+			sid := parts[0]
+			fl, ok := w.(http.Flusher)
+			if !ok {
+				http.Error(w, "streaming unsupported", http.StatusInternalServerError)
+				return
+			}
+			sess := getOrCreate(sid)
+			if sess.closed.Load() {
+				http.Error(w, "session closed", http.StatusGone)
+				return
+			}
+			w.Header().Set("Cache-Control", "no-store")
+			w.Header().Set("X-Padding", randomXHTTPPadding())
+			w.WriteHeader(http.StatusOK)
+			fl.Flush()
+
+			_, err := io.Copy(sess.pw, r.Body)
+			if err != nil && !errors.Is(err, io.ErrClosedPipe) {
+				_ = sess.pw.CloseWithError(err)
+			}
 			return
 		}
 

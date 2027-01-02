@@ -458,7 +458,7 @@ func runEngine(cfg *config.Config, cfgPath, profile string, sets []string) {
 func printUsage() {
 	fmt.Println("Usage: kwik <command> [options]")
 	fmt.Println("  run -c <config.jsonc>          Start Kwik client or server (SIGHUP reloads rules)")
-	fmt.Println("  ctl [-api url] [-json] <act>   Live control (status, mode, conns, kill, trace, mitm rules, reload, select, metrics, probe)")
+	fmt.Println("  ctl [-api url] [-json] <act>   Live control (status, mode, conns, trace, mitm rules, subscriptions, cache, ebpf, bench, reload)")
 	fmt.Println("  diff [opts] <a.jsonc> <b.jsonc> Structural JSONC config or profile diff")
 	fmt.Println("  top [-api url] [-interval 1s]  Live terminal traffic & connection monitor")
 	fmt.Println("  bench [-mb 32] [-json]         Loopback splice(2) vs userspace TUN benchmark")

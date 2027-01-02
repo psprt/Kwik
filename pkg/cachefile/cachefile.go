@@ -152,6 +152,45 @@ func (s *Store) ClearFakeIP() {
 	s.mu.Unlock()
 }
 
+// ClearDNSCache removes persisted DNS wire cache entries.
+func (s *Store) ClearDNSCache() {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.snap.DNSCache = make(map[string]CachedDNS)
+	s.dirty = true
+	s.mu.Unlock()
+}
+
+// Stats returns a summary of persisted cache counts and metadata.
+func (s *Store) Stats() map[string]any {
+	if s == nil {
+		return map[string]any{
+			"enabled": false,
+		}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var sizeBytes int64
+	if s.path != "" {
+		if fi, err := os.Stat(s.path); err == nil {
+			sizeBytes = fi.Size()
+		}
+	}
+	return map[string]any{
+		"enabled":         true,
+		"path":            s.path,
+		"size_bytes":      sizeBytes,
+		"selected_groups": len(s.snap.SelectedGroups),
+		"fakeip4_entries": len(s.snap.FakeIP4),
+		"fakeip6_entries": len(s.snap.FakeIP6),
+		"dns_entries":     len(s.snap.DNSCache),
+		"dirty":           s.dirty,
+		"updated_at":      s.snap.UpdatedAt,
+	}
+}
+
 // Flush writes the snapshot atomically if dirty (or if force is true).
 func (s *Store) Flush(force bool) error {
 	if s == nil || s.path == "" {

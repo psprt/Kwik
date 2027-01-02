@@ -219,8 +219,8 @@ func TestVLESSVisionAndStandardInterop(t *testing.T) {
 }
 
 func TestXHTTPStreamOnePacketUpAndURIRoundTrip(t *testing.T) {
-	// URI parse verification for XHTTP / SplitHTTP
-	node, err := sub.ParseURI("vless://11111111-2222-3333-4444-555555555555@example.com:443?type=xhttp&security=tls&sni=example.com&path=/api/v1/stream&mode=packet-up&fp=chrome#xhttp-node")
+	// URI parse verification for XHTTP / SplitHTTP incl. mux params
+	node, err := sub.ParseURI("vless://11111111-2222-3333-4444-555555555555@example.com:443?type=xhttp&security=tls&sni=example.com&path=/api/v1/stream&mode=stream-up&max_conns=2&max_reuse=16&fp=chrome#xhttp-node")
 	if err != nil {
 		t.Fatalf("ParseURI xhttp failed: %v", err)
 	}
@@ -228,7 +228,7 @@ func TestXHTTPStreamOnePacketUpAndURIRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ToOutbound xhttp failed: %v", err)
 	}
-	if obCfg.Transport != "xhttp+utls" || obCfg.XHTTPMode != "packet-up" || obCfg.XHTTPPath != "/api/v1/stream" {
+	if obCfg.Transport != "xhttp+utls" || obCfg.XHTTPMode != "stream-up" || obCfg.XHTTPPath != "/api/v1/stream" || obCfg.XHTTPMaxConns != 2 || obCfg.XHTTPMaxReuse != 16 {
 		t.Fatalf("unexpected xhttp outbound config: %+v", obCfg)
 	}
 
@@ -247,7 +247,7 @@ func TestXHTTPStreamOnePacketUpAndURIRoundTrip(t *testing.T) {
 	go func() { _ = srv.Serve(ln) }()
 	defer srv.Close()
 
-	for _, mode := range []string{"stream-one", "packet-up"} {
+	for _, mode := range []string{"stream-one", "stream-up", "packet-up"} {
 		t.Run(mode, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
@@ -281,6 +281,88 @@ func TestXHTTPStreamOnePacketUpAndURIRoundTrip(t *testing.T) {
 			}
 		})
 	}
+
+	// Verify multiplexed H2 connection reuse: 4 concurrent streams share 1 TLS/TCP accept.
+	t.Run("h2-mux-reuse", func(t *testing.T) {
+		muxLnRaw, err := tls.Listen("tcp", "127.0.0.1:0", tlsCfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer muxLnRaw.Close()
+		var accepts int
+		var aMu sync.Mutex
+		cl := &countingListener{Listener: muxLnRaw, onAccept: func() {
+			aMu.Lock()
+			accepts++
+			aMu.Unlock()
+		}}
+		muxSrv := &http.Server{Handler: handler}
+		_ = http2.ConfigureServer(muxSrv, &http2.Server{})
+		go func() { _ = muxSrv.Serve(cl) }()
+		defer muxSrv.Close()
+
+		var wg sync.WaitGroup
+		errs := make(chan error, 4)
+		for i := 0; i < 4; i++ {
+			wg.Add(1)
+			go func(idx int) {
+				defer wg.Done()
+				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				c, err := transport.DialOuterStream(ctx, cl.Addr().String(), transport.OuterOptions{
+					Transport:     "xhttp+tls",
+					ServerName:    "127.0.0.1",
+					Insecure:      true,
+					XHTTPMode:     "stream-up",
+					XHTTPPath:     "/split",
+					XHTTPMaxConns: 1,
+					XHTTPMaxReuse: 8,
+				})
+				if err != nil {
+					errs <- err
+					return
+				}
+				defer c.Close()
+				msg := []byte("mux-stream-ok-" + string(rune('0'+idx)))
+				if _, err := c.Write(msg); err != nil {
+					errs <- err
+					return
+				}
+				buf := make([]byte, len(msg))
+				if _, err := io.ReadFull(c, buf); err != nil {
+					errs <- err
+					return
+				}
+				if !bytes.Equal(buf, msg) {
+					errs <- io.ErrUnexpectedEOF
+				}
+			}(i)
+		}
+		wg.Wait()
+		close(errs)
+		for err := range errs {
+			t.Fatalf("h2-mux stream error: %v", err)
+		}
+		aMu.Lock()
+		gotAccepts := accepts
+		aMu.Unlock()
+		if gotAccepts != 1 {
+			t.Fatalf("expected 1 pooled TLS/TCP accept for 4 concurrent XHTTP streams, got %d", gotAccepts)
+		}
+	})
+}
+
+type countingListener struct {
+	net.Listener
+	onAccept func()
+}
+
+func (l *countingListener) Accept() (net.Conn, error) {
+	c, err := l.Listener.Accept()
+	if err == nil && l.onAccept != nil {
+		l.onAccept()
+	}
+	return c, err
 }
 
 func TestGRPCUnknownFieldAndHTTPUpgradeEarlyData(t *testing.T) {

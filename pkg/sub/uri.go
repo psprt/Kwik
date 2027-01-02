@@ -111,7 +111,7 @@ func ParseURI(raw string) (*Node, error) {
 			}
 		}
 	}
-	for _, k := range []string{"fp", "flow", "path", "host", "serviceName", "mode", "padding_scheme", "plugin", "obfs", "obfs-password"} {
+	for _, k := range []string{"fp", "flow", "path", "host", "serviceName", "mode", "max_conns", "max_reuse", "padding_scheme", "plugin", "obfs", "obfs-password"} {
 		if v := q.Get(k); v != "" {
 			n.Extra[k] = v
 		}
@@ -290,6 +290,12 @@ func (n *Node) ToOutbound(tag string) (config.Outbound, error) {
 		if strings.EqualFold(n.Network, "xhttp") || strings.EqualFold(n.Network, "splithttp") {
 			out.XHTTPPath = n.Extra["path"]
 			out.XHTTPMode = n.Extra["mode"]
+			if v, err := strconv.Atoi(n.Extra["max_conns"]); err == nil && v > 0 {
+				out.XHTTPMaxConns = v
+			}
+			if v, err := strconv.Atoi(n.Extra["max_reuse"]); err == nil && v > 0 {
+				out.XHTTPMaxReuse = v
+			}
 		}
 		out.PaddingScheme = n.Extra["padding_scheme"]
 		out.UDPRelayMode = n.Extra["udp_relay_mode"]
