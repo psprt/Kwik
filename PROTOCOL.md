@@ -1,5 +1,7 @@
 # KPP/1 & Route A-Lite Protocol Architecture
 
+> **Next-Generation Draft**: The full design blueprint for **KPP/2** (encrypted envelope header, multi-user `uTag`, 0-RTT tickets, credit-based DRR Mux v2, `ModeDirectSplice`, programmable padding, seamless `SessionID` migration, UDP FEC, and opt-in AI/observability `MetaTLV`) lives in [docs/KPP-2-DRAFT.md](docs/KPP-2-DRAFT.md).
+
 ## 1. KPP/1 Native Protocol
 
 KPP/1 (Kwik Proxy Protocol v1) supports **dual composable outer transports**:
