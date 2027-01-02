@@ -45,7 +45,7 @@ import (
 	"golang.org/x/net/http2"
 )
 
-const kwikVersion = "1.0.0"
+const kwikVersion = "1.0.0-beta.1"
 
 type tunnelSession interface {
 	OpenTCP(targetAddr string) (io.ReadWriteCloser, error)

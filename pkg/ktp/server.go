@@ -17,8 +17,8 @@ import (
 )
 
 const (
-	embeddedVersion = "1.0.0-kwik"
-	ktpAppVer       = "1.0.0"
+	embeddedVersion = "1.0.0-beta.1-kwik"
+	ktpAppVer       = "1.0.0-beta.1"
 )
 
 // Server embeds Kwikr's KTP/1 signaling/relay Hub, headless E2EE EdgePeer,

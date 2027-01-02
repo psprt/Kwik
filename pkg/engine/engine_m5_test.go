@@ -69,7 +69,7 @@ func TestEngineM5GroupsExplainNLRuleSandboxAndMCP(t *testing.T) {
 	}
 	defer hResp.Body.Close()
 	var health map[string]any
-	if err := json.NewDecoder(hResp.Body).Decode(&health); err != nil || health["version"] != "1.0.0" || health["sandbox_active"] != true {
+	if err := json.NewDecoder(hResp.Body).Decode(&health); err != nil || health["version"] != "1.0.0-beta.1" || health["sandbox_active"] != true {
 		t.Fatalf("unexpected /health: %+v err=%v", health, err)
 	}
 

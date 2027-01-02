@@ -121,7 +121,7 @@ func (m *Manager) Refresh(ctx context.Context, tag string) ([]config.Outbound, e
 	if err != nil {
 		return m.recordFailure(st, err)
 	}
-	req.Header.Set("User-Agent", "kwik/1.0.0")
+	req.Header.Set("User-Agent", "kwik/1.0.0-beta.1")
 	resp, err := m.client.Do(req)
 	if err != nil {
 		return m.recordFailure(st, err)
