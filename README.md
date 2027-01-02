@@ -14,7 +14,7 @@ Documentation (ZH / EN): **[https://kwik.psprt.workers.dev](https://kwik.psprt.w
 | **MITM Inspection & Rewrite** | `pkg/mitm` | Pure-Go local CA (`kwik ca`), Gzip/Deflate/Brotli body rewrite, `reject-tinygif`, structured `RewriteDiff`, parent `conn_id`/`seq` sub-request correlation, and live `/mitm/rules` CRUD |
 | **AI Agent Sandbox & MCP** | `pkg/mcp`, `pkg/nlrule`, `pkg/dlp`, `pkg/llm`, `pkg/engine/sandbox.go` | Zero-dependency MCP server (`kwik mcp`, `POST /mcp`, remote **`/ktp-mcp`** + `kwik mcp-remote`, **10 tools** incl. `kwik_llm_stats`), **Egress DLP** (`block`/`redact`/`audit`), **Semantic LLM Observer** (OpenAI/Anthropic/Gemini/Ollama JSON & SSE, TTFT, cost, `429`/`529` failover), **Cassette Record & Replay**, **HITL real-time approval queue**, App-Aware Smart Routing, and `kwik evolve` |
 | **Private Remote Access (`KTP/1`)** | `pkg/ktp`, `pkg/outbound/ktp_exit.go` | Zero-driver app-layer E2EE suite (P-256 ECDH + cached AES-256-GCM + 32 KB `sync.Pool`): **`KTP Egress`** (TCP + UDP-over-KTP + **`KTP Direct`** UDP upgrade with automatic WS fallback), **`KTP Grants`**, **`KTP Funnel`**, **`KTP Shell`** (`kwik ssh-proxy`), Drive/Inbox/WOL |
-| **DNS v3, Profiles & State Cache** | `pkg/dns`, `pkg/cachefile`, `pkg/config` | Single-template **`profiles`** (`--profile`/`--set`), atomic `cache_file` (`/tmp` RAM mode), `udp/tcp/tls/https/quic` upstreams with `detour`, ordered `dns.rules`, `auto_aaaa_reject`, `optimistic` SWR cache, batch `{tag}` rule-sets, and zero-drop reload |
+| **DNS v3, Profiles & State Cache** | `pkg/dns`, `pkg/cachefile`, `pkg/config` | Single-template **`profiles`** (`--profile`/`--set`), atomic `cache_file` (`/tmp` RAM mode), dual-stack **Fake-IP (`198.18.0.0/15` + `fc00::/18`)**, `udp/tcp/tls/https/quic` upstreams with `detour`, ordered `dns.rules`, `auto_aaaa_reject`, `optimistic` SWR cache, batch `{tag}` rule-sets, and zero-drop reload |
 | **Router v3, Groups & Dual-Stack TUN** | `pkg/router`, `pkg/tun`, `pkg/fw`, `pkg/engine/group.go` | Declarative `action` rules, `subnet_rules`, **`smart`** (EWMA TTFB + sticky) & **`load-balance`** groups, pure-Go IPv4/IPv6 TUN (RFC 7323 4 MiB), Linux `REDIRECT/TPROXY` with `fe80::/10` link-local passthrough exclusion, `low_memory` & `kwik-ram.sh` |
 | **Interoperable Transport Adapters** | `pkg/kpp`, `pkg/transport`, `pkg/outbound` | Native `KPP/1` (`dual`/`auto`) plus modular adapters: `VLESS` (Vision), `Trojan`, `Shadowsocks`/SIP022 2022, `AnyTLS v2` (idle pool), `TUIC v5` (0-RTT/CC), `Hysteria2`, `WireGuard`, `MASQUE` (RFC 9114/9298), `NaiveProxy` (H2/H3), `ShadowTLS v3`, `TLS Fragment`, `SSH`, `SOCKS5`/`HTTP(S)`, universal `detour`, and inbound auth + TLS |
 
@@ -43,7 +43,7 @@ Documentation (ZH / EN): **[https://kwik.psprt.workers.dev](https://kwik.psprt.w
 | `gateway.dns_listen` | `:1053` | Optional LAN Gateway DNS listener |
 | `kwikr` (`KTP/1`) | `127.0.0.1:8787` | Embedded KTP/1 Hub, EdgePeer, Egress, Funnel, Shell, Grants & WOL |
 | `kwik-desktop` UI | `127.0.0.1:10819` | Desktop embedded control UI listener |
-| `tun` interface | `kwik0` / `172.24.0.1/30` | Pure-Go IPv4 + IPv6 L3 TUN + Fake-IP `198.18.0.0/15` |
+| `tun` interface | `kwik0` / `172.24.0.1/30` | Pure-Go IPv4 + IPv6 L3 TUN + dual-stack Fake-IP (`198.18.0.0/15` & `fc00::/18`) |
 
 ## CLI Usage
 
