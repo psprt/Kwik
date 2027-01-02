@@ -26,6 +26,7 @@ type TUNOptions struct {
 type RouteOptions struct {
 	Name         string
 	CIDR         string
+	CIDR6        string   // Optional IPv6 TUN address CIDR (e.g. "fdfe:dcba:9876::1/126")
 	MTU          int
 	AutoRoute    bool
 	RoutingMark  uint32   // Linux SO_MARK bypass mark

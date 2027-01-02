@@ -329,6 +329,7 @@ type Inbound struct {
 	// TUN-specific options (type == "tun")
 	InterfaceName          string   `json:"interface_name,omitempty"` // defaults to "kwik0"
 	Inet4Address           string   `json:"inet4_address,omitempty"`  // defaults to "172.24.0.1/30"
+	Inet6Address           string   `json:"inet6_address,omitempty"`  // optional IPv6 TUN address (e.g. "fdfe:dcba:9876::1/126")
 	MTU                    int      `json:"mtu,omitempty"`            // defaults to 1500
 	AutoRoute              bool     `json:"auto_route,omitempty"`
 	StrictRoute            bool     `json:"strict_route,omitempty"`
@@ -1006,6 +1007,12 @@ func (c *Config) Validate() error {
 			if in.Inet4Address != "" {
 				if _, err := netip.ParsePrefix(in.Inet4Address); err != nil {
 					return fmt.Errorf("inbound %q (tun): invalid inet4_address %q: %w", in.Tag, in.Inet4Address, err)
+				}
+			}
+			if in.Inet6Address != "" {
+				pfx, err := netip.ParsePrefix(in.Inet6Address)
+				if err != nil || !pfx.Addr().Is6() {
+					return fmt.Errorf("inbound %q (tun): invalid inet6_address %q", in.Tag, in.Inet6Address)
 				}
 			}
 			if in.MTU < 0 || in.MTU > 65535 {

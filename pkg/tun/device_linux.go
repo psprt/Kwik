@@ -40,6 +40,7 @@ type LinuxTUNOptions struct {
 type LinuxRouteOptions struct {
 	Name         string
 	CIDR         string
+	CIDR6        string
 	MTU          int
 	AutoRoute    bool
 	RoutingMark  uint32
@@ -78,6 +79,7 @@ func ConfigureInterfaceWithOptions(opts RouteOptions) error {
 	return ConfigureLinuxRoutes(LinuxRouteOptions{
 		Name:         opts.Name,
 		CIDR:         opts.CIDR,
+		CIDR6:        opts.CIDR6,
 		MTU:          opts.MTU,
 		AutoRoute:    opts.AutoRoute,
 		RoutingMark:  opts.RoutingMark,
@@ -194,55 +196,112 @@ func ConfigureLinuxInterface(name, cidr string, mtu int, autoRoute bool) error {
 	})
 }
 
-// ConfigureLinuxRoutes configures addressing and either policy-routing table exclusion
-// (when RoutingMark or RouteTable is specified) or legacy split /1 default routes.
-func ConfigureLinuxRoutes(opts LinuxRouteOptions) error {
+func buildLinuxRouteCommands(opts LinuxRouteOptions) (cmds, cleanups [][]string) {
 	mtu := opts.MTU
 	if mtu <= 0 {
 		mtu = 1500
 	}
-	cmds := [][]string{
-		{"ip", "addr", "replace", opts.CIDR, "dev", opts.Name},
-		{"ip", "link", "set", "dev", opts.Name, "mtu", strconv.Itoa(mtu), "up"},
+	if opts.CIDR != "" {
+		cmds = append(cmds, []string{"ip", "addr", "replace", opts.CIDR, "dev", opts.Name})
 	}
-	var cleanups [][]string
-	if opts.AutoRoute {
-		if opts.RouteTable > 0 || opts.RoutingMark > 0 {
-			table := opts.RouteTable
-			if table == 0 {
-				table = 200
+	if opts.CIDR6 != "" {
+		cmds = append(cmds, []string{"ip", "-6", "addr", "replace", opts.CIDR6, "dev", opts.Name})
+	}
+	cmds = append(cmds, []string{"ip", "link", "set", "dev", opts.Name, "mtu", strconv.Itoa(mtu), "up"})
+
+	if !opts.AutoRoute {
+		return cmds, cleanups
+	}
+	var exclV4, exclV6 []string
+	seenFe80 := false
+	for _, raw := range opts.ExcludeCIDRs {
+		c := strings.TrimSpace(raw)
+		if c == "" {
+			continue
+		}
+		if strings.Contains(c, ":") {
+			if strings.EqualFold(c, "fe80::/10") {
+				seenFe80 = true
 			}
-			tableStr := strconv.Itoa(table)
-			cmds = append(cmds,
-				[]string{"ip", "route", "replace", "default", "dev", opts.Name, "table", tableStr},
-			)
+			exclV6 = append(exclV6, c)
+		} else {
+			exclV4 = append(exclV4, c)
+		}
+	}
+
+	if opts.RouteTable > 0 || opts.RoutingMark > 0 {
+		table := opts.RouteTable
+		if table == 0 {
+			table = 200
+		}
+		tableStr := strconv.Itoa(table)
+		mark := fmt.Sprintf("0x%x", opts.RoutingMark)
+
+		if opts.CIDR != "" {
+			cmds = append(cmds, []string{"ip", "route", "replace", "default", "dev", opts.Name, "table", tableStr})
 			cleanups = append(cleanups, []string{"ip", "route", "flush", "table", tableStr})
-			for _, cidr := range opts.ExcludeCIDRs {
-				c := strings.TrimSpace(cidr)
-				if c != "" {
-					cmds = append(cmds, []string{"ip", "rule", "add", "to", c, "lookup", "main", "priority", "9000"})
-					cleanups = append(cleanups, []string{"ip", "rule", "del", "to", c, "lookup", "main", "priority", "9000"})
-				}
+			for _, c := range exclV4 {
+				cmds = append(cmds, []string{"ip", "rule", "add", "to", c, "lookup", "main", "priority", "9000"})
+				cleanups = append(cleanups, []string{"ip", "rule", "del", "to", c, "lookup", "main", "priority", "9000"})
 			}
 			if opts.RoutingMark > 0 {
-				mark := fmt.Sprintf("0x%x", opts.RoutingMark)
 				cmds = append(cmds, []string{"ip", "rule", "add", "not", "fwmark", mark, "lookup", tableStr, "priority", "10000"})
 				cleanups = append(cleanups, []string{"ip", "rule", "del", "not", "fwmark", mark, "lookup", tableStr, "priority", "10000"})
 			} else {
 				cmds = append(cmds, []string{"ip", "rule", "add", "lookup", tableStr, "priority", "10000"})
 				cleanups = append(cleanups, []string{"ip", "rule", "del", "lookup", tableStr, "priority", "10000"})
 			}
-		} else {
-			cmds = append(cmds,
-				[]string{"ip", "route", "replace", "0.0.0.0/1", "dev", opts.Name},
-				[]string{"ip", "route", "replace", "128.0.0.0/1", "dev", opts.Name},
-			)
-			cleanups = append(cleanups,
-				[]string{"ip", "route", "del", "0.0.0.0/1", "dev", opts.Name},
-				[]string{"ip", "route", "del", "128.0.0.0/1", "dev", opts.Name},
-			)
 		}
+
+		if opts.CIDR6 != "" {
+			cmds = append(cmds, []string{"ip", "-6", "route", "replace", "default", "dev", opts.Name, "table", tableStr})
+			cleanups = append(cleanups, []string{"ip", "-6", "route", "flush", "table", tableStr})
+			// Always exclude IPv6 link-local (fe80::/10) so ND/RA/DHCPv6 keep working.
+			if !seenFe80 {
+				exclV6 = append([]string{"fe80::/10"}, exclV6...)
+			}
+			for _, c := range exclV6 {
+				cmds = append(cmds, []string{"ip", "-6", "rule", "add", "to", c, "lookup", "main", "priority", "9000"})
+				cleanups = append(cleanups, []string{"ip", "-6", "rule", "del", "to", c, "lookup", "main", "priority", "9000"})
+			}
+			if opts.RoutingMark > 0 {
+				cmds = append(cmds, []string{"ip", "-6", "rule", "add", "not", "fwmark", mark, "lookup", tableStr, "priority", "10000"})
+				cleanups = append(cleanups, []string{"ip", "-6", "rule", "del", "not", "fwmark", mark, "lookup", tableStr, "priority", "10000"})
+			} else {
+				cmds = append(cmds, []string{"ip", "-6", "rule", "add", "lookup", tableStr, "priority", "10000"})
+				cleanups = append(cleanups, []string{"ip", "-6", "rule", "del", "lookup", tableStr, "priority", "10000"})
+			}
+		}
+		return cmds, cleanups
 	}
+
+	if opts.CIDR != "" {
+		cmds = append(cmds,
+			[]string{"ip", "route", "replace", "0.0.0.0/1", "dev", opts.Name},
+			[]string{"ip", "route", "replace", "128.0.0.0/1", "dev", opts.Name},
+		)
+		cleanups = append(cleanups,
+			[]string{"ip", "route", "del", "0.0.0.0/1", "dev", opts.Name},
+			[]string{"ip", "route", "del", "128.0.0.0/1", "dev", opts.Name},
+		)
+	}
+	if opts.CIDR6 != "" {
+		cmds = append(cmds,
+			[]string{"ip", "-6", "route", "replace", "::/1", "dev", opts.Name},
+			[]string{"ip", "-6", "route", "replace", "8000::/1", "dev", opts.Name},
+		)
+		cleanups = append(cleanups,
+			[]string{"ip", "-6", "route", "del", "::/1", "dev", opts.Name},
+			[]string{"ip", "-6", "route", "del", "8000::/1", "dev", opts.Name},
+		)
+	}
+	return cmds, cleanups
+}
+
+// ConfigureLinuxRoutes configures IPv4/IPv6 addressing and either policy-routing table exclusion
+// (when RoutingMark or RouteTable is specified) or legacy split /1 default routes.
+func ConfigureLinuxRoutes(opts LinuxRouteOptions) error {
+	cmds, cleanups := buildLinuxRouteCommands(opts)
 	// Best-effort cleanup of any prior rules registered for this interface.
 	TeardownLinuxRoutes(opts.Name)
 	for i := len(cleanups) - 1; i >= 0; i-- {

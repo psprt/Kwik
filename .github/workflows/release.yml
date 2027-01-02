@@ -5,6 +5,12 @@ on:
     tags:
       - 'v*'
   workflow_dispatch:
+    inputs:
+      include_gui:
+        description: 'Also build Desktop GUI and Android APKs'
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -25,28 +31,33 @@ jobs:
       - name: Run full test suite (with race detector)
         run: go test -race -count=1 -timeout 120s ./...
 
-      - name: Build CLI, Desktop GUI, and Mobile/macOS source archives
+      - name: Build CLI binaries (static CGO_ENABLED=0)
         if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
         run: |
           mkdir -p dist
           # 1. Core CLI binaries (headless, static CGO_ENABLED=0)
-          for target in "linux amd64" "linux arm64" "darwin amd64" "darwin arm64" "windows amd64" "windows arm64"; do
+          for target in "linux amd64" "linux arm64" "linux arm 7" "linux 386" "linux riscv64"; do
             set -- $target
-            ext=""
-            if [ "$1" = "windows" ]; then ext=".exe"; fi
-            GOOS="$1" GOARCH="$2" CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o "dist/kwik-$1-$2$ext" ./cmd/kwik
+            goos="$1"; goarch="$2"; goarm="${3:-}"
+            label="${goos}-${goarch}"
+            if [ -n "$goarm" ]; then label="${goos}-armv${goarm}"; fi
+            (
+              export GOOS="$goos" GOARCH="$goarch" CGO_ENABLED=0
+              if [ -n "$goarm" ]; then export GOARM="$goarm"; else unset GOARM || true; fi
+              go build -trimpath -ldflags="-s -w" -o "dist/kwik-${label}" ./cmd/kwik
+            )
           done
 
-          # 2. Separate Desktop GUI binaries (bilingual ZH/EN, embeds web-board UI)
-          for target in "linux amd64" "linux arm64" "darwin amd64" "darwin arm64" "windows amd64" "windows arm64"; do
-            set -- $target
-            ext=""
-            if [ "$1" = "windows" ]; then ext=".exe"; fi
-            GOOS="$1" GOARCH="$2" CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o "dist/kwik-desktop-$1-$2$ext" ./clients/desktop
-          done
-
-          # 3. Android & macOS SwiftUI menu-bar source archive
-          tar -czf dist/kwik-mobile-macos-src.tar.gz clients/android clients/macos-menubar
+          # 2. Optional Desktop GUI + source archive when include_gui=true
+          if [ "${{ inputs.include_gui }}" = "true" ]; then
+            for target in "linux amd64" "linux arm64" "darwin amd64" "darwin arm64" "windows amd64" "windows arm64"; do
+              set -- $target
+              ext=""
+              if [ "$1" = "windows" ]; then ext=".exe"; fi
+              GOOS="$1" GOARCH="$2" CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o "dist/kwik-desktop-$1-$2$ext" ./clients/desktop
+            done
+            tar -czf dist/kwik-mobile-macos-src.tar.gz clients/android clients/macos-menubar
+          fi
           ls -lh dist
 
       - name: Upload core artifacts
@@ -81,7 +92,7 @@ jobs:
           path: dist-openwrt/*
 
   build-android:
-    if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' && inputs.include_gui == true
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -154,7 +165,7 @@ jobs:
 
   publish-release:
     needs: [build-core, build-openwrt, build-android]
-    if: startsWith(github.ref, 'refs/tags/')
+    if: ${{ always() && startsWith(github.ref, 'refs/tags/') && needs.build-core.result == 'success' && needs.build-openwrt.result == 'success' && (needs.build-android.result == 'success' || needs.build-android.result == 'skipped') }}
     runs-on: ubuntu-latest
     steps:
       - name: Download build artifacts
@@ -166,7 +177,8 @@ jobs:
       - name: Generate SHA256SUMS.txt
         run: |
           cd release-dist
-          sha256sum kwik-* libkwik.aar > SHA256SUMS.txt
+          files=$(ls kwik-* libkwik.aar 2>/dev/null || true)
+          sha256sum $files > SHA256SUMS.txt
           ls -lh
           cat SHA256SUMS.txt
 

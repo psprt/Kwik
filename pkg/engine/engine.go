@@ -45,7 +45,7 @@ import (
 	"golang.org/x/net/http2"
 )
 
-const kwikVersion = "0.7.0-alpha.1"
+const kwikVersion = "1.0.0"
 
 type tunnelSession interface {
 	OpenTCP(targetAddr string) (io.ReadWriteCloser, error)
@@ -592,10 +592,11 @@ func (e *Engine) Start() (map[string]string, error) {
 				_ = e.Close()
 				return nil, err
 			}
-			if in.Inet4Address != "" {
+			if in.Inet4Address != "" || in.Inet6Address != "" {
 				if err := tun.ConfigureInterfaceWithOptions(tun.RouteOptions{
 					Name:         dev.Name(),
 					CIDR:         in.Inet4Address,
+					CIDR6:        in.Inet6Address,
 					MTU:          in.MTU,
 					AutoRoute:    in.AutoRoute,
 					RoutingMark:  e.cfg.Route.RoutingMark,

@@ -231,7 +231,7 @@ func TestEngineM4SRSTUNFakeIPAndKwikr(t *testing.T) {
 	}
 	defer hResp.Body.Close()
 	var hData map[string]any
-	if err := json.NewDecoder(hResp.Body).Decode(&hData); err != nil || hData["ok"] != true || hData["version"] != "0.7.0-alpha.1" {
+	if err := json.NewDecoder(hResp.Body).Decode(&hData); err != nil || hData["ok"] != true || hData["version"] != "1.0.0" {
 		t.Fatalf("unexpected api /health: %+v err=%v", hData, err)
 	}
 

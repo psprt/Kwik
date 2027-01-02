@@ -5,13 +5,14 @@ set -euo pipefail
 # Usage: ./scripts/package-openwrt.sh <version> <dist_dir> [arch_filter]
 # Compatible with OpenWrt 21.02 (e.g. GL.iNet Brume 3 / ARM64) through OpenWrt 24.x.
 
-VERSION="${1:-0.7.0-alpha.1}"
+VERSION="${1:-1.0.0}"
 DIST_DIR="${2:-dist-openwrt}"
 ARCH_FILTER="${3:-}"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 INIT_SRC="$REPO_ROOT/packaging/openwrt/kwik.init"
+RAM_SRC="$REPO_ROOT/packaging/openwrt/kwik-ram.sh"
 CONF_SRC="$REPO_ROOT/packaging/openwrt/config.jsonc"
 
 mkdir -p "$DIST_DIR"
@@ -48,6 +49,8 @@ for entry in "${TARGETS[@]}"; do
     go build -trimpath -ldflags="-s -w" -o "$bin_out" ./cmd/kwik
   )
   chmod 0755 "$bin_out"
+  cp "$RAM_SRC" "$stage/data/usr/bin/kwik-ram.sh"
+  chmod 0755 "$stage/data/usr/bin/kwik-ram.sh"
   cp "$INIT_SRC" "$stage/data/etc/init.d/kwik"
   chmod 0755 "$stage/data/etc/init.d/kwik"
   cp "$CONF_SRC" "$stage/data/etc/kwik/config.jsonc"
@@ -57,6 +60,8 @@ for entry in "${TARGETS[@]}"; do
   tarball_stage="$stage/tarball"
   mkdir -p "$tarball_stage/usr/bin" "$tarball_stage/etc/init.d" "$tarball_stage/etc/kwik"
   cp "$bin_out" "$tarball_stage/usr/bin/kwik"
+  cp "$RAM_SRC" "$tarball_stage/usr/bin/kwik-ram.sh"
+  chmod 0755 "$tarball_stage/usr/bin/kwik-ram.sh"
   cp "$INIT_SRC" "$tarball_stage/etc/init.d/kwik"
   cp "$CONF_SRC" "$tarball_stage/etc/kwik/config.jsonc"
   cat > "$tarball_stage/install.sh" <<'EOF'
@@ -65,6 +70,7 @@ set -eu
 DIR="$(cd "$(dirname "$0")" && pwd)"
 install -d /usr/bin /etc/init.d /etc/kwik
 install -m 0755 "$DIR/usr/bin/kwik" /usr/bin/kwik
+install -m 0755 "$DIR/usr/bin/kwik-ram.sh" /usr/bin/kwik-ram.sh
 install -m 0755 "$DIR/etc/init.d/kwik" /etc/init.d/kwik
 if [ ! -f /etc/kwik/config.jsonc ]; then
   install -m 0644 "$DIR/etc/kwik/config.jsonc" /etc/kwik/config.jsonc
@@ -96,7 +102,7 @@ EOF
   cat > "$stage/control/postinst" <<'EOF'
 #!/bin/sh
 [ -n "${IPKG_INSTROOT:-}" ] && exit 0
-chmod 0755 /usr/bin/kwik /etc/init.d/kwik 2>/dev/null || true
+chmod 0755 /usr/bin/kwik /usr/bin/kwik-ram.sh /etc/init.d/kwik 2>/dev/null || true
 /etc/init.d/kwik enable >/dev/null 2>&1 || true
 echo "Kwik installed. Edit /etc/kwik/config.jsonc, then run: /etc/init.d/kwik start"
 exit 0

@@ -29,7 +29,7 @@ import (
 	"github.com/psprt/kwik/pkg/transport"
 )
 
-const version = "0.7.0-alpha.1 (KPP/1 + Full Protocols + HTTPUpgrade/gRPC + Dual-Stack FakeIPv6 + MITM Diffs + ConnTrace + Controller API + OpenWrt + MCP)"
+const version = "1.0.0 (KPP/1 + Full Protocols + HTTPUpgrade/gRPC + Dual-Stack TUN/FakeIPv6 + MITM Diffs + ConnTrace + Controller API + OpenWrt + MCP)"
 
 type stringSliceFlag []string
 
@@ -309,31 +309,39 @@ func main() {
 		checkOnly := fs.Bool("check", false, "exit non-zero if file is not formatted")
 		_ = fs.Parse(os.Args[2:])
 		if fs.NArg() < 1 {
-			log.Fatal("usage: kwik fmt [-w] [-check] <file.jsonc>")
+			log.Fatal("usage: kwik fmt [-w] [-check] <file.jsonc> [more.jsonc...]")
 		}
-		path := fs.Arg(0)
-		raw, err := os.ReadFile(path)
-		if err != nil {
-			log.Fatalf("read %s: %v", path, err)
+		if !*writeInPlace && !*checkOnly && fs.NArg() > 1 {
+			log.Fatal("kwik fmt without -w or -check accepts a single file")
 		}
-		formatted, err := config.FormatJSONC(raw)
-		if err != nil {
-			log.Fatalf("format %s: %v", path, err)
-		}
-		if *checkOnly {
-			if !bytes.Equal(raw, formatted) {
-				fmt.Fprintf(os.Stderr, "%s needs formatting\n", path)
-				os.Exit(1)
+		needsFmt := false
+		for _, path := range fs.Args() {
+			raw, err := os.ReadFile(path)
+			if err != nil {
+				log.Fatalf("read %s: %v", path, err)
 			}
-			return
-		}
-		if *writeInPlace {
-			if err := os.WriteFile(path, formatted, 0o644); err != nil {
-				log.Fatalf("write %s: %v", path, err)
+			formatted, err := config.FormatJSONC(raw)
+			if err != nil {
+				log.Fatalf("format %s: %v", path, err)
 			}
-			return
+			if *checkOnly {
+				if !bytes.Equal(raw, formatted) {
+					fmt.Fprintf(os.Stderr, "%s needs formatting\n", path)
+					needsFmt = true
+				}
+				continue
+			}
+			if *writeInPlace {
+				if err := os.WriteFile(path, formatted, 0o644); err != nil {
+					log.Fatalf("write %s: %v", path, err)
+				}
+				continue
+			}
+			_, _ = os.Stdout.Write(formatted)
 		}
-		_, _ = os.Stdout.Write(formatted)
+		if needsFmt {
+			os.Exit(1)
+		}
 	case "doctor":
 		fs := flag.NewFlagSet("doctor", flag.ExitOnError)
 		apiURL := fs.String("api", "http://127.0.0.1:10811", "control API base URL")
