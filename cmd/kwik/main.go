@@ -338,19 +338,26 @@ func main() {
 		fs := flag.NewFlagSet("doctor", flag.ExitOnError)
 		apiURL := fs.String("api", "http://127.0.0.1:10811", "control API base URL")
 		secret := fs.String("secret", "", "optional control API secret")
+		sysMode := fs.Bool("system", false, "run full system health audit with fix recommendations")
+		rawJSON := fs.Bool("json", false, "emit compact JSON output")
 		_ = fs.Parse(os.Args[2:])
-		if fs.NArg() < 1 {
-			log.Fatal("usage: kwik doctor [-api url] [-secret tok] <domain[:port]>")
+		var u string
+		if *sysMode {
+			u = fmt.Sprintf("%s/doctor/system", *apiURL)
+		} else {
+			if fs.NArg() < 1 {
+				log.Fatal("usage: kwik doctor [-api url] [-secret tok] [-system] [-json] [domain[:port]]")
+			}
+			target := fs.Arg(0)
+			host, portStr, merr := net.SplitHostPort(target)
+			port := 443
+			if merr != nil {
+				host = target
+			} else if p, perr := strconv.Atoi(portStr); perr == nil && p > 0 && p <= 65535 {
+				port = p
+			}
+			u = fmt.Sprintf("%s/doctor?host=%s&port=%d", *apiURL, url.QueryEscape(host), port)
 		}
-		target := fs.Arg(0)
-		host, portStr, merr := net.SplitHostPort(target)
-		port := 443
-		if merr != nil {
-			host = target
-		} else if p, perr := strconv.Atoi(portStr); perr == nil && p > 0 && p <= 65535 {
-			port = p
-		}
-		u := fmt.Sprintf("%s/doctor?host=%s&port=%d", *apiURL, url.QueryEscape(host), port)
 		req, err := http.NewRequest(http.MethodGet, u, nil)
 		if err != nil {
 			log.Fatalf("doctor request: %v", err)
@@ -365,6 +372,37 @@ func main() {
 		}
 		defer resp.Body.Close()
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		if *sysMode && !*rawJSON {
+			var rep struct {
+				OverallStatus string `json:"overall_status"`
+				Checks        []struct {
+					Component string `json:"component"`
+					Status    string `json:"status"`
+					Summary   string `json:"summary"`
+					Fix       string `json:"fix"`
+				} `json:"checks"`
+				Recommendations []string `json:"recommendations"`
+			}
+			if json.Unmarshal(body, &rep) == nil && len(rep.Checks) > 0 {
+				fmt.Printf("Kwik System Doctor — overall=%s\n", rep.OverallStatus)
+				for _, c := range rep.Checks {
+					badge := "[OK]  "
+					if c.Status == "warn" {
+						badge = "[WARN]"
+					} else if c.Status == "error" {
+						badge = "[ERR] "
+					}
+					fmt.Printf("%s %-14s %s\n", badge, c.Component, c.Summary)
+					if c.Fix != "" {
+						fmt.Printf("       Fix: %s\n", c.Fix)
+					}
+				}
+				if resp.StatusCode != http.StatusOK || rep.OverallStatus == "error" {
+					os.Exit(1)
+				}
+				return
+			}
+		}
 		fmt.Println(string(body))
 		if resp.StatusCode != http.StatusOK {
 			os.Exit(1)
@@ -472,7 +510,7 @@ func printUsage() {
 	fmt.Println("  ruleset-info <file>            Inspect binary .srs / .list / .jsonc rule-set")
 	fmt.Println("  check -c <config.jsonc>        Validate JSONC configuration")
 	fmt.Println("  fmt [-w] [-check] <file.jsonc> Format JSONC preserving comments")
-	fmt.Println("  doctor [-api url] <host[:p]>   Diagnose route, DNS latency, sandbox, and dial")
+	fmt.Println("  doctor [-api url] [-system] [host] Diagnose route/DNS/dial or full system health")
 	fmt.Println("  keygen                         Generate KPP/1 PSK + REALITY X25519 keypair")
 	fmt.Println("  parse-uri <uri>                Parse node / KPP share URI")
 	fmt.Println("  version                        Print version and protocol info")

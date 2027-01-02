@@ -20,6 +20,7 @@ import (
 type FeedStatus struct {
 	Tag          string `json:"tag"`
 	URL          string `json:"url"`
+	GroupTag     string `json:"group_tag,omitempty"`
 	NodeCount    int    `json:"node_count"`
 	LastOKAt     string `json:"last_ok_at,omitempty"`
 	LastError    string `json:"last_error,omitempty"`
@@ -168,6 +169,7 @@ func (m *Manager) Status() []FeedStatus {
 		fs := FeedStatus{
 			Tag:        st.cfg.Tag,
 			URL:        st.cfg.URL,
+			GroupTag:   st.cfg.GroupTag,
 			NodeCount:  len(st.nodes),
 			LastError:  st.lastErr,
 			RolledBack: st.rollback,

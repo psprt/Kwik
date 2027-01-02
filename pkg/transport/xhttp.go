@@ -30,11 +30,12 @@ const (
 
 // XHTTPOptions configures a pure-Go XHTTP (SplitHTTP) client stream.
 type XHTTPOptions struct {
-	Host     string
-	Path     string
-	Mode     string // "stream-one" (default), "stream-up", or "packet-up"
-	MaxConns int    // optional H2 pool cap (0 = disabled unless MaxReuse > 0)
-	MaxReuse int    // optional max streams per pooled H2 conn (0 = unlimited while healthy)
+	Host           string
+	Path           string
+	Mode           string // "stream-one" (default), "stream-up", or "packet-up"
+	MaxConns       int    // optional H2 pool cap (0 = disabled unless MaxReuse > 0)
+	MaxReuse       int    // optional max streams per pooled H2 conn (0 = unlimited while healthy)
+	IdleTimeoutSec int    // optional pooled H2 idle TTL in seconds (default 60s when pooled)
 }
 
 // randomXHTTPPadding generates an ASCII padding string of length [100, 1000]
@@ -97,10 +98,11 @@ type xhttpRoundTripper interface {
 }
 
 type xhttpPoolEntry struct {
-	cc       *http2.ClientConn
-	raw      net.Conn
-	used     int
-	lastUsed time.Time
+	cc          *http2.ClientConn
+	raw         net.Conn
+	used        int
+	lastUsed    time.Time
+	idleTimeout time.Duration
 }
 
 type xhttpH2Pool struct {
@@ -108,11 +110,59 @@ type xhttpH2Pool struct {
 	buckets map[string][]*xhttpPoolEntry
 	dialing map[string]bool
 	cond    *sync.Cond
+	once    sync.Once
 }
 
 var defaultXHTTPPool = &xhttpH2Pool{
 	buckets: make(map[string][]*xhttpPoolEntry),
 	dialing: make(map[string]bool),
+}
+
+func (p *xhttpH2Pool) startReaper() {
+	p.once.Do(func() {
+		go func() {
+			tk := time.NewTicker(30 * time.Second)
+			defer tk.Stop()
+			for now := range tk.C {
+				p.reapIdle(now)
+			}
+		}()
+	})
+}
+
+func (p *xhttpH2Pool) reapIdle(now time.Time) {
+	var toClose []*xhttpPoolEntry
+	p.mu.Lock()
+	for key, list := range p.buckets {
+		kept := list[:0]
+		for _, e := range list {
+			idleTTL := e.idleTimeout
+			if idleTTL <= 0 {
+				idleTTL = 60 * time.Second
+			}
+			dead := e.cc == nil || e.cc.State().Closed || e.cc.State().Closing
+			expired := now.Sub(e.lastUsed) > idleTTL
+			if dead || expired {
+				toClose = append(toClose, e)
+				continue
+			}
+			kept = append(kept, e)
+		}
+		if len(kept) == 0 {
+			delete(p.buckets, key)
+		} else {
+			p.buckets[key] = kept
+		}
+	}
+	p.mu.Unlock()
+	for _, e := range toClose {
+		if e.cc != nil {
+			_ = e.cc.Close()
+		}
+		if e.raw != nil {
+			_ = e.raw.Close()
+		}
+	}
 }
 
 func (p *xhttpH2Pool) initCond() {
@@ -121,18 +171,27 @@ func (p *xhttpH2Pool) initCond() {
 	}
 }
 
-func (p *xhttpH2Pool) acquire(ctx context.Context, key string, maxConns, maxReuse int, dialBase func(context.Context) (net.Conn, error)) (*xhttpPoolEntry, error) {
+func (p *xhttpH2Pool) acquire(ctx context.Context, key string, maxConns, maxReuse int, idleTimeout time.Duration, dialBase func(context.Context) (net.Conn, error)) (*xhttpPoolEntry, error) {
+	p.startReaper()
 	if maxConns <= 0 {
 		maxConns = 1
 	}
+	if idleTimeout <= 0 {
+		idleTimeout = 60 * time.Second
+	}
+	p.reapIdle(time.Now())
 	for {
 		p.mu.Lock()
 		p.initCond()
 		list := p.buckets[key]
 		kept := list[:0]
 		var picked *xhttpPoolEntry
+		now := time.Now()
 		for _, e := range list {
 			if e.cc == nil || e.cc.State().Closed || e.cc.State().Closing {
+				continue
+			}
+			if now.Sub(e.lastUsed) > idleTimeout {
 				continue
 			}
 			if maxReuse > 0 && e.used >= maxReuse {
@@ -150,6 +209,7 @@ func (p *xhttpH2Pool) acquire(ctx context.Context, key string, maxConns, maxReus
 		if picked != nil {
 			picked.used++
 			picked.lastUsed = time.Now()
+			picked.idleTimeout = idleTimeout
 			p.mu.Unlock()
 			return picked, nil
 		}
@@ -178,10 +238,11 @@ func (p *xhttpH2Pool) acquire(ctx context.Context, key string, maxConns, maxReus
 				return nil, fmt.Errorf("xhttp h2 pool handshake: %w", err)
 			}
 			entry := &xhttpPoolEntry{
-				cc:       cc,
-				raw:      raw,
-				used:     1,
-				lastUsed: time.Now(),
+				cc:          cc,
+				raw:         raw,
+				used:        1,
+				lastUsed:    time.Now(),
+				idleTimeout: idleTimeout,
 			}
 			p.mu.Lock()
 			p.buckets[key] = append(p.buckets[key], entry)
@@ -244,7 +305,11 @@ func (p *xhttpH2Pool) evict(key string, entry *xhttpPoolEntry) {
 // DialXHTTPPooled opens an XHTTP stream reusing pooled HTTP/2 ClientConns according to opts.MaxConns / opts.MaxReuse.
 // When a pooled stream closes, only the HTTP/2 stream is terminated while the underlying connection remains reusable.
 func DialXHTTPPooled(ctx context.Context, poolKey string, dialBase func(context.Context) (net.Conn, error), opts XHTTPOptions) (net.Conn, error) {
-	entry, err := defaultXHTTPPool.acquire(ctx, poolKey, opts.MaxConns, opts.MaxReuse, dialBase)
+	idle := time.Duration(opts.IdleTimeoutSec) * time.Second
+	if idle <= 0 {
+		idle = 60 * time.Second
+	}
+	entry, err := defaultXHTTPPool.acquire(ctx, poolKey, opts.MaxConns, opts.MaxReuse, idle, dialBase)
 	if err != nil {
 		return nil, err
 	}

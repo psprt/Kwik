@@ -47,6 +47,9 @@ func (f *fakeBackend) ReloadRulesJSON(_ context.Context) (any, error) {
 func (f *fakeBackend) DoctorJSON(_ context.Context, host string, port uint16) any {
 	return map[string]any{"ok": true, "host": host, "port": port, "outbound": "proxy", "dial_ms": 18}
 }
+func (f *fakeBackend) SystemDoctorJSON(_ context.Context) any {
+	return map[string]any{"ok": true, "overall_status": "ok", "checks": []any{}}
+}
 
 func TestMCPStdioAndHTTP(t *testing.T) {
 	fb := &fakeBackend{}

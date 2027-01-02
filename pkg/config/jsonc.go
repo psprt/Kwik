@@ -307,13 +307,14 @@ type RealityConfig struct {
 type Inbound struct {
 	Tag       string        `json:"tag"`
 	Type      string        `json:"type"`                // "mixed", "tun", or "kpp"
-	Transport string        `json:"transport,omitempty"` // "tls", "reality", "quic", "dual"
+	Transport string        `json:"transport,omitempty"` // "tls", "reality", "quic", "dual", "xhttp", "xhttp+tls"
 	Listen    string        `json:"listen,omitempty"`
 	PSK       string        `json:"psk,omitempty"`
 	TLSCert   string        `json:"tls_cert,omitempty"`
 	TLSKey    string        `json:"tls_key,omitempty"`
 	AutoTLS   bool          `json:"auto_tls,omitempty"` // dev self-signed cert when cert/key omitted
 	Fallback  string        `json:"fallback,omitempty"`
+	XHTTPPath string        `json:"xhttp_path,omitempty"`
 	Reality   RealityConfig `json:"reality,omitempty"`
 	Users     []UserPass    `json:"users,omitempty"`
 	TLS       *InboundTLS   `json:"tls,omitempty"`
@@ -405,10 +406,11 @@ type Outbound struct {
 	WSPath          string        `json:"ws_path,omitempty"`
 	WSHost          string        `json:"ws_host,omitempty"`
 	GRPCServiceName string        `json:"grpc_service_name,omitempty"`
-	XHTTPMode       string        `json:"xhttp_mode,omitempty"`
-	XHTTPPath       string        `json:"xhttp_path,omitempty"`
-	XHTTPMaxConns   int           `json:"xhttp_max_conns,omitempty"`
-	XHTTPMaxReuse   int           `json:"xhttp_max_reuse,omitempty"`
+	XHTTPMode           string        `json:"xhttp_mode,omitempty"`
+	XHTTPPath           string        `json:"xhttp_path,omitempty"`
+	XHTTPMaxConns       int           `json:"xhttp_max_conns,omitempty"`
+	XHTTPMaxReuse       int           `json:"xhttp_max_reuse,omitempty"`
+	XHTTPIdleTimeoutSec int           `json:"xhttp_idle_timeout_sec,omitempty"`
 	Insecure bool          `json:"insecure,omitempty"`
 	Reality  RealityConfig `json:"reality,omitempty"`
 
@@ -1012,7 +1014,7 @@ func (c *Config) Validate() error {
 				return fmt.Errorf("inbound %q (kpp): psk is required", in.Tag)
 			}
 			switch in.Transport {
-			case "", "tls", "reality", "quic", "dual":
+			case "", "tls", "reality", "quic", "dual", "xhttp", "xhttp+tls":
 			default:
 				return fmt.Errorf("inbound %q: unsupported transport %q", in.Tag, in.Transport)
 			}
@@ -1024,7 +1026,7 @@ func (c *Config) Validate() error {
 					return fmt.Errorf("inbound %q (reality): reality.dest (or fallback) is required", in.Tag)
 				}
 			}
-			if in.Transport != "reality" && !in.AutoTLS && (in.TLSCert == "" || in.TLSKey == "") {
+			if in.Transport != "reality" && in.Transport != "xhttp" && !in.AutoTLS && (in.TLSCert == "" || in.TLSKey == "") {
 				return fmt.Errorf("inbound %q (kpp): tls_cert and tls_key are required (or set auto_tls: true for dev)", in.Tag)
 			}
 		default:

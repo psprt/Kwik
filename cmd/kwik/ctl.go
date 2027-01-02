@@ -207,11 +207,15 @@ func runCtlCommand(args []string) {
 	case "flush-fakeip":
 		data, code, err = apiRequest(client, http.MethodPost, base+"/cache/fakeip/flush", *secret, map[string]any{})
 	case "doctor":
-		host := "cloudflare.com"
-		if len(rest) >= 2 {
-			host = rest[1]
+		if len(rest) >= 2 && (rest[1] == "-system" || rest[1] == "--system" || rest[1] == "system") {
+			data, code, err = apiRequest(client, http.MethodGet, base+"/doctor/system", *secret, nil)
+		} else {
+			host := "cloudflare.com"
+			if len(rest) >= 2 {
+				host = rest[1]
+			}
+			data, code, err = apiRequest(client, http.MethodGet, base+"/doctor?host="+url.QueryEscape(host), *secret, nil)
 		}
-		data, code, err = apiRequest(client, http.MethodGet, base+"/doctor?host="+url.QueryEscape(host), *secret, nil)
 	default:
 		log.Fatalf("unknown ctl action %q", action)
 	}

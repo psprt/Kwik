@@ -30,9 +30,10 @@ type OuterOptions struct {
 	GRPCServiceName    string
 	XHTTPMode          string
 	XHTTPPath          string
-	XHTTPMaxConns      int
-	XHTTPMaxReuse      int
-	TLSFragment        bool
+	XHTTPMaxConns       int
+	XHTTPMaxReuse       int
+	XHTTPIdleTimeoutSec int
+	TLSFragment         bool
 	TLSFragmentSize    int
 	TLSFragmentDelayMS int
 	ShadowTLSPassword  string
@@ -237,11 +238,12 @@ func DialOuterStream(ctx context.Context, addr string, opts OuterOptions) (net.C
 		poolKey := fmt.Sprintf("%s|%s|%s|%s|%s|%s|%s|%s|%s",
 			mode, addr, sni, wsHost, xp, opts.XHTTPMode, opts.RealityPub, opts.ShortID, opts.Fingerprint)
 		return DialXHTTPPooled(ctx, poolKey, dialBase, XHTTPOptions{
-			Host:     wsHost,
-			Path:     xp,
-			Mode:     opts.XHTTPMode,
-			MaxConns: opts.XHTTPMaxConns,
-			MaxReuse: opts.XHTTPMaxReuse,
+			Host:           wsHost,
+			Path:           xp,
+			Mode:           opts.XHTTPMode,
+			MaxConns:       opts.XHTTPMaxConns,
+			MaxReuse:       opts.XHTTPMaxReuse,
+			IdleTimeoutSec: opts.XHTTPIdleTimeoutSec,
 		})
 	}
 

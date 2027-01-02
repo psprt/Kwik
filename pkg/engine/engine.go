@@ -40,6 +40,7 @@ import (
 	"github.com/psprt/kwik/pkg/transport"
 	"github.com/psprt/kwik/pkg/tun"
 	"github.com/quic-go/quic-go"
+	"golang.org/x/net/http2"
 )
 
 const kwikVersion = "0.7.0-alpha.1"
@@ -198,6 +199,17 @@ func New(cfg *config.Config) (*Engine, error) {
 			cPath = "kwik-cache.json"
 		}
 		eng.cacheStore = cachefile.Open(cPath)
+		if rawHist := eng.cacheStore.GetBenchHistory(); len(rawHist) > 0 {
+			for _, item := range rawHist {
+				var rep bench.Report
+				if json.Unmarshal(item, &rep) == nil && len(rep.Results) > 0 {
+					eng.benchHistory = append(eng.benchHistory, rep)
+				}
+			}
+			if len(eng.benchHistory) > 20 {
+				eng.benchHistory = eng.benchHistory[len(eng.benchHistory)-20:]
+			}
+		}
 	}
 
 	makeDetourDialer := func(detourTag string) func(ctx context.Context, network, addr string) (net.Conn, error) {
@@ -241,8 +253,9 @@ func New(cfg *config.Config) (*Engine, error) {
 			GRPCServiceName:    o.GRPCServiceName,
 			XHTTPMode:          o.XHTTPMode,
 			XHTTPPath:          o.XHTTPPath,
-			XHTTPMaxConns:      o.XHTTPMaxConns,
-			XHTTPMaxReuse:      o.XHTTPMaxReuse,
+			XHTTPMaxConns:       o.XHTTPMaxConns,
+			XHTTPMaxReuse:       o.XHTTPMaxReuse,
+			XHTTPIdleTimeoutSec: o.XHTTPIdleTimeoutSec,
 			TLSFragment:        o.TLSFragment,
 			TLSFragmentSize:    o.TLSFragmentSize,
 			TLSFragmentDelayMS: o.TLSFragmentDelayMS,
@@ -1353,8 +1366,19 @@ func (e *Engine) startControlAPIWithSecret(listen, secret string) (string, error
 		res := config.ValidateJSONCWithDiag([]byte(req.Content))
 		writeJSON(w, http.StatusOK, res)
 	})
+	mux.HandleFunc("/doctor/system", func(w http.ResponseWriter, r *http.Request) {
+		ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
+		defer cancel()
+		writeJSON(w, http.StatusOK, e.SystemDoctorJSON(ctx))
+	})
 	mux.HandleFunc("/doctor", func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
+		if q.Get("system") == "1" || strings.EqualFold(q.Get("system"), "true") {
+			ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
+			defer cancel()
+			writeJSON(w, http.StatusOK, e.SystemDoctorJSON(ctx))
+			return
+		}
 		host := strings.TrimSpace(q.Get("host"))
 		var port uint16 = 443
 		if p, perr := strconv.Atoi(q.Get("port")); perr == nil && p > 0 && p <= 65535 {
@@ -1385,14 +1409,18 @@ func (e *Engine) startControlAPIWithSecret(listen, secret string) (string, error
 		defer cancel()
 		var errs []string
 		refreshed := 0
+		appliedNodes := 0
 		for _, f := range e.subMgr.Status() {
 			if targetTag != "" && f.Tag != targetTag {
 				continue
 			}
 			refreshed++
-			if _, err := e.subMgr.Refresh(ctx, f.Tag); err != nil {
+			obs, err := e.subMgr.Refresh(ctx, f.Tag)
+			if err != nil {
 				errs = append(errs, f.Tag+": "+err.Error())
+				continue
 			}
+			appliedNodes += e.applySubscriptionNodes(f.GroupTag, obs)
 		}
 		if targetTag != "" && refreshed == 0 {
 			writeJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "subscription not found: " + targetTag})
@@ -1401,6 +1429,7 @@ func (e *Engine) startControlAPIWithSecret(listen, secret string) (string, error
 		writeJSON(w, http.StatusOK, map[string]any{
 			"ok":            len(errs) == 0,
 			"refreshed":     refreshed,
+			"applied_nodes": appliedNodes,
 			"errors":        errs,
 			"subscriptions": e.subMgr.Status(),
 		})
@@ -2027,6 +2056,45 @@ func (e *Engine) startKPPServer(in config.Inbound) (string, error) {
 		}
 	}
 
+	// Start XHTTP (SplitHTTP) HTTP/2 server listener (xhttp / xhttp+tls)
+	if mode == "xhttp" || mode == "xhttp+tls" {
+		xPath := in.XHTTPPath
+		if xPath == "" {
+			xPath = "/xhttp"
+		}
+		handler := transport.NewXHTTPHandler(xPath, func(c net.Conn) {
+			done := make(chan struct{})
+			nc := &waitCloseConn{Conn: c, done: done}
+			go func() {
+				e.handleKPPClient(nc, psk, replay, in.Fallback)
+			}()
+			<-done
+		})
+		srv := &http.Server{Handler: handler}
+		_ = http2.ConfigureServer(srv, &http2.Server{})
+		var ln net.Listener
+		if mode == "xhttp+tls" {
+			tlsCfg := &tls.Config{
+				Certificates: []tls.Certificate{cert},
+				MinVersion:   tls.VersionTLS13,
+				NextProtos:   []string{"h2"},
+			}
+			ln, err = tls.Listen("tcp", in.Listen, tlsCfg)
+		} else {
+			ln, err = net.Listen("tcp", in.Listen)
+		}
+		if err != nil {
+			return "", fmt.Errorf("inbound %q: xhttp listen %s: %w", in.Tag, in.Listen, err)
+		}
+		boundAddr = ln.Addr().String()
+		e.mu.Lock()
+		e.closers = append(e.closers, srv, ln)
+		e.mu.Unlock()
+		go func() {
+			_ = srv.Serve(ln)
+		}()
+	}
+
 	// Start UDP QUIC/H3 listener (QUIC / DUAL)
 	if mode == "quic" || mode == "dual" {
 		qAddr := in.Listen
@@ -2238,7 +2306,24 @@ func (e *Engine) getOrDialKPP(out config.Outbound) (tunnelSession, error) {
 			sni = out.Reality.ServerName
 		}
 		var conn net.Conn
-		if out.Fingerprint != "" && out.Fingerprint != "go" || out.Reality.Enabled || mode == "reality" {
+		if strings.HasPrefix(strings.ToLower(mode), "xhttp") {
+			conn, err = transport.DialOuterStream(context.Background(), out.Server, transport.OuterOptions{
+				Transport:           mode,
+				ServerName:          sni,
+				Fingerprint:         out.Fingerprint,
+				ALPN:                out.ALPN,
+				Insecure:            out.Insecure,
+				RealityPub:          out.Reality.PublicKey,
+				ShortID:             out.Reality.ShortID,
+				WSHost:              out.WSHost,
+				WSPath:              out.WSPath,
+				XHTTPMode:           out.XHTTPMode,
+				XHTTPPath:           out.XHTTPPath,
+				XHTTPMaxConns:       out.XHTTPMaxConns,
+				XHTTPMaxReuse:       out.XHTTPMaxReuse,
+				XHTTPIdleTimeoutSec: out.XHTTPIdleTimeoutSec,
+			})
+		} else if out.Fingerprint != "" && out.Fingerprint != "go" || out.Reality.Enabled || mode == "reality" {
 			conn, err = transport.DialUTLS(context.Background(), out.Server, transport.UTLSOptions{
 				ServerName:  sni,
 				Fingerprint: out.Fingerprint,

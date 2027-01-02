@@ -396,7 +396,8 @@
       "properties": {
         "tag": { "type": "string" },
         "type": { "type": "string", "enum": ["mixed", "http", "socks", "tun", "redirect", "tproxy", "kpp"] },
-        "transport": { "type": "string", "enum": ["tls", "reality", "quic", "dual"] },
+        "transport": { "type": "string", "enum": ["tls", "reality", "quic", "dual", "xhttp", "xhttp+tls"] },
+        "xhttp_path": { "type": "string", "description": "HTTP path prefix for kpp xhttp / xhttp+tls inbound (default: /xhttp)." },
         "listen": { "type": "string" },
         "psk": { "type": "string" },
         "tls_cert": { "type": "string" },
@@ -506,6 +507,7 @@
         "xhttp_path": { "type": "string", "description": "HTTP path prefix for xhttp+* outer transports (default: /xhttp)." },
         "xhttp_max_conns": { "type": "integer", "minimum": 0, "description": "Optional pooled HTTP/2 connection cap for xhttp+* multiplexing (0 = disabled unless xhttp_max_reuse > 0)." },
         "xhttp_max_reuse": { "type": "integer", "minimum": 0, "description": "Optional maximum streams reused per pooled HTTP/2 connection for xhttp+* (0 = unlimited while healthy)." },
+        "xhttp_idle_timeout_sec": { "type": "integer", "minimum": 0, "description": "Optional idle TTL in seconds for pooled HTTP/2 connections in xhttp+* (default: 60)." },
         "insecure": { "type": "boolean" },
         "reality": { "$ref": "#/$defs/reality" },
         "outbounds": { "type": "array", "items": { "type": "string" } },

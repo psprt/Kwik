@@ -336,6 +336,16 @@ func (e *Engine) registerControllerAPI(mux *http.ServeMux, writeJSON func(http.R
 		}
 		hist := append([]bench.Report(nil), e.benchHistory...)
 		e.benchMu.Unlock()
+		if e.cacheStore != nil {
+			rawItems := make([]json.RawMessage, 0, len(hist))
+			for _, h := range hist {
+				if b, merr := json.Marshal(h); merr == nil {
+					rawItems = append(rawItems, b)
+				}
+			}
+			e.cacheStore.SetBenchHistory(rawItems)
+			go func() { _ = e.cacheStore.Flush(false) }()
+		}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "report": rep, "history": hist})
 	})
 	// Live MITM rule CRUD

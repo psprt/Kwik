@@ -21,6 +21,7 @@ type Backend interface {
 	ConnectionsJSON() any
 	ReloadRulesJSON(ctx context.Context) (any, error)
 	DoctorJSON(ctx context.Context, host string, port uint16) any
+	SystemDoctorJSON(ctx context.Context) any
 }
 
 // Server implements a zero-dependency MCP JSON-RPC 2.0 server over stdio and Streamable HTTP.
@@ -135,14 +136,14 @@ func toolDefinitions() []toolDef {
 		},
 		{
 			Name:        "kwik_doctor",
-			Description: "Run end-to-end diagnostics for a domain (outbound mode, rule match, DNS timing, sandbox verdict, and TCP dial latency).",
+			Description: "Run end-to-end diagnostics for a domain (outbound mode, rule match, DNS timing, sandbox verdict, and TCP dial latency), or pass system=true for a full health audit with fix recommendations.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"host": map[string]any{"type": "string", "description": "Target domain or IP"},
-					"port": map[string]any{"type": "integer", "description": "Target port (default 443)"},
+					"host":   map[string]any{"type": "string", "description": "Target domain or IP (omit when system=true)"},
+					"port":   map[string]any{"type": "integer", "description": "Target port (default 443)"},
+					"system": map[string]any{"type": "boolean", "description": "Run full system health diagnostics (reload, subscriptions, cache, ebpf, security, fakeip)"},
 				},
-				"required": []string{"host"},
 			},
 		},
 	}
@@ -327,11 +328,18 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 		return res, false
 	case "kwik_doctor":
 		var args struct {
-			Host string `json:"host"`
-			Port uint16 `json:"port"`
+			Host   string `json:"host"`
+			Port   uint16 `json:"port"`
+			System bool   `json:"system"`
 		}
-		if err := json.Unmarshal(rawArgs, &args); err != nil || args.Host == "" {
-			return map[string]any{"error": "host is required"}, true
+		if err := json.Unmarshal(rawArgs, &args); err != nil {
+			return map[string]any{"error": "invalid arguments"}, true
+		}
+		if args.System {
+			return s.backend.SystemDoctorJSON(ctx), false
+		}
+		if args.Host == "" {
+			return map[string]any{"error": "host is required unless system=true"}, true
 		}
 		if args.Port == 0 {
 			args.Port = 443

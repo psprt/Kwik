@@ -20,6 +20,7 @@ type Snapshot struct {
 	FakeIP4        map[string]string    `json:"fakeip4,omitempty"`
 	FakeIP6        map[string]string    `json:"fakeip6,omitempty"`
 	DNSCache       map[string]CachedDNS `json:"dns_cache,omitempty"`
+	BenchHistory   []json.RawMessage    `json:"bench_history,omitempty"`
 	UpdatedAt      int64                `json:"updated_at"`
 }
 
@@ -55,6 +56,9 @@ func Open(path string) *Store {
 				}
 				if loaded.FakeIP6 != nil {
 					s.snap.FakeIP6 = loaded.FakeIP6
+				}
+				if len(loaded.BenchHistory) > 0 {
+					s.snap.BenchHistory = loaded.BenchHistory
 				}
 				if loaded.DNSCache != nil {
 					now := time.Now().Unix()
@@ -163,6 +167,33 @@ func (s *Store) ClearDNSCache() {
 	s.mu.Unlock()
 }
 
+// GetBenchHistory returns persisted benchmark reports (raw JSON items).
+func (s *Store) GetBenchHistory() []json.RawMessage {
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.snap.BenchHistory) == 0 {
+		return nil
+	}
+	out := make([]json.RawMessage, len(s.snap.BenchHistory))
+	copy(out, s.snap.BenchHistory)
+	return out
+}
+
+// SetBenchHistory stores the latest bounded benchmark reports for persistence.
+func (s *Store) SetBenchHistory(items []json.RawMessage) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.snap.BenchHistory = make([]json.RawMessage, len(items))
+	copy(s.snap.BenchHistory, items)
+	s.dirty = true
+	s.mu.Unlock()
+}
+
 // Stats returns a summary of persisted cache counts and metadata.
 func (s *Store) Stats() map[string]any {
 	if s == nil {
@@ -186,6 +217,7 @@ func (s *Store) Stats() map[string]any {
 		"fakeip4_entries": len(s.snap.FakeIP4),
 		"fakeip6_entries": len(s.snap.FakeIP6),
 		"dns_entries":     len(s.snap.DNSCache),
+		"bench_runs":      len(s.snap.BenchHistory),
 		"dirty":           s.dirty,
 		"updated_at":      s.snap.UpdatedAt,
 	}

@@ -86,11 +86,13 @@ type OutboundGroup struct {
 	Strategy                  string
 	ToleranceMS               int
 
-	mu       sync.Mutex
-	selected string
-	rrCursor atomic.Uint64
-	health   map[string]*memberHealth
-	sticky   map[string]stickyEntry
+	mu        sync.Mutex
+	selected  string
+	rrCursor  atomic.Uint64
+	health    map[string]*memberHealth
+	sticky    map[string]stickyEntry
+	filterRe  *regexp.Regexp
+	excludeRe *regexp.Regexp
 }
 
 func newOutboundGroup(o config.Outbound) *OutboundGroup {
@@ -110,8 +112,10 @@ func newOutboundGroupWithAll(o config.Outbound, allTags []string) *OutboundGroup
 			}
 		}
 	}
+	var filterRe, excludeRe *regexp.Regexp
 	if o.Filter != "" {
 		if re, err := regexp.Compile(o.Filter); err == nil {
+			filterRe = re
 			filtered := make([]string, 0, len(members))
 			for _, m := range members {
 				if re.MatchString(m) {
@@ -125,6 +129,7 @@ func newOutboundGroupWithAll(o config.Outbound, allTags []string) *OutboundGroup
 	}
 	if o.ExcludeFilter != "" {
 		if re, err := regexp.Compile(o.ExcludeFilter); err == nil {
+			excludeRe = re
 			filtered := make([]string, 0, len(members))
 			for _, m := range members {
 				if !re.MatchString(m) {
@@ -169,6 +174,70 @@ func newOutboundGroupWithAll(o config.Outbound, allTags []string) *OutboundGroup
 		selected:                  sel,
 		health:                    health,
 		sticky:                    make(map[string]stickyEntry),
+		filterRe:                  filterRe,
+		excludeRe:                 excludeRe,
+	}
+}
+
+// UpdateMembers hot-updates a group's member list (e.g. after subscription refresh),
+// applying the group's filter/exclude regexes, preserving health history for continuing
+// members, and keeping the active selection if it still exists.
+func (g *OutboundGroup) UpdateMembers(newMembers []string) {
+	if len(newMembers) == 0 {
+		return
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	seen := make(map[string]bool, len(newMembers))
+	dedup := make([]string, 0, len(newMembers))
+	for _, m := range newMembers {
+		if m == "" || seen[m] {
+			continue
+		}
+		seen[m] = true
+		dedup = append(dedup, m)
+	}
+	if g.filterRe != nil {
+		filtered := make([]string, 0, len(dedup))
+		for _, m := range dedup {
+			if g.filterRe.MatchString(m) {
+				filtered = append(filtered, m)
+			}
+		}
+		if len(filtered) > 0 {
+			dedup = filtered
+		}
+	}
+	if g.excludeRe != nil {
+		filtered := make([]string, 0, len(dedup))
+		for _, m := range dedup {
+			if !g.excludeRe.MatchString(m) {
+				filtered = append(filtered, m)
+			}
+		}
+		if len(filtered) > 0 {
+			dedup = filtered
+		}
+	}
+	if len(dedup) == 0 {
+		return
+	}
+	nextHealth := make(map[string]*memberHealth, len(dedup))
+	keepSelected := false
+	for _, m := range dedup {
+		if m == g.selected {
+			keepSelected = true
+		}
+		if mh, ok := g.health[m]; ok {
+			nextHealth[m] = mh
+		} else {
+			nextHealth[m] = &memberHealth{healthy: true}
+		}
+	}
+	g.Members = dedup
+	g.health = nextHealth
+	if !keepSelected {
+		g.selected = dedup[0]
 	}
 }
 
