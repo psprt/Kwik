@@ -33,8 +33,35 @@ func TestFormatJSONCPreservesCommentsAndRoundTrips(t *testing.T) {
 	}
 }
 
+func TestFormatJSONCPreservesInlineContainers(t *testing.T) {
+	input := `{
+  "dns": {
+    "direct_domains": ["local", "lan"]
+  },
+  "outbounds": [
+    { "tag": "direct", "type": "direct" },
+    { "tag": "block", "type": "block" }
+  ],
+  "route": { "rules": [], "final": "direct" }
+}
+`
+	out, err := FormatJSONC([]byte(input))
+	if err != nil {
+		t.Fatalf("FormatJSONC failed: %v", err)
+	}
+	if string(out) != input {
+		t.Fatalf("inline containers were not preserved:\nGOT:\n%s\nWANT:\n%s", string(out), input)
+	}
+}
+
 func TestFormatJSONCOnExamples(t *testing.T) {
-	for _, path := range []string{"../../examples/ktp-suite.jsonc", "../../packaging/openwrt/config.jsonc"} {
+	for _, path := range []string{
+		"../../examples/client.jsonc",
+		"../../examples/ktp-suite.jsonc",
+		"../../examples/multi-profile.jsonc",
+		"../../examples/server.jsonc",
+		"../../packaging/openwrt/config.jsonc",
+	} {
 		src, err := os.ReadFile(path)
 		if err != nil {
 			t.Fatalf("read %s: %v", path, err)

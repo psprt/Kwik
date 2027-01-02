@@ -198,6 +198,10 @@ func FormatJSONC(src []byte) ([]byte, error) {
 	depth := 0
 	atLineStart := true
 	nlCount := 0
+	var inlineStack []bool
+	inInline := func() bool {
+		return len(inlineStack) > 0 && inlineStack[len(inlineStack)-1]
+	}
 	writeIndent := func() {
 		for k := 0; k < depth; k++ {
 			out.WriteString("  ")
@@ -225,6 +229,38 @@ func FormatJSONC(src []byte) ([]byte, error) {
 			}
 			if toks[j].kind == tokLineComment || toks[j].kind == tokBlockComment {
 				return true
+			}
+		}
+		return false
+	}
+	// isInlineContainer reports whether the { or [ at idx closes on the same
+	// source line with no embedded comments and a reasonable inline width.
+	isInlineContainer := func(idx int) bool {
+		if depth == 0 {
+			return false
+		}
+		sub := 0
+		width := 0
+		for j := idx; j < len(toks); j++ {
+			k := toks[j].kind
+			if k == tokNewline || k == tokLineComment || k == tokBlockComment {
+				return false
+			}
+			width += len(toks[j].val)
+			if k == tokComma || k == tokColon {
+				width++
+			}
+			if width > 120 {
+				return false
+			}
+			switch k {
+			case tokLBrace, tokLBracket:
+				sub++
+			case tokRBrace, tokRBracket:
+				sub--
+				if sub == 0 {
+					return true
+				}
 			}
 		}
 		return false
@@ -267,18 +303,27 @@ func FormatJSONC(src []byte) ([]byte, error) {
 			if tk.kind == tokLBracket {
 				closeKind = tokRBracket
 			}
-			if nextSig(i) == closeKind && !hasTrailingComment(i) {
+			empty := nextSig(i) == closeKind && !hasTrailingComment(i)
+			inline := !empty && isInlineContainer(i)
+			inlineStack = append(inlineStack, inline)
+			depth++
+			if empty {
 				// Keep empty {} or [] compact.
-				depth++
-			} else {
-				depth++
-				if !hasTrailingComment(i) {
-					out.WriteByte('\n')
-					atLineStart = true
+			} else if inline {
+				if tk.kind == tokLBrace {
+					out.WriteByte(' ')
 				}
+			} else if !hasTrailingComment(i) {
+				out.WriteByte('\n')
+				atLineStart = true
 			}
 		case tokRBrace, tokRBracket:
 			nlCount = 0
+			wasInline := false
+			if len(inlineStack) > 0 {
+				wasInline = inlineStack[len(inlineStack)-1]
+				inlineStack = inlineStack[:len(inlineStack)-1]
+			}
 			if depth > 0 {
 				depth--
 			}
@@ -294,7 +339,11 @@ func FormatJSONC(src []byte) ([]byte, error) {
 				}
 				break
 			}
-			if !prevOpen {
+			if wasInline {
+				if tk.kind == tokRBrace {
+					out.WriteByte(' ')
+				}
+			} else if !prevOpen {
 				ensureNewline()
 				writeIndent()
 			}
@@ -306,20 +355,11 @@ func FormatJSONC(src []byte) ([]byte, error) {
 			nlCount = 0
 			out.WriteByte(',')
 			if !hasTrailingComment(i) {
-				// Keep inline arrays/objects compact only if source stayed on same line.
-				nextNL := false
-				for j := i + 1; j < len(toks); j++ {
-					if toks[j].kind == tokNewline {
-						nextNL = true
-						break
-					}
-					break
-				}
-				if nextNL {
+				if inInline() {
+					out.WriteByte(' ')
+				} else {
 					out.WriteByte('\n')
 					atLineStart = true
-				} else {
-					out.WriteByte(' ')
 				}
 			}
 		case tokString, tokAtom:

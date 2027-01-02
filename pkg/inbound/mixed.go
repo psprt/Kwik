@@ -17,6 +17,11 @@ import (
 	"time"
 )
 
+// ErrForbidden indicates that a connection was explicitly rejected by policy
+// (e.g. Agent Sandbox private-IP/allowlist/rate-limit rules). MixedServer maps
+// this to HTTP 403 Forbidden and SOCKS5 reply 0x02 (not allowed by ruleset).
+var ErrForbidden = errors.New("connection denied by policy")
+
 // DialTCPFunc opens a TCP connection to targetAddr ("host:port").
 type DialTCPFunc func(targetAddr string) (io.ReadWriteCloser, error)
 
@@ -227,7 +232,11 @@ func (s *MixedServer) handleSOCKS5(c net.Conn, br *bufio.Reader) {
 	case 0x01: // CONNECT
 		up, err := s.dialTCP(target)
 		if err != nil {
-			_, _ = c.Write([]byte{0x05, 0x05, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
+			rep := byte(0x05) // connection refused
+			if errors.Is(err, ErrForbidden) {
+				rep = 0x02 // connection not allowed by ruleset (RFC 1928 §6)
+			}
+			_, _ = c.Write([]byte{0x05, rep, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
 			return
 		}
 		defer up.Close()
@@ -358,6 +367,10 @@ func (s *MixedServer) handleHTTP(c net.Conn, br *bufio.Reader) {
 
 	up, err := s.dialTCP(target)
 	if err != nil {
+		if errors.Is(err, ErrForbidden) {
+			_, _ = c.Write([]byte("HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n"))
+			return
+		}
 		_, _ = c.Write([]byte("HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n"))
 		return
 	}

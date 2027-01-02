@@ -142,7 +142,7 @@
     */
 
     { "tag": "direct", "type": "direct" },
-    { "tag": "block",  "type": "block"  },
+    { "tag": "block", "type": "block" },
 
     // Optional sticky outbound group (keeps AI API/SSE sessions pinned to one healthy exit IP)
     /*

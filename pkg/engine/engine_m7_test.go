@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"net/http"
+	"net/url"
 	"testing"
 
 	"github.com/psprt/kwik/pkg/config"
@@ -232,5 +233,24 @@ func TestSandboxGrantsAndRateLimit(t *testing.T) {
 	// 4th hits sliding-window rate limit
 	if ok, reason := sb.CheckTarget(t.Context(), "1.1.1.1:443"); ok || reason != "rate_limited" {
 		t.Fatalf("attempt 4 expected rate_limited, got ok=%v reason=%q", ok, reason)
+	}
+
+	// Verify HTTP proxy denials return 403 Forbidden (not 502 Bad Gateway)
+	sbAddr, err := sb.Start()
+	if err != nil {
+		t.Fatalf("sb.Start failed: %v", err)
+	}
+	defer sb.Close()
+	pxURL, _ := url.Parse("http://" + sbAddr)
+	cli := &http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(pxURL)}}
+	for _, target := range []string{"http://127.0.0.1:1/", "http://169.254.169.254/"} {
+		resp, err := cli.Get(target)
+		if err != nil {
+			t.Fatalf("sandbox GET %s failed: %v", target, err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusForbidden {
+			t.Fatalf("sandbox GET %s expected 403, got %d", target, resp.StatusCode)
+		}
 	}
 }

@@ -410,7 +410,7 @@ func (s *AgentSandbox) dialTCP(target string) (io.ReadWriteCloser, error) {
 		if s.cfg.ShouldBlockPrivate() {
 			if addr, perr := netip.ParseAddr(host); perr == nil && isPrivateOrMetadataIP(addr) {
 				s.record(target, false, reason)
-				return nil, fmt.Errorf("agent_sandbox denied %s: %s", target, reason)
+				return nil, fmt.Errorf("%w: agent_sandbox denied %s: %s", inbound.ErrForbidden, target, reason)
 			}
 		}
 		allowed, reason = s.awaitApproval(context.Background(), target, host, reason)
@@ -433,7 +433,7 @@ func (s *AgentSandbox) dialTCP(target string) (io.ReadWriteCloser, error) {
 	}
 	s.record(target, allowed, reason)
 	if !allowed {
-		return nil, fmt.Errorf("agent_sandbox denied %s: %s", target, reason)
+		return nil, fmt.Errorf("%w: agent_sandbox denied %s: %s", inbound.ErrForbidden, target, reason)
 	}
 	tag := s.cfg.Outbound
 	if tag == "" {
