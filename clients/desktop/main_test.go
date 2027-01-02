@@ -72,3 +72,27 @@ func TestDesktopEmbeddedUIAndConfigReload(t *testing.T) {
 		t.Fatalf("expected reloaded final=block, got %s", match)
 	}
 }
+
+func TestDesktopUISyncedWithWebBoard(t *testing.T) {
+	webDir := filepath.Join("..", "..", "web-board")
+	entries, err := os.ReadDir(webDir)
+	if err != nil {
+		t.Skipf("web-board not accessible from test dir: %v", err)
+	}
+	for _, ent := range entries {
+		if ent.IsDir() {
+			continue
+		}
+		want, err := os.ReadFile(filepath.Join(webDir, ent.Name()))
+		if err != nil {
+			t.Fatalf("read web-board/%s: %v", ent.Name(), err)
+		}
+		got, err := os.ReadFile(filepath.Join("ui", ent.Name()))
+		if err != nil {
+			t.Fatalf("read clients/desktop/ui/%s: %v", ent.Name(), err)
+		}
+		if string(want) != string(got) {
+			t.Fatalf("drift detected: clients/desktop/ui/%s differs from web-board/%s", ent.Name(), ent.Name())
+		}
+	}
+}
