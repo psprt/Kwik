@@ -160,7 +160,7 @@ func (s *SOCKS5Outbound) OpenUDP(ctx context.Context) (inbound.UDPHandler, error
 		_ = ctrl.Close()
 		return nil, err
 	}
-	pc, err := net.ListenPacket("udp", ":0")
+	pc, err := ListenConfig().ListenPacket(ctx, "udp", ":0")
 	if err != nil {
 		_ = ctrl.Close()
 		return nil, err

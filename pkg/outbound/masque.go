@@ -85,6 +85,9 @@ func NewMASQUEOutbound(opts MASQUEOptions) (*MASQUEOutbound, error) {
 	rt := &http3.Transport{
 		TLSClientConfig: tlsCfg,
 		QUICConfig:      qCfg,
+		Dial: func(ctx context.Context, addr string, tc *tls.Config, qc *quic.Config) (quic.EarlyConnection, error) {
+			return DialQUICEarly(ctx, addr, tc, qc)
+		},
 	}
 	return &MASQUEOutbound{
 		opts:     opts,

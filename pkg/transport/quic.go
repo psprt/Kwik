@@ -59,6 +59,10 @@ type QUICSession struct {
 	OnOpenUDP func(u *QUICUDPSession)
 }
 
+// ListenPacketFunc optionally supplies protected UDP sockets (e.g. Linux SO_MARK
+// or Android VpnService.protect) for outbound QUIC sessions.
+var ListenPacketFunc func(ctx context.Context, network, address string) (net.PacketConn, error)
+
 func DialQUICSession(ctx context.Context, addr string, psk []byte, opts QUICOptions) (*QUICSession, error) {
 	serverName := opts.ServerName
 	if serverName == "" {
@@ -88,9 +92,37 @@ func DialQUICSession(ctx context.Context, addr string, psk []byte, opts QUICOpti
 		KeepAlivePeriod: 15 * time.Second,
 		MaxIdleTimeout:  60 * time.Second,
 	}
-	qConn, err := quic.DialAddr(dCtx, addr, tlsCfg, qCfg)
-	if err != nil {
-		return nil, err
+	var qConn quic.Connection
+	var err error
+	if ListenPacketFunc != nil {
+		udpAddr, rerr := net.ResolveUDPAddr("udp", addr)
+		if rerr != nil {
+			return nil, rerr
+		}
+		netName := "udp6"
+		if udpAddr.IP.To4() != nil {
+			netName = "udp4"
+		}
+		pc, lerr := ListenPacketFunc(dCtx, netName, ":0")
+		if lerr != nil {
+			return nil, lerr
+		}
+		tr := &quic.Transport{Conn: pc}
+		qConn, err = tr.Dial(dCtx, udpAddr, tlsCfg, qCfg)
+		if err != nil {
+			_ = tr.Close()
+			_ = pc.Close()
+			return nil, err
+		}
+		context.AfterFunc(qConn.Context(), func() {
+			_ = tr.Close()
+			_ = pc.Close()
+		})
+	} else {
+		qConn, err = quic.DialAddr(dCtx, addr, tlsCfg, qCfg)
+		if err != nil {
+			return nil, err
+		}
 	}
 	ctrl, err := qConn.OpenStreamSync(dCtx)
 	if err != nil {

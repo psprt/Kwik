@@ -3,10 +3,45 @@ package inbound
 import (
 	"encoding/binary"
 	"fmt"
+	"io"
 	"net"
 	"net/netip"
+	"time"
 	"unsafe"
+
+	"github.com/psprt/kwik/pkg/sniff"
 )
+
+// sniffTransparentTCP peeks initial HTTP/TLS bytes from a transparent inbound
+// connection (when target host is an IP literal) so domain-based rule-sets
+// (e.g. geosite-ads / geosite-cn) match accurately in redirect and tproxy modes.
+func sniffTransparentTCP(c net.Conn, target string, enabled bool) (io.ReadWriteCloser, string) {
+	if !enabled {
+		return c, target
+	}
+	host, port, err := net.SplitHostPort(target)
+	if err != nil || net.ParseIP(host) == nil {
+		return c, target
+	}
+	peek, err := sniff.ReadPeekTLS(func(rem time.Duration) ([]byte, error) {
+		_ = c.SetReadDeadline(time.Now().Add(rem))
+		buf := make([]byte, 4096)
+		n, rerr := c.Read(buf)
+		_ = c.SetReadDeadline(time.Time{})
+		if n > 0 {
+			return buf[:n], nil
+		}
+		return nil, rerr
+	}, 400*time.Millisecond, 16*1024)
+	_ = c.SetReadDeadline(time.Time{})
+	if len(peek) == 0 {
+		return c, target
+	}
+	if sr := sniff.SniffTCP(peek); sr.Host != "" {
+		target = net.JoinHostPort(sr.Host, port)
+	}
+	return sniff.NewPeekConn(c, peek), target
+}
 
 // ParseOrigDstSockaddr parses a raw Linux sockaddr_in (16B) or sockaddr_in6 (28B)
 // returned by SO_ORIGINAL_DST / IP6T_SO_ORIGINAL_DST into a netip.AddrPort.

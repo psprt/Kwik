@@ -15,6 +15,9 @@ func NewRedirectServer(_ string, _ func(target string) (io.ReadWriteCloser, erro
 	return &RedirectServer{}
 }
 
+// SetSniff is a no-op on non-Linux systems.
+func (s *RedirectServer) SetSniff(_ bool) {}
+
 // Listen always returns an unsupported-platform error on non-Linux systems.
 func (s *RedirectServer) Listen() (string, error) {
 	return "", errors.New("redirect inbound is only supported on Linux")

@@ -27,6 +27,7 @@ type TProxyServer struct {
 	network string // "tcp", "udp", or "both"
 	dialTCP func(target string) (io.ReadWriteCloser, error)
 	openUDP func() (UDPHandler, error)
+	sniff   bool
 
 	ln       net.Listener
 	udpConn  *net.UDPConn
@@ -41,6 +42,9 @@ type tproxyUDPSession struct {
 	client  netip.AddrPort
 	last    time.Time
 }
+
+// SetSniff enables HTTP Host / TLS SNI peeking before routing decisions.
+func (s *TProxyServer) SetSniff(enabled bool) { s.sniff = enabled }
 
 // NewTProxyServer constructs a Linux TPROXY inbound server.
 func NewTProxyServer(addr, network string, dialTCP func(target string) (io.ReadWriteCloser, error), openUDP func() (UDPHandler, error)) *TProxyServer {
@@ -147,12 +151,13 @@ func (s *TProxyServer) acceptLoop() {
 			defer s.wg.Done()
 			// With IP_TRANSPARENT, LocalAddr() IS the original destination!
 			target := c.LocalAddr().String()
-			remote, err := s.dialTCP(target)
+			clientRW, sniffedTarget := sniffTransparentTCP(c, target, s.sniff)
+			remote, err := s.dialTCP(sniffedTarget)
 			if err != nil {
 				_ = c.Close()
 				return
 			}
-			RelayBidirectional(c, remote)
+			RelayBidirectional(clientRW, remote)
 		}(conn)
 	}
 }

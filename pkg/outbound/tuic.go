@@ -225,9 +225,9 @@ func (t *TUICOutbound) ensureConn(ctx context.Context) (quic.Connection, error) 
 	var conn quic.Connection
 	var err error
 	if t.opts.ZeroRTTHandshake {
-		conn, err = quic.DialAddrEarly(dCtx, t.opts.Server, tlsCfg, qCfg)
+		conn, err = DialQUICEarly(dCtx, t.opts.Server, tlsCfg, qCfg)
 	} else {
-		conn, err = quic.DialAddr(dCtx, t.opts.Server, tlsCfg, qCfg)
+		conn, err = DialQUIC(dCtx, t.opts.Server, tlsCfg, qCfg)
 	}
 	if err != nil {
 		return nil, err

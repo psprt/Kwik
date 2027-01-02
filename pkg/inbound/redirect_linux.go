@@ -21,11 +21,15 @@ const (
 type RedirectServer struct {
 	addr    string
 	dialTCP func(target string) (io.ReadWriteCloser, error)
+	sniff   bool
 	ln      net.Listener
 	mu      sync.Mutex
 	closed  bool
 	wg      sync.WaitGroup
 }
+
+// SetSniff enables HTTP Host / TLS SNI peeking before routing decisions.
+func (s *RedirectServer) SetSniff(enabled bool) { s.sniff = enabled }
 
 // NewRedirectServer constructs a Linux TCP REDIRECT inbound listener.
 func NewRedirectServer(addr string, dialTCP func(target string) (io.ReadWriteCloser, error)) *RedirectServer {
@@ -74,12 +78,13 @@ func (s *RedirectServer) handleConn(c net.Conn) {
 		_ = c.Close()
 		return
 	}
-	remote, err := s.dialTCP(target)
+	clientRW, sniffedTarget := sniffTransparentTCP(c, target, s.sniff)
+	remote, err := s.dialTCP(sniffedTarget)
 	if err != nil {
 		_ = c.Close()
 		return
 	}
-	RelayBidirectional(c, remote)
+	RelayBidirectional(clientRW, remote)
 }
 
 func origDstTCP(c net.Conn) (string, error) {

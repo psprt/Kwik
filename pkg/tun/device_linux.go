@@ -8,10 +8,13 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
+	"sync"
 	"unsafe"
 
 	"golang.org/x/sys/unix"
 )
+
+var activeLinuxRouteCleanups sync.Map // map[string][][]string
 
 const (
 	iffNoPI    = 0x1000
@@ -163,7 +166,23 @@ func (t *linuxTUN) WritePacket(pkt []byte) (int, error) {
 	}
 	return n - vnetHdrLen, nil
 }
-func (t *linuxTUN) Close() error { return t.file.Close() }
+func (t *linuxTUN) Close() error {
+	TeardownLinuxRoutes(t.name)
+	return t.file.Close()
+}
+
+// TeardownLinuxRoutes removes any policy-routing rules and table entries recorded
+// by ConfigureLinuxRoutes for the given interface name.
+func TeardownLinuxRoutes(name string) {
+	v, ok := activeLinuxRouteCleanups.LoadAndDelete(name)
+	if !ok {
+		return
+	}
+	cmds, _ := v.([][]string)
+	for i := len(cmds) - 1; i >= 0; i-- {
+		_ = exec.Command(cmds[i][0], cmds[i][1:]...).Run()
+	}
+}
 
 // ConfigureLinuxInterface configures IPv4 address, MTU, link state, and optional split /1 routes.
 func ConfigureLinuxInterface(name, cidr string, mtu int, autoRoute bool) error {
@@ -186,6 +205,7 @@ func ConfigureLinuxRoutes(opts LinuxRouteOptions) error {
 		{"ip", "addr", "replace", opts.CIDR, "dev", opts.Name},
 		{"ip", "link", "set", "dev", opts.Name, "mtu", strconv.Itoa(mtu), "up"},
 	}
+	var cleanups [][]string
 	if opts.AutoRoute {
 		if opts.RouteTable > 0 || opts.RoutingMark > 0 {
 			table := opts.RouteTable
@@ -196,29 +216,49 @@ func ConfigureLinuxRoutes(opts LinuxRouteOptions) error {
 			cmds = append(cmds,
 				[]string{"ip", "route", "replace", "default", "dev", opts.Name, "table", tableStr},
 			)
+			cleanups = append(cleanups, []string{"ip", "route", "flush", "table", tableStr})
 			for _, cidr := range opts.ExcludeCIDRs {
 				c := strings.TrimSpace(cidr)
 				if c != "" {
 					cmds = append(cmds, []string{"ip", "rule", "add", "to", c, "lookup", "main", "priority", "9000"})
+					cleanups = append(cleanups, []string{"ip", "rule", "del", "to", c, "lookup", "main", "priority", "9000"})
 				}
 			}
 			if opts.RoutingMark > 0 {
-				cmds = append(cmds, []string{"ip", "rule", "add", "not", "fwmark", fmt.Sprintf("0x%x", opts.RoutingMark), "lookup", tableStr, "priority", "10000"})
+				mark := fmt.Sprintf("0x%x", opts.RoutingMark)
+				cmds = append(cmds, []string{"ip", "rule", "add", "not", "fwmark", mark, "lookup", tableStr, "priority", "10000"})
+				cleanups = append(cleanups, []string{"ip", "rule", "del", "not", "fwmark", mark, "lookup", tableStr, "priority", "10000"})
 			} else {
 				cmds = append(cmds, []string{"ip", "rule", "add", "lookup", tableStr, "priority", "10000"})
+				cleanups = append(cleanups, []string{"ip", "rule", "del", "lookup", tableStr, "priority", "10000"})
 			}
 		} else {
 			cmds = append(cmds,
 				[]string{"ip", "route", "replace", "0.0.0.0/1", "dev", opts.Name},
 				[]string{"ip", "route", "replace", "128.0.0.0/1", "dev", opts.Name},
 			)
+			cleanups = append(cleanups,
+				[]string{"ip", "route", "del", "0.0.0.0/1", "dev", opts.Name},
+				[]string{"ip", "route", "del", "128.0.0.0/1", "dev", opts.Name},
+			)
 		}
+	}
+	// Best-effort cleanup of any prior rules registered for this interface.
+	TeardownLinuxRoutes(opts.Name)
+	for i := len(cleanups) - 1; i >= 0; i-- {
+		_ = exec.Command(cleanups[i][0], cleanups[i][1:]...).Run()
 	}
 	for _, args := range cmds {
 		cmd := exec.Command(args[0], args[1:]...)
 		if out, err := cmd.CombinedOutput(); err != nil {
+			for i := len(cleanups) - 1; i >= 0; i-- {
+				_ = exec.Command(cleanups[i][0], cleanups[i][1:]...).Run()
+			}
 			return fmt.Errorf("%v failed: %w (%s)", args, err, string(out))
 		}
+	}
+	if len(cleanups) > 0 {
+		activeLinuxRouteCleanups.Store(opts.Name, cleanups)
 	}
 	return nil
 }

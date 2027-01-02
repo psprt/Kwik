@@ -100,3 +100,26 @@ func TestRelayBidirectionalZeroCopyTCP(t *testing.T) {
 		t.Fatalf("unexpected relay counters: %v (want %d each)", stats, len(payload))
 	}
 }
+
+func TestSniffTransparentTCPPreservesPayload(t *testing.T) {
+	c1, c2 := net.Pipe()
+	defer c1.Close()
+	defer c2.Close()
+
+	rawHTTP := []byte("GET /pixel HTTP/1.1\r\nHost: doubleclick.net\r\nConnection: close\r\n\r\n")
+	go func() {
+		_, _ = c1.Write(rawHTTP)
+	}()
+
+	rw, target := sniffTransparentTCP(c2, "142.250.1.1:80", true)
+	if target != "doubleclick.net:80" {
+		t.Fatalf("expected sniffed target doubleclick.net:80, got %s", target)
+	}
+	got := make([]byte, len(rawHTTP))
+	if _, err := io.ReadFull(rw, got); err != nil {
+		t.Fatalf("ReadFull failed: %v", err)
+	}
+	if !bytes.Equal(got, rawHTTP) {
+		t.Fatalf("payload mismatch after sniff peek: got %q, want %q", got, rawHTTP)
+	}
+}

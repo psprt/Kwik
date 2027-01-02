@@ -161,6 +161,7 @@ func New(cfg *config.Config) (*Engine, error) {
 	if cfg.Route.RoutingMark > 0 {
 		outbound.SetDefaultRoutingMark(cfg.Route.RoutingMark)
 	}
+	transport.ListenPacketFunc = outbound.ListenConfig().ListenPacket
 	sets, err := loadRuleSets(cfg.Route.RuleSets)
 	if err != nil {
 		return nil, err
@@ -550,6 +551,7 @@ func (e *Engine) Start() (map[string]string, error) {
 			bound[in.Tag] = addr
 		case "redirect":
 			srv := inbound.NewRedirectServer(in.Listen, e.dialTCPTarget)
+			srv.SetSniff(in.Sniff)
 			addr, err := srv.Listen()
 			if err != nil {
 				_ = e.Close()
@@ -565,6 +567,7 @@ func (e *Engine) Start() (map[string]string, error) {
 			}
 		case "tproxy":
 			srv := inbound.NewTProxyServer(in.Listen, in.Network, e.dialTCPTarget, e.openUDP)
+			srv.SetSniff(in.Sniff)
 			addr, err := srv.Listen()
 			if err != nil {
 				_ = e.Close()
@@ -2386,7 +2389,7 @@ func (e *Engine) handleQUICClient(qConn quic.Connection, psk []byte, replay *kpp
 	}
 	qs.OnOpenUDP = func(u *transport.QUICUDPSession) {
 		defer u.Close()
-		pc, err := net.ListenPacket("udp", ":0")
+		pc, err := outbound.ListenConfig().ListenPacket(context.Background(), "udp", ":0")
 		if err != nil {
 			return
 		}
@@ -2458,7 +2461,7 @@ func (e *Engine) handleKPPClient(conn net.Conn, psk []byte, replay *kpp.ReplayCa
 	}
 	ms.OnOpenUDP = func(_ uint32, u *kpp.MuxUDPSession) {
 		defer u.Close()
-		pc, err := net.ListenPacket("udp", ":0")
+		pc, err := outbound.ListenConfig().ListenPacket(context.Background(), "udp", ":0")
 		if err != nil {
 			return
 		}

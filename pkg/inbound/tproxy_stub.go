@@ -15,6 +15,9 @@ func NewTProxyServer(_, _ string, _ func(target string) (io.ReadWriteCloser, err
 	return &TProxyServer{}
 }
 
+// SetSniff is a no-op on non-Linux systems.
+func (s *TProxyServer) SetSniff(_ bool) {}
+
 // Listen always returns an unsupported-platform error on non-Linux systems.
 func (s *TProxyServer) Listen() (string, error) {
 	return "", errors.New("tproxy inbound is only supported on Linux")

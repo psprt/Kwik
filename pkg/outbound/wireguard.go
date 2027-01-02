@@ -267,7 +267,7 @@ func (w *WireGuardOutbound) Handshake(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	pc, err := net.ListenPacket("udp", ":0")
+	pc, err := ListenConfig().ListenPacket(ctx, "udp", ":0")
 	if err != nil {
 		return err
 	}

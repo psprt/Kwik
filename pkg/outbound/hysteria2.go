@@ -115,7 +115,7 @@ func (h *Hysteria2Outbound) ensureConn(ctx context.Context) (quic.Connection, er
 	}
 	dCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
-	conn, err := quic.DialAddr(dCtx, h.opts.Server, tlsCfg, qCfg)
+	conn, err := DialQUIC(dCtx, h.opts.Server, tlsCfg, qCfg)
 	if err != nil {
 		return nil, err
 	}
