@@ -44,6 +44,7 @@ type StackOptions struct {
 	Device  PacketDevice
 	DNS     *dns.Server
 	FakeIP  *dns.FakeIPPool
+	FakeIP6 *dns.FakeIP6Pool
 	Sniff   bool
 	DialTCP func(meta ruleset.MatchMeta) (io.ReadWriteCloser, error)
 	OpenUDP func() (inbound.UDPHandler, error)
@@ -352,6 +353,10 @@ func (s *Stack) handleUDP(srcIP, dstIP netip.Addr, srcPort, dstPort uint16, payl
 	targetHost := dstIP.Unmap().String()
 	if s.opts.FakeIP != nil && dstIP.Is4() {
 		if dom, ok := s.opts.FakeIP.Lookup(dstIP); ok {
+			targetHost = dom
+		}
+	} else if s.opts.FakeIP6 != nil && dstIP.Is6() {
+		if dom, ok := s.opts.FakeIP6.Lookup(dstIP); ok {
 			targetHost = dom
 		}
 	}
@@ -843,6 +848,10 @@ func (s *Stack) serveTCPFlow(f *tcpFlow) {
 	}
 	if s.opts.FakeIP != nil && dstAddr.Is4() {
 		if dom, ok := s.opts.FakeIP.Lookup(dstAddr); ok {
+			meta.Host = dom
+		}
+	} else if s.opts.FakeIP6 != nil && dstAddr.Is6() {
+		if dom, ok := s.opts.FakeIP6.Lookup(dstAddr); ok {
 			meta.Host = dom
 		}
 	}

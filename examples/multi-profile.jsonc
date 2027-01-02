@@ -15,7 +15,7 @@
 
   // Embedded Kwik Board served at same-origin http://<controller>/ui/
   "controller": {
-    "external_controller": "127.0.0.1:9090",
+    "external_controller": "127.0.0.1:10812",
     "secret": "CHANGE_ME_BOARD_SECRET",
     "external_ui": "builtin",
     "default_mode": "rule"
@@ -201,7 +201,7 @@
     "openwrt": {
       "low_memory": true,
       "cache_file": { "enabled": true, "path": "/tmp/kwik-cache.json" },
-      "controller": { "external_controller": "192.168.8.1:9090", "external_ui": "builtin" },
+      "controller": { "external_controller": "192.168.8.1:10812", "external_ui": "builtin" },
       "gateway": { "enabled": true, "dns_listen": ":1053", "allow_lan": true, "hijack_dns": true },
       "inbounds": [
         {

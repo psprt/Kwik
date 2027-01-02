@@ -119,6 +119,7 @@ func (e *Engine) ensureDNSServer() error {
 		return err
 	}
 	e.fakeIP = pool
+	e.fakeIP6 = fakeIP6
 	e.dnsSrv = srv
 	return nil
 }

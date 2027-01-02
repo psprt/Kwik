@@ -38,7 +38,7 @@ Documentation (ZH / EN): **[https://kwik.psprt.workers.dev](https://kwik.psprt.w
 | :--- | :--- | :--- |
 | `mixed` inbound | `127.0.0.1:10810` | SOCKS5 + HTTP local listener |
 | `api_listen` | `127.0.0.1:10811` | Control API (`/health`, `/connections`, `/connections/{id}/trace`, `/mitm/*`, `/requests`, `/events`, `/metrics`, `/reload`, `/gateway`, `/ktp/status`, `/mcp`) |
-| `controller` | `127.0.0.1:9090` | Optional External Controller API & embedded same-origin `Kwik Board` (`/ui/`) |
+| `controller` | `127.0.0.1:10812` | Optional separate External Controller API listener (`api_listen` `127.0.0.1:10811` also serves `/ui/`) |
 | `agent_sandbox` | `127.0.0.1:10815` | Isolated egress proxy for local AI agents |
 | `gateway.dns_listen` | `:1053` | Optional LAN Gateway DNS listener |
 | `kwikr` (`KTP/1`) | `127.0.0.1:8787` | Embedded KTP/1 Hub, EdgePeer, Egress, Funnel, Shell, Grants & WOL |

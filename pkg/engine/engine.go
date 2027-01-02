@@ -97,6 +97,7 @@ type Engine struct {
 	cfgPath       string
 	rt            atomic.Pointer[router.Router]
 	fakeIP        *dns.FakeIPPool
+	fakeIP6       *dns.FakeIP6Pool
 	dnsSrv        *dns.Server
 	tracker       *ConnTracker
 	ktpSrv        *ktp.Server
@@ -1701,8 +1702,11 @@ func (e *Engine) startControlAPIWithSecret(listen, secret string) (string, error
 	return "http://" + ln.Addr().String(), nil
 }
 
-// FakeIP returns the Engine's Fake-IP pool (if enabled or TUN is configured).
+// FakeIP returns the Engine's IPv4 Fake-IP pool (if enabled or TUN is configured).
 func (e *Engine) FakeIP() *dns.FakeIPPool { return e.fakeIP }
+
+// FakeIP6 returns the Engine's IPv6 Fake-IP pool (if fakeip6_cidr is configured).
+func (e *Engine) FakeIP6() *dns.FakeIP6Pool { return e.fakeIP6 }
 
 // StartTUNWithDevice attaches a pure-Go userspace TUN stack to dev (real or PipeDevice).
 func (e *Engine) StartTUNWithDevice(in config.Inbound, dev tun.PacketDevice) (string, error) {
@@ -1728,6 +1732,7 @@ func (e *Engine) StartTUNWithDevice(in config.Inbound, dev tun.PacketDevice) (st
 		Device:  dev,
 		DNS:     e.dnsSrv,
 		FakeIP:  e.fakeIP,
+		FakeIP6: e.fakeIP6,
 		Sniff:   in.Sniff,
 		DialTCP: e.dialTCPMeta,
 		OpenUDP: e.openUDP,
@@ -1860,8 +1865,13 @@ func (e *Engine) Close() error {
 	e.mu.Unlock()
 
 	if e.cacheStore != nil {
-		if e.fakeIP != nil && e.cfg.CacheFile != nil && e.cfg.CacheFile.ShouldStoreFakeIP() {
-			e.cacheStore.SetFakeIP4(e.fakeIP.Export())
+		if e.cfg.CacheFile != nil && e.cfg.CacheFile.ShouldStoreFakeIP() {
+			if e.fakeIP != nil {
+				e.cacheStore.SetFakeIP4(e.fakeIP.Export())
+			}
+			if e.fakeIP6 != nil {
+				e.cacheStore.SetFakeIP6(e.fakeIP6.Export())
+			}
 		}
 		_ = e.cacheStore.Flush(true)
 	}
@@ -2244,6 +2254,24 @@ func (e *Engine) dialTCPTarget(target string) (io.ReadWriteCloser, error) {
 func (e *Engine) dialTCPMeta(meta ruleset.MatchMeta) (io.ReadWriteCloser, error) {
 	if meta.Network == "" {
 		meta.Network = "tcp"
+	}
+	if addr, err := netip.ParseAddr(meta.Host); err == nil {
+		unmapped := addr.Unmap()
+		if unmapped.Is4() && e.fakeIP != nil {
+			if dom, ok := e.fakeIP.Lookup(unmapped); ok {
+				meta.Host = dom
+				if !meta.IP.IsValid() {
+					meta.IP = unmapped
+				}
+			}
+		} else if unmapped.Is6() && e.fakeIP6 != nil {
+			if dom, ok := e.fakeIP6.Lookup(unmapped); ok {
+				meta.Host = dom
+				if !meta.IP.IsValid() {
+					meta.IP = unmapped
+				}
+			}
+		}
 	}
 	target := meta.Host
 	if meta.Port > 0 {

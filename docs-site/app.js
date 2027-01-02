@@ -202,7 +202,7 @@ function getPages(lang) {
         ${code('bash', 'sha256sum -c SHA256SUMS.txt --ignore-missing\ninstall -m 0755 kwik-linux-amd64 /usr/local/bin/kwik\nkwik version\n\n# OpenWrt 21+ (e.g. ARM64 router)\nopkg install kwik-openwrt-arm64.ipk\nkwik check -c /etc/kwik/config.jsonc --profile openwrt\n/etc/init.d/kwik start')}
 
         <h2>${zh ? 'OpenWrt 零闪存磨损内存运行' : 'OpenWrt Zero-Flash-Wear RAM Mode'}</h2>
-        <p>${zh ? '将二进制、配置与 <code>cache_file</code> 全部指向 <code>/tmp</code>，配合 <code>low_memory: true</code> 与 <code>packaging/openwrt/kwik-ram.sh</code> 控制 GC 内存上限，不磨损路由器闪存；控制面板直接通过同源 <code>http://&lt;router-ip&gt;:9090/ui/</code> 访问（iOS / Mac Safari 零 Mixed Content 拦截）。' : 'Store binary, config, and <code>cache_file</code> under <code>/tmp</code> with <code>low_memory: true</code> and <code>packaging/openwrt/kwik-ram.sh</code> to avoid flash wear; open the embedded board at same-origin <code>http://&lt;router-ip&gt;:9090/ui/</code> (zero Mixed Content on iOS/macOS Safari).'}</p>
+        <p>${zh ? '将二进制、配置与 <code>cache_file</code> 全部指向 <code>/tmp</code>，配合 <code>low_memory: true</code> 与 <code>packaging/openwrt/kwik-ram.sh</code> 控制 GC 内存上限，不磨损路由器闪存；控制面板直接通过同源 <code>http://&lt;router-ip&gt;:10811/ui/</code>（或独立控制器端口 <code>:10812/ui/</code>）访问，iOS / Mac Safari 零 Mixed Content 拦截。' : 'Store binary, config, and <code>cache_file</code> under <code>/tmp</code> with <code>low_memory: true</code> and <code>packaging/openwrt/kwik-ram.sh</code> to avoid flash wear; open the embedded board at same-origin <code>http://&lt;router-ip&gt;:10811/ui/</code> (or optional <code>:10812/ui/</code>) for zero Mixed Content on iOS/macOS Safari.'}</p>
         ${code('sh', '# Run in RAM with bounded GC (80 MiB limit)\n/tmp/kwik check -c /tmp/config.jsonc --profile openwrt\nGOGC=30 GOMEMLIMIT=80MiB sh /etc/kwik/kwik-ram.sh /tmp/config.jsonc openwrt')}
 
         <h2>${zh ? '从源码构建' : 'Build from Source'}</h2>
@@ -241,7 +241,7 @@ function getPages(lang) {
       html: `
         <h2>${zh ? '1. 单模板多端覆写（profiles）' : '1. Single-Template Multi-Profile'}</h2>
         <p>${zh ? '同一份 JSONC 通过顶层 <code>profiles</code> 与 CLI <code>--profile</code> / <code>--set</code> 切换 OpenWrt、桌面与沙箱角色，无需维护多份副本或使用 <code>sed</code>。' : 'Share one clean JSONC file across OpenWrt, Desktop, and Sandbox using top-level <code>profiles</code> and <code>--profile</code> / <code>--set</code> — zero brittle text substitution.'}</p>
-        ${code('jsonc', '{\n  "$schema": "https://kwik.psprt.workers.dev/kwik.schema.json",\n  "mode": "client",\n  "log_level": "info",\n  "api_listen": "127.0.0.1:10811",\n  "cache_file": { "enabled": true, "path": "./kwik-cache.json" },\n  "controller": { "external_controller": "127.0.0.1:9090", "external_ui": "builtin" },\n  "profiles": {\n    "openwrt": {\n      "low_memory": true,\n      "cache_file": { "enabled": true, "path": "/tmp/kwik-cache.json" },\n      "controller": { "external_controller": "192.168.8.1:9090", "external_ui": "builtin" },\n      "gateway": { "enabled": true, "dns_listen": ":1053", "allow_lan": true, "hijack_dns": true },\n      "inbounds": [{ "tag": "tp-in", "type": "tproxy", "listen": "0.0.0.0:10813", "network": "both", "auto_firewall": "auto", "enable_ipv6": true, "tproxy_mark": 1, "route_table": 100 }],\n      "route": { "routing_mark": 255 }\n    },\n    "desktop": {\n      "inbounds": [\n        { "tag": "mixed-in", "type": "mixed", "listen": "127.0.0.1:10810" },\n        { "tag": "tun-in", "type": "tun", "interface_name": "kwik0", "auto_route": true, "sniff": true }\n      ]\n    }\n  }\n}')}
+        ${code('jsonc', '{\n  "$schema": "https://kwik.psprt.workers.dev/kwik.schema.json",\n  "mode": "client",\n  "log_level": "info",\n  "api_listen": "127.0.0.1:10811",\n  "cache_file": { "enabled": true, "path": "./kwik-cache.json" },\n  "controller": { "external_controller": "127.0.0.1:10812", "external_ui": "builtin" },\n  "profiles": {\n    "openwrt": {\n      "low_memory": true,\n      "cache_file": { "enabled": true, "path": "/tmp/kwik-cache.json" },\n      "controller": { "external_controller": "192.168.8.1:10812", "external_ui": "builtin" },\n      "gateway": { "enabled": true, "dns_listen": ":1053", "allow_lan": true, "hijack_dns": true },\n      "inbounds": [{ "tag": "tp-in", "type": "tproxy", "listen": "0.0.0.0:10813", "network": "both", "auto_firewall": "auto", "enable_ipv6": true, "tproxy_mark": 1, "route_table": 100 }],\n      "route": { "routing_mark": 255 }\n    },\n    "desktop": {\n      "inbounds": [\n        { "tag": "mixed-in", "type": "mixed", "listen": "127.0.0.1:10810" },\n        { "tag": "tun-in", "type": "tun", "interface_name": "kwik0", "auto_route": true, "sniff": true }\n      ]\n    }\n  }\n}')}
         ${code('bash', 'kwik run -c examples/multi-profile.jsonc --profile openwrt\nkwik run -c examples/multi-profile.jsonc --profile desktop --set log_level=debug')}
 
         <h2>${zh ? '2. 批量 Rule-Set 与声明式路由动作' : '2. Batch Rule-Set & Declarative Actions'}</h2>
@@ -738,6 +738,7 @@ function compileNLPreview(raw) {
 }
 
 const rail = document.getElementById('rail');
+const railBackdrop = document.getElementById('railBackdrop');
 const docView = document.getElementById('docView');
 const tocList = document.getElementById('tocList');
 const palette = document.getElementById('palette');
@@ -757,6 +758,12 @@ function applyStaticChrome() {
   if (langBtn) langBtn.textContent = txt.switchTo;
 }
 
+function setDrawerOpen(open) {
+  rail.classList.toggle('open', open);
+  if (railBackdrop) railBackdrop.hidden = !open;
+  document.body.classList.toggle('drawer-open', open);
+}
+
 function renderRail() {
   rail.innerHTML = '';
   for (const g of getGroups(CUR_LANG)) {
@@ -766,6 +773,10 @@ function renderRail() {
     el.querySelector('.rail-title').onclick = () => el.classList.toggle('collapsed');
     rail.appendChild(el);
   }
+  const mob = document.createElement('div');
+  mob.className = 'rail-mobile-links';
+  mob.innerHTML = `<span class="pill-ver" style="display:inline-flex;">v0.6.1-alpha.5</span><a class="nav-pill" href="https://github.com/psprt/Kwik" target="_blank" rel="noopener noreferrer">GitHub</a><a class="nav-pill subtle" style="display:inline-flex;" href="https://github.com/psprt/Kwik/releases" target="_blank" rel="noopener noreferrer">Releases</a>`;
+  rail.appendChild(mob);
 }
 
 function bindCopy(root) {
@@ -802,7 +813,7 @@ function renderPage(id) {
     return `<li><a href="#${hid}" onclick="event.preventDefault();document.getElementById('${hid}').scrollIntoView({behavior:'smooth'})">${h.textContent}</a></li>`;
   }).join('') || `<li><a href="#docView">${CUR_LANG === 'zh' ? '概览' : 'Overview'}</a></li>`;
   rail.querySelectorAll('.rail-link').forEach(a => a.classList.toggle('active', a.dataset.id === key));
-  rail.classList.remove('open');
+  setDrawerOpen(false);
   window.scrollTo({ top: 0 });
 }
 
@@ -851,9 +862,13 @@ palette.onclick = e => { if (e.target === palette) closePalette(); };
 paletteInput.oninput = () => renderPalette(paletteInput.value);
 window.addEventListener('keydown', e => {
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); openPalette(); }
-  if (e.key === 'Escape' && !palette.hidden) closePalette();
+  if (e.key === 'Escape') {
+    if (!palette.hidden) closePalette();
+    if (rail.classList.contains('open')) setDrawerOpen(false);
+  }
 });
-document.getElementById('menuBtn').onclick = () => rail.classList.toggle('open');
+document.getElementById('menuBtn').onclick = () => setDrawerOpen(!rail.classList.contains('open'));
+if (railBackdrop) railBackdrop.onclick = () => setDrawerOpen(false);
 document.getElementById('themeBtn').onclick = () => {
   const next = document.documentElement.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
   document.documentElement.setAttribute('data-theme', next);

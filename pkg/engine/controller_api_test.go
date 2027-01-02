@@ -130,3 +130,36 @@ func TestControllerAPICompatAndEmbeddedUI(t *testing.T) {
 	}
 	resp.Body.Close()
 }
+
+func TestFakeIP6WiringAndReverseLookup(t *testing.T) {
+	cfg, err := config.Parse([]byte(`{
+		"mode": "client",
+		"dns": {
+			"fakeip_enabled": true,
+			"fakeip_cidr": "198.18.0.0/15",
+			"fakeip6_cidr": "fc00::/18"
+		},
+		"inbounds": [
+			{ "tag": "mixed-in", "type": "mixed", "listen": "127.0.0.1:0" }
+		],
+		"outbounds": [
+			{ "tag": "direct", "type": "direct" }
+		],
+		"route": { "rules": [], "final": "direct" }
+	}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	eng, err := New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer eng.Close()
+	if eng.FakeIP6() == nil {
+		t.Fatal("expected FakeIP6 pool to be initialized when fakeip6_cidr is set")
+	}
+	a6 := eng.FakeIP6().Allocate("dualstack.example.com")
+	if dom, ok := eng.FakeIP6().Lookup(a6); !ok || dom != "dualstack.example.com" {
+		t.Fatalf("FakeIP6 lookup failed: %s -> (%q, %v)", a6, dom, ok)
+	}
+}
