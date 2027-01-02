@@ -13,7 +13,9 @@ import (
 )
 
 // OuterOptions configures composable outer transport layers:
-// "tcp", "tls", "utls", "reality", "ws", "ws+tls", "ws+utls", "ws+reality", "shadowtls".
+// "tcp", "tls", "utls", "reality", "ws", "ws+tls", "ws+utls", "ws+reality",
+// "httpupgrade", "httpupgrade+tls", "httpupgrade+utls", "httpupgrade+reality",
+// "grpc", "grpc+tls", "grpc+utls", "grpc+reality", "shadowtls".
 type OuterOptions struct {
 	Transport          string
 	ServerName         string
@@ -24,6 +26,7 @@ type OuterOptions struct {
 	ShortID            string
 	WSPath             string
 	WSHost             string
+	GRPCServiceName    string
 	TLSFragment        bool
 	TLSFragmentSize    int
 	TLSFragmentDelayMS int
@@ -155,12 +158,19 @@ func DialOuterStream(ctx context.Context, addr string, opts OuterOptions) (net.C
 
 	var conn net.Conn
 	var err error
+	isGRPC := strings.HasPrefix(mode, "grpc")
+	alpnOverride := opts.ALPN
+	if isGRPC && len(alpnOverride) == 0 {
+		alpnOverride = []string{"h2"}
+	}
+	origALPN := opts.ALPN
+	opts.ALPN = alpnOverride
 	switch mode {
-	case "tcp", "ws":
+	case "tcp", "ws", "httpupgrade", "grpc":
 		conn, err = dialRaw()
-	case "tls", "ws+tls":
+	case "tls", "ws+tls", "httpupgrade+tls", "grpc+tls":
 		conn, err = dialTLS()
-	case "utls", "ws+utls":
+	case "utls", "ws+utls", "httpupgrade+utls", "grpc+utls":
 		if opts.DialContext != nil || opts.TLSFragment {
 			conn, err = dialTLS()
 		} else {
@@ -171,7 +181,7 @@ func DialOuterStream(ctx context.Context, addr string, opts OuterOptions) (net.C
 				Insecure:    opts.Insecure,
 			})
 		}
-	case "reality", "ws+reality":
+	case "reality", "ws+reality", "httpupgrade+reality", "grpc+reality":
 		conn, err = DialXTLSReality(ctx, addr, UTLSOptions{
 			ServerName:  sni,
 			Fingerprint: opts.Fingerprint,
@@ -214,5 +224,22 @@ func DialOuterStream(ctx context.Context, addr string, opts OuterOptions) (net.C
 		}
 		return wsConn, nil
 	}
+	if strings.HasPrefix(mode, "httpupgrade") {
+		upConn, uErr := DialHTTPUpgrade(conn, wsHost, opts.WSPath)
+		if uErr != nil {
+			_ = conn.Close()
+			return nil, uErr
+		}
+		return upConn, nil
+	}
+	if isGRPC {
+		gConn, gErr := DialGRPC(ctx, conn, wsHost, opts.GRPCServiceName)
+		if gErr != nil {
+			_ = conn.Close()
+			return nil, gErr
+		}
+		return gConn, nil
+	}
+	_ = origALPN
 	return conn, nil
 }

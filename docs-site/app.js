@@ -15,7 +15,7 @@ const UI_TEXT = {
     copy: '复制',
     copied: '已复制',
     noMatch: '无匹配条目',
-    footLeft: '<strong>Kwik</strong> · v0.6.1-alpha.5 · Technical Reference Manual',
+    footLeft: '<strong>Kwik</strong> · v0.7.0-alpha.1 · Technical Reference Manual',
     footRight: 'MIT License · Pre-release 0.x',
     switchTo: 'EN'
   },
@@ -26,7 +26,7 @@ const UI_TEXT = {
     copy: 'Copy',
     copied: 'Copied',
     noMatch: 'No matching entries',
-    footLeft: '<strong>Kwik</strong> · v0.6.1-alpha.5 · Technical Reference Manual',
+    footLeft: '<strong>Kwik</strong> · v0.7.0-alpha.1 · Technical Reference Manual',
     footRight: 'MIT License · Pre-release 0.x',
     switchTo: '中文'
   }
@@ -93,7 +93,7 @@ const HERO_SVG = `
   <circle cx="20" cy="22" r="3" fill="var(--line-strong)"/>
   <circle cx="31" cy="22" r="3" fill="var(--line-strong)"/>
   <circle cx="42" cy="22" r="3" fill="var(--line-strong)"/>
-  <text x="56" y="25.5" font-family="ui-monospace,Consolas,monospace" font-size="9.5" fill="var(--muted)">kwik v0.6.1-alpha.5 · data / control plane</text>
+  <text x="56" y="25.5" font-family="ui-monospace,Consolas,monospace" font-size="9.5" fill="var(--muted)">kwik v0.7.0-alpha.1 · data / control plane</text>
 
   <rect x="18" y="56" width="90" height="30" rx="7" fill="var(--surface)" stroke="var(--line)"/>
   <text x="63" y="74.5" text-anchor="middle" font-family="ui-monospace,Consolas,monospace" font-size="8.2" font-weight="600" fill="var(--ink)">mixed :10810</text>
@@ -128,12 +128,12 @@ function getPages(lang) {
       isHome: true,
       title: zh ? '概览与架构' : 'Overview & Architecture',
       lead: zh
-        ? 'Kwik v0.6.1-alpha.5 技术参考手册：基于纯 Go（CGO_ENABLED=0）的自托管网络工作台、可观测性与 MITM 检查网关、AI Agent 出口沙箱与 KTP/1 远程访问内核。'
-        : 'Kwik v0.6.1-alpha.5 technical reference manual: pure-Go (CGO_ENABLED=0) self-hosted network workbench, observability & MITM inspection gateway, AI agent egress sandbox, and KTP/1 remote access kernel.',
+        ? 'Kwik v0.7.0-alpha.1 技术参考手册：基于纯 Go（CGO_ENABLED=0）的自托管网络工作台、可观测性与 MITM 检查网关、AI Agent 出口沙箱与 KTP/1 远程访问内核。'
+        : 'Kwik v0.7.0-alpha.1 technical reference manual: pure-Go (CGO_ENABLED=0) self-hosted network workbench, observability & MITM inspection gateway, AI agent egress sandbox, and KTP/1 remote access kernel.',
       html: `
         <div class="hero-card">
           <div>
-            <div class="hero-eyebrow">REFERENCE MANUAL · V0.6.1-ALPHA.5</div>
+            <div class="hero-eyebrow">REFERENCE MANUAL · V0.7.0-ALPHA.1</div>
             <div class="hero-title-row">
               <img src="icon.svg" alt="Kwik logo" width="38" height="38" style="border-radius:10px;display:block;box-shadow:0 2px 8px rgba(0,0,0,0.16);" />
               <h1>Kwik</h1>
@@ -187,7 +187,7 @@ function getPages(lang) {
         ? '命令行核心、桌面 GUI 与 Android APK 独立分发，所有二进制均附带 SHA-256 校验清单。'
         : 'CLI core binaries, Desktop GUI bundles, and the Android APK ship as distinct release assets verified by SHA-256 checksums.',
       html: `
-        <h2>${zh ? '发布产物（v0.6.1-alpha.5）' : 'Release Assets (v0.6.1-alpha.5)'}</h2>
+        <h2>${zh ? '发布产物（v0.7.0-alpha.1）' : 'Release Assets (v0.7.0-alpha.1)'}</h2>
         <div class="table-card"><table>
           <thead><tr><th>${zh ? '分类' : 'Track'}</th><th>${zh ? '文件名' : 'Assets'}</th><th>${zh ? '规格说明' : 'Details'}</th></tr></thead>
           <tbody>
@@ -391,7 +391,8 @@ function getPages(lang) {
           ['type', 'string', REQ, '<code>kpp</code>, <code>vless</code>, <code>trojan</code>, <code>ss</code>, <code>anytls</code>, <code>tuic</code>, <code>hysteria2</code>, <code>wireguard</code>/<code>wg</code>, <code>masque</code>, <code>naive</code>, <code>ssh</code>, <code>socks5</code>, <code>http</code>/<code>https</code>, <code>ktp</code>, <code>selector</code>, <code>fallback</code>, <code>urltest</code>, <code>smart</code>, <code>load-balance</code>, <code>direct</code>, <code>block</code>.'],
           ['detour', 'string', OPT('""'), zh ? '链式拨号目标出站 tag（所有 TCP/TLS 适配器通用）。' : 'Chain this dialer through another outbound tag (universal across TCP/TLS adapters).'],
           ['server', 'string', zh ? '协议出站必填' : 'req for dialers', '<code>host:port</code>'],
-          ['transport', 'string', OPT('by protocol'), zh ? '外层传输组合（如 <code>tls</code>/<code>utls</code>/<code>reality</code>/<code>ws+tls</code>/<code>quic</code>/<code>auto</code>）。' : 'Outer transport composition.'],
+          ['transport', 'string', OPT('by protocol'), zh ? '外层传输组合（<code>tcp</code>/<code>tls</code>/<code>utls</code>/<code>reality</code>/<code>ws+*</code>/<code>httpupgrade+*</code>/<code>grpc+*</code>/<code>shadowtls</code>/<code>quic</code>/<code>auto</code>）。' : 'Outer transport composition (<code>tcp</code>, <code>tls</code>, <code>utls</code>, <code>reality</code>, <code>ws+*</code>, <code>httpupgrade+*</code>, <code>grpc+*</code>, <code>shadowtls</code>, <code>quic</code>, <code>auto</code>).'],
+          ['grpc_service_name', 'string', OPT('"GunService"'), zh ? '<code>grpc+*</code> 传输使用的 gRPC Service 名称。' : 'Service name for <code>grpc+*</code> outer transport (default <code>GunService</code>).'],
           ['tls_fragment', 'bool', OPT('false'), zh ? '可选 TLS Record 分片（配合 <code>tls_fragment_size</code> 与 <code>tls_fragment_delay_ms</code>）。' : 'Optional TLS record fragmentation (<code>tls_fragment_size</code>, <code>tls_fragment_delay_ms</code>).'],
           ['shadowtls_version', 'int', OPT('0'), zh ? '设为 <code>3</code> 启用 ShadowTLS v3 包装（配合 <code>shadowtls_password</code> 与 <code>shadowtls_sni</code>）。' : 'Set to <code>3</code> for ShadowTLS v3 wrapping (with <code>shadowtls_password</code> / <code>shadowtls_sni</code>).'],
           ['fingerprint', 'string', OPT('—'), '<code>chrome</code>, <code>firefox</code>, <code>safari</code>, <code>ios</code>, <code>random</code>, <code>go</code>.'],
@@ -775,7 +776,7 @@ function renderRail() {
   }
   const mob = document.createElement('div');
   mob.className = 'rail-mobile-links';
-  mob.innerHTML = `<span class="pill-ver" style="display:inline-flex;">v0.6.1-alpha.5</span><a class="nav-pill" href="https://github.com/psprt/Kwik" target="_blank" rel="noopener noreferrer">GitHub</a><a class="nav-pill subtle" style="display:inline-flex;" href="https://github.com/psprt/Kwik/releases" target="_blank" rel="noopener noreferrer">Releases</a>`;
+  mob.innerHTML = `<span class="pill-ver" style="display:inline-flex;">v0.7.0-alpha.1</span><a class="nav-pill" href="https://github.com/psprt/Kwik" target="_blank" rel="noopener noreferrer">GitHub</a><a class="nav-pill subtle" style="display:inline-flex;" href="https://github.com/psprt/Kwik/releases" target="_blank" rel="noopener noreferrer">Releases</a>`;
   rail.appendChild(mob);
 }
 

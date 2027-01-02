@@ -41,7 +41,7 @@ import (
 	"github.com/quic-go/quic-go"
 )
 
-const kwikVersion = "0.6.1-alpha.5"
+const kwikVersion = "0.7.0-alpha.1"
 
 type tunnelSession interface {
 	OpenTCP(targetAddr string) (io.ReadWriteCloser, error)
@@ -233,6 +233,7 @@ func New(cfg *config.Config) (*Engine, error) {
 			ShortID:            o.Reality.ShortID,
 			WSPath:             o.WSPath,
 			WSHost:             o.WSHost,
+			GRPCServiceName:    o.GRPCServiceName,
 			TLSFragment:        o.TLSFragment,
 			TLSFragmentSize:    o.TLSFragmentSize,
 			TLSFragmentDelayMS: o.TLSFragmentDelayMS,

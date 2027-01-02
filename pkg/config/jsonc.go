@@ -401,9 +401,10 @@ type Outbound struct {
 	UDPOverTCP          bool              `json:"udp_over_tcp,omitempty"`
 	QUIC                bool              `json:"quic,omitempty"`
 	// SSH
-	HostKey  string        `json:"host_key,omitempty"`
-	WSPath   string        `json:"ws_path,omitempty"`
-	WSHost   string        `json:"ws_host,omitempty"`
+	HostKey         string        `json:"host_key,omitempty"`
+	WSPath          string        `json:"ws_path,omitempty"`
+	WSHost          string        `json:"ws_host,omitempty"`
+	GRPCServiceName string        `json:"grpc_service_name,omitempty"`
 	Insecure bool          `json:"insecure,omitempty"`
 	Reality  RealityConfig `json:"reality,omitempty"`
 

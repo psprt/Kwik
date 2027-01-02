@@ -111,7 +111,7 @@ func ParseURI(raw string) (*Node, error) {
 			}
 		}
 	}
-	for _, k := range []string{"fp", "flow", "path", "host", "padding_scheme", "plugin", "obfs", "obfs-password"} {
+	for _, k := range []string{"fp", "flow", "path", "host", "serviceName", "padding_scheme", "plugin", "obfs", "obfs-password"} {
 		if v := q.Get(k); v != "" {
 			n.Extra[k] = v
 		}
@@ -250,27 +250,23 @@ func (n *Node) ToOutbound(tag string) (config.Outbound, error) {
 		if sec == "" {
 			sec = defaultSec
 		}
-		isWS := strings.EqualFold(n.Network, "ws")
+		netKind := strings.ToLower(strings.TrimSpace(n.Network))
+		prefix := ""
+		switch netKind {
+		case "ws", "httpupgrade", "grpc":
+			prefix = netKind + "+"
+		}
 		switch sec {
 		case "reality":
-			if isWS {
-				return "ws+reality"
-			}
-			return "reality"
+			return prefix + "reality"
 		case "tls":
-			if isWS {
-				if fp != "" {
-					return "ws+utls"
-				}
-				return "ws+tls"
-			}
 			if fp != "" {
-				return "utls"
+				return prefix + "utls"
 			}
-			return "tls"
+			return prefix + "tls"
 		default:
-			if isWS {
-				return "ws"
+			if prefix != "" {
+				return netKind
 			}
 			return "tcp"
 		}
@@ -287,6 +283,7 @@ func (n *Node) ToOutbound(tag string) (config.Outbound, error) {
 	if n.Extra != nil {
 		out.WSPath = n.Extra["path"]
 		out.WSHost = n.Extra["host"]
+		out.GRPCServiceName = n.Extra["serviceName"]
 		out.PaddingScheme = n.Extra["padding_scheme"]
 		out.UDPRelayMode = n.Extra["udp_relay_mode"]
 	}
