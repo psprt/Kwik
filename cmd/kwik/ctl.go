@@ -44,15 +44,34 @@ func apiRequest(client *http.Client, method, endpoint, secret string, body any) 
 	return data, resp.StatusCode, err
 }
 
+func emitJSONOutput(data []byte, rawJSON bool) {
+	if rawJSON {
+		var compact bytes.Buffer
+		if json.Compact(&compact, data) == nil {
+			fmt.Println(compact.String())
+			return
+		}
+		fmt.Println(strings.TrimSpace(string(data)))
+		return
+	}
+	var pretty bytes.Buffer
+	if json.Indent(&pretty, data, "", "  ") == nil {
+		fmt.Println(pretty.String())
+	} else {
+		fmt.Println(strings.TrimSpace(string(data)))
+	}
+}
+
 func runCtlCommand(args []string) {
 	fs := flag.NewFlagSet("ctl", flag.ExitOnError)
 	api := fs.String("api", "http://127.0.0.1:10811", "Kwik control API base URL")
 	secret := fs.String("secret", "", "optional api_secret token")
+	rawJSON := fs.Bool("json", false, "emit compact machine-readable JSON")
 	_ = fs.Parse(args)
 	base := strings.TrimRight(*api, "/")
 	rest := fs.Args()
 	if len(rest) == 0 {
-		log.Fatal("usage: kwik ctl [-api url] [-secret tok] <status|groups|mode [name]|conns|kill <id>|trace <id>|captures|logs|reload|select <group> <member>|gateway [on|off]|metrics|probe [outbound]|flush-fakeip|doctor [host]>")
+		log.Fatal("usage: kwik ctl [-api url] [-secret tok] [-json] <status|groups|mode [name]|conns [-outbound tag] [-host s] [-network tcp|udp]|kill <id>|trace <id> [-follow]|mitm rules [list|add|del]|captures|logs|reload|select <group> <member>|gateway [on|off]|metrics|probe [outbound]|flush-fakeip|doctor [host]>")
 	}
 
 	client := &http.Client{Timeout: 12 * time.Second}
@@ -72,7 +91,8 @@ func runCtlCommand(args []string) {
 			data, code, err = apiRequest(client, http.MethodPost, base+"/mode", *secret, map[string]string{"mode": rest[1]})
 		}
 	case "conns", "connections":
-		data, code, err = apiRequest(client, http.MethodGet, base+"/connections", *secret, nil)
+		runCtlConns(client, base, *secret, *rawJSON, rest[1:])
+		return
 	case "kill":
 		if len(rest) < 2 {
 			log.Fatal("usage: kwik ctl kill <id|all>")
@@ -117,10 +137,11 @@ func runCtlCommand(args []string) {
 	case "groups", "proxies":
 		data, code, err = apiRequest(client, http.MethodGet, base+"/proxies", *secret, nil)
 	case "trace":
-		if len(rest) < 2 {
-			log.Fatal("usage: kwik ctl trace <conn-id>")
-		}
-		data, code, err = apiRequest(client, http.MethodGet, base+"/connections/"+url.PathEscape(rest[1])+"/trace", *secret, nil)
+		runCtlTrace(client, base, *secret, *rawJSON, rest[1:])
+		return
+	case "mitm":
+		runCtlMITM(client, base, *secret, *rawJSON, rest[1:])
+		return
 	case "captures":
 		data, code, err = apiRequest(client, http.MethodGet, base+"/mitm/captures?limit=50", *secret, nil)
 	case "flush-fakeip":
@@ -137,12 +158,272 @@ func runCtlCommand(args []string) {
 	if err != nil {
 		log.Fatalf("ctl %s failed: %v", action, err)
 	}
-	var pretty bytes.Buffer
-	if json.Indent(&pretty, data, "", "  ") == nil {
-		fmt.Println(pretty.String())
-	} else {
-		fmt.Println(strings.TrimSpace(string(data)))
+	emitJSONOutput(data, *rawJSON)
+	if code >= 400 {
+		os.Exit(1)
 	}
+}
+
+type ctlConnItem struct {
+	ID        string `json:"id"`
+	Network   string `json:"network"`
+	Host      string `json:"host"`
+	Port      uint16 `json:"port"`
+	Outbound  string `json:"outbound"`
+	Rule      string `json:"rule,omitempty"`
+	UpBytes   int64  `json:"up_bytes"`
+	DownBytes int64  `json:"down_bytes"`
+}
+
+func runCtlConns(client *http.Client, base, secret string, rawJSON bool, args []string) {
+	fs := flag.NewFlagSet("ctl conns", flag.ExitOnError)
+	outboundFilter := fs.String("outbound", "", "filter connections by outbound tag")
+	hostFilter := fs.String("host", "", "filter connections by host substring")
+	netFilter := fs.String("network", "", "filter connections by network (tcp|udp)")
+	_ = fs.Parse(args)
+
+	data, code, err := apiRequest(client, http.MethodGet, base+"/connections", secret, nil)
+	if err != nil {
+		log.Fatalf("ctl conns failed: %v", err)
+	}
+	if code >= 400 {
+		emitJSONOutput(data, rawJSON)
+		os.Exit(1)
+	}
+	var snap struct {
+		Connections []ctlConnItem `json:"connections"`
+	}
+	if err := json.Unmarshal(data, &snap); err != nil {
+		emitJSONOutput(data, rawJSON)
+		return
+	}
+	obF := strings.ToLower(strings.TrimSpace(*outboundFilter))
+	hF := strings.ToLower(strings.TrimSpace(*hostFilter))
+	nF := strings.ToLower(strings.TrimSpace(*netFilter))
+	filtered := make([]ctlConnItem, 0, len(snap.Connections))
+	for _, c := range snap.Connections {
+		if obF != "" && strings.ToLower(c.Outbound) != obF {
+			continue
+		}
+		if hF != "" && !strings.Contains(strings.ToLower(c.Host), hF) {
+			continue
+		}
+		if nF != "" && strings.ToLower(c.Network) != nF {
+			continue
+		}
+		filtered = append(filtered, c)
+	}
+	if rawJSON {
+		out, _ := json.Marshal(map[string]any{"count": len(filtered), "connections": filtered})
+		fmt.Println(string(out))
+		return
+	}
+	if len(filtered) == 0 {
+		fmt.Println("(no matching connections)")
+		return
+	}
+	fmt.Printf("%-10s %-5s %-32s %-14s %8s %8s\n", "ID", "NET", "TARGET", "OUTBOUND", "TX", "RX")
+	for _, c := range filtered {
+		tgt := fmt.Sprintf("%s:%d", c.Host, c.Port)
+		if len(tgt) > 32 {
+			tgt = tgt[:29] + "..."
+		}
+		fmt.Printf("%-10s %-5s %-32s %-14s %8s %8s\n", c.ID, c.Network, tgt, c.Outbound, fmtBytes(c.UpBytes), fmtBytes(c.DownBytes))
+	}
+}
+
+func runCtlTrace(client *http.Client, base, secret string, rawJSON bool, args []string) {
+	if len(args) == 0 {
+		log.Fatal("usage: kwik ctl trace <conn-id> [-follow] [-interval 300ms]")
+	}
+	id := ""
+	restArgs := args
+	if !strings.HasPrefix(args[0], "-") {
+		id = args[0]
+		restArgs = args[1:]
+	}
+	fs := flag.NewFlagSet("ctl trace", flag.ExitOnError)
+	follow := fs.Bool("follow", false, "poll trace continuously until connection closes")
+	interval := fs.Duration("interval", 300*time.Millisecond, "poll interval in -follow mode")
+	_ = fs.Parse(restArgs)
+	if id == "" && fs.NArg() > 0 {
+		id = fs.Arg(0)
+	}
+	if id == "" {
+		log.Fatal("usage: kwik ctl trace <conn-id> [-follow] [-interval 300ms]")
+	}
+	ep := base + "/connections/" + url.PathEscape(id) + "/trace"
+	if !*follow {
+		data, code, err := apiRequest(client, http.MethodGet, ep, secret, nil)
+		if err != nil {
+			log.Fatalf("ctl trace failed: %v", err)
+		}
+		emitJSONOutput(data, rawJSON)
+		if code >= 400 {
+			os.Exit(1)
+		}
+		return
+	}
+
+	sigCh := make(chan os.Signal, 1)
+	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
+	defer signal.Stop(sigCh)
+
+	seenEvents := 0
+	seenSubs := 0
+	seenOnce := false
+	poll := func() bool {
+		data, code, err := apiRequest(client, http.MethodGet, ep, secret, nil)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "trace poll error: %v\n", err)
+			return false
+		}
+		if code == http.StatusNotFound {
+			if seenOnce {
+				return true
+			}
+			emitJSONOutput(data, rawJSON)
+			return true
+		}
+		if code >= 400 {
+			emitJSONOutput(data, rawJSON)
+			return true
+		}
+		seenOnce = true
+		var parsed struct {
+			Trace struct {
+				ClosedAt string            `json:"closed_at"`
+				Events   []json.RawMessage `json:"events"`
+			} `json:"trace"`
+			ClosedAt    string            `json:"closed_at"`
+			Events      []json.RawMessage `json:"events"`
+			SubRequests []json.RawMessage `json:"sub_requests"`
+		}
+		if err := json.Unmarshal(data, &parsed); err != nil {
+			return false
+		}
+		events := parsed.Events
+		if len(events) == 0 && len(parsed.Trace.Events) > 0 {
+			events = parsed.Trace.Events
+		}
+		closedAt := parsed.ClosedAt
+		if closedAt == "" {
+			closedAt = parsed.Trace.ClosedAt
+		}
+		for ; seenEvents < len(events); seenEvents++ {
+			if rawJSON {
+				fmt.Printf(`{"kind":"event","data":%s}`+"\n", string(events[seenEvents]))
+			} else {
+				fmt.Printf("[event] %s\n", string(events[seenEvents]))
+			}
+		}
+		for ; seenSubs < len(parsed.SubRequests); seenSubs++ {
+			if rawJSON {
+				fmt.Printf(`{"kind":"sub_request","data":%s}`+"\n", string(parsed.SubRequests[seenSubs]))
+			} else {
+				fmt.Printf("[sub]   %s\n", string(parsed.SubRequests[seenSubs]))
+			}
+		}
+		return closedAt != ""
+	}
+
+	if poll() {
+		return
+	}
+	iv := *interval
+	if iv < 50*time.Millisecond {
+		iv = 50 * time.Millisecond
+	}
+	tk := time.NewTicker(iv)
+	defer tk.Stop()
+	for {
+		select {
+		case <-sigCh:
+			return
+		case <-tk.C:
+			if poll() {
+				return
+			}
+		}
+	}
+}
+
+func runCtlMITM(client *http.Client, base, secret string, rawJSON bool, args []string) {
+	if len(args) == 0 || strings.ToLower(args[0]) != "rules" {
+		log.Fatal("usage: kwik ctl mitm rules [list | add <json|flags> | del <name>]")
+	}
+	sub := "list"
+	rest := args[1:]
+	if len(rest) > 0 {
+		sub = strings.ToLower(rest[0])
+		rest = rest[1:]
+	}
+	var (
+		data []byte
+		code int
+		err  error
+	)
+	switch sub {
+	case "list", "ls":
+		data, code, err = apiRequest(client, http.MethodGet, base+"/mitm/rules", secret, nil)
+	case "del", "delete", "rm":
+		if len(rest) < 1 {
+			log.Fatal("usage: kwik ctl mitm rules del <name>")
+		}
+		data, code, err = apiRequest(client, http.MethodDelete, base+"/mitm/rules?name="+url.QueryEscape(rest[0]), secret, nil)
+	case "add":
+		if len(rest) == 1 && strings.HasPrefix(strings.TrimSpace(rest[0]), "{") {
+			var rule map[string]any
+			if jerr := json.Unmarshal([]byte(rest[0]), &rule); jerr != nil {
+				log.Fatalf("invalid rule JSON: %v", jerr)
+			}
+			data, code, err = apiRequest(client, http.MethodPost, base+"/mitm/rules", secret, rule)
+		} else {
+			fs := flag.NewFlagSet("ctl mitm rules add", flag.ExitOnError)
+			name := fs.String("name", "", "rule name")
+			matchURL := fs.String("match-url", "", "URL regex to match")
+			action := fs.String("action", "", "optional action (redirect, reject, reject-200, reject-tinygif, mock)")
+			hdrName := fs.String("header-name", "", "response header name to set")
+			hdrVal := fs.String("header-value", "", "response header value to set")
+			bodyFind := fs.String("body-find", "", "literal response body substring to replace")
+			bodyReplace := fs.String("body-replace", "", "replacement text")
+			mockStatus := fs.Int("mock-status", 200, "mock HTTP status code")
+			mockBody := fs.String("mock-body", "", "mock HTTP response body")
+			_ = fs.Parse(rest)
+			if *matchURL == "" {
+				log.Fatal("usage: kwik ctl mitm rules add '<json>' | -name n -match-url regex [-action a] [-header-name k -header-value v] [-body-find a -body-replace b] [-mock-status 200 -mock-body s]")
+			}
+			rule := map[string]any{
+				"name":      *name,
+				"match_url": *matchURL,
+			}
+			if *action != "" {
+				rule["action"] = *action
+			}
+			if *hdrName != "" {
+				rule["response_headers"] = []map[string]any{
+					{"op": "set", "name": *hdrName, "value": *hdrVal},
+				}
+			}
+			if *bodyFind != "" {
+				rule["response_body_replace"] = []map[string]any{
+					{"pattern": *bodyFind, "replace": *bodyReplace},
+				}
+			}
+			if *action == "mock" || *mockBody != "" {
+				rule["action"] = "mock"
+				rule["mock_status"] = *mockStatus
+				rule["mock_body"] = *mockBody
+			}
+			data, code, err = apiRequest(client, http.MethodPost, base+"/mitm/rules", secret, rule)
+		}
+	default:
+		log.Fatalf("unknown mitm rules action %q (use list, add, or del)", sub)
+	}
+	if err != nil {
+		log.Fatalf("ctl mitm rules %s failed: %v", sub, err)
+	}
+	emitJSONOutput(data, rawJSON)
 	if code >= 400 {
 		os.Exit(1)
 	}

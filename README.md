@@ -57,11 +57,15 @@ CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o kwik ./cmd/kwik
 
 # Live control, ConnTrace, MITM CA & terminal monitor
 ./kwik ca -out ./certs
-./kwik ctl -api http://127.0.0.1:10811 status
+./kwik ctl -api http://127.0.0.1:10811 -json status
+./kwik ctl -api http://127.0.0.1:10811 conns -outbound proxy -network tcp
+./kwik ctl -api http://127.0.0.1:10811 trace 42 -follow
+./kwik ctl -api http://127.0.0.1:10811 mitm rules list
 ./kwik ctl -api http://127.0.0.1:10811 groups
-./kwik ctl -api http://127.0.0.1:10811 trace 42
 ./kwik ctl -api http://127.0.0.1:10811 captures
 ./kwik ctl -api http://127.0.0.1:10811 doctor cloudflare.com
+./kwik diff -c config.jsonc -profile openwrt
+./kwik bench -mb 32 -tun-mb 4
 ./kwik top -api http://127.0.0.1:10811
 
 # Route matching, outbound probing, NL rules, MCP stdio, KTP Shell
@@ -91,3 +95,4 @@ CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o kwik ./cmd/kwik
 - **Milestone 8 (`v0.6.1-alpha.4`)**: JSON Schema (`kwik.schema.json`), comment-preserving JSONC formatter (`kwik fmt`, `POST /config/format`, `POST /config/validate`, UI Format/Validate buttons), modular `includes` globs, `sub.Manager` auto-refresh with last-known-good rollback, dual-stack IPv6 `nftables`/`ip6tables`, Fake-IPv6 (`fc00::/18`) + pure-Go DoT/DoH/DoQ + split DNS + TTL cache, `src_ip_cidr`/`in_interface`/`process_name` routing, per-connection `dns_ms`/`dial_ms` TTFB, `kwik doctor` + `GET /doctor` + 9th MCP tool `kwik_doctor`, and AI Agent Sandbox temporary domain grants + sliding-window `max_req_per_min` rate limiting.
 - **Milestone 9 (`v0.6.1-alpha.5`)**: Single-template `profiles` (`--profile`/`--set`), atomic `cache_file`, batch `{tag}` rule-sets, DNS v3 (`detour`, ordered rules, `auto_aaaa_reject`, `optimistic`), Router v3 (`action`, `subnet_rules`, `outbound_mode` scalar/array), `smart` (EWMA TTFB + sticky) & `load-balance` groups, full interoperable transport adapters (`VLESS` Vision, `Trojan`, `WireGuard`, `MASQUE`, `NaiveProxy`, `ShadowTLS v3`, `TLS Fragment`, `SSH`, `SOCKS5`/`HTTP(S)`, universal `detour`, inbound auth + TLS), MITM inspection (`Brotli`/`Deflate`, `reject-tinygif`, `RewriteDiff`, live `/mitm/rules`), `ConnTrace` & sub-request tracing, External Controller API + embedded same-origin `Kwik Board` (`/ui/`), OpenWrt `fe80::/10` exclusion + `low_memory` + `kwik-ram.sh` + `doctor` `security_warnings`, and Android strategy-group probing & `ImportURI` fixes.
 - **Milestone 10 (`v0.7.0-alpha.1`)**: End-to-end dual-stack `Fake-IPv6` wiring (`pkg/tun`, `dialTCPMeta`, `cache_file`), pure-Go `HTTPUpgrade` & `gRPC` (`GunService/Tun`) outer transports (`httpupgrade+*`, `grpc+*`, `grpc_service_name`), embedded `Kwik Board` **`ConnTrace` Timeline Drawer** & **MITM `RewriteDiff` highlight diff view** (online & `/ui/`), mobile-optimized documentation site, and Kwik-native default ports (`10811` / `10812`).
+- **CLI Hardening & Interop (`main`)**: Pure-Go **`XHTTP` (SplitHTTP)** (`stream-one` & `packet-up` with `X-Padding`, `xhttp+*`, `xhttp_mode`/`xhttp_path`), hardened interop (`VLESS Vision` padding/unpadding, `MASQUE` RFC 9000 varint capsules + unknown capsule skip, `NaiveProxy` padding validation & clean close, `WireGuard` post-handshake deadline clear + 64-packet anti-replay), upgraded `kwik ctl` (`-json`, `conns` filters, `trace -follow`, `mitm rules`), **`kwik diff`**, hot-reload dry-run rollback (`reload_error` SSE + `--profile`/`--set` preservation), shared **KTP/1 Go/JS conformance vectors**, and `kwik bench` `splice(2)` vs userspace `TUN` comparison.

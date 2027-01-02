@@ -95,6 +95,7 @@ func DecodeGRPCDataFrame(r io.Reader) ([]byte, error) {
 
 type grpcStreamConn struct {
 	raw    net.Conn
+	tr     *http2.Transport
 	pw     *io.PipeWriter
 	rc     io.ReadCloser
 	readMu sync.Mutex
@@ -149,6 +150,9 @@ func (c *grpcStreamConn) Close() error {
 	if c.rc != nil {
 		_ = c.rc.Close()
 	}
+	if c.tr != nil {
+		c.tr.CloseIdleConnections()
+	}
 	return c.raw.Close()
 }
 
@@ -198,7 +202,7 @@ func DialGRPC(ctx context.Context, conn net.Conn, host, serviceName string) (net
 		_ = pw.Close()
 		return nil, fmt.Errorf("grpc unexpected HTTP status %d", resp.StatusCode)
 	}
-	return &grpcStreamConn{raw: conn, pw: pw, rc: resp.Body}, nil
+	return &grpcStreamConn{raw: conn, tr: tr, pw: pw, rc: resp.Body}, nil
 }
 
 // NewGRPCHandler returns an http.Handler implementing bidirectional gRPC Tun framing for tests/servers.

@@ -105,6 +105,9 @@ func (n *NaiveOutbound) Tag() string { return n.opts.Tag }
 func (n *NaiveOutbound) Close() error {
 	n.mu.Lock()
 	defer n.mu.Unlock()
+	if n.h2Client != nil {
+		n.h2Client.CloseIdleConnections()
+	}
 	if n.h3RT != nil {
 		_ = n.h3RT.Close()
 	}
@@ -167,6 +170,12 @@ func (n *NaiveOutbound) DialTCP(ctx context.Context, target string) (io.ReadWrit
 		_ = pw.Close()
 		_ = pr.Close()
 		return nil, fmt.Errorf("naive CONNECT rejected: HTTP %d", resp.StatusCode)
+	}
+	if ptr := strings.TrimSpace(resp.Header.Get("Padding-Type-Response")); ptr != "" && ptr != "0" && ptr != "1" {
+		_ = resp.Body.Close()
+		_ = pw.Close()
+		_ = pr.Close()
+		return nil, fmt.Errorf("naive CONNECT unsupported Padding-Type-Response %q", ptr)
 	}
 	return &naiveStream{r: resp.Body, w: pw}, nil
 }

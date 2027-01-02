@@ -502,6 +502,8 @@
         "ws_path": { "type": "string" },
         "ws_host": { "type": "string" },
         "grpc_service_name": { "type": "string", "description": "gRPC service name for grpc+* outer transports (default: GunService)." },
+        "xhttp_mode": { "type": "string", "enum": ["stream-one", "packet-up"], "description": "XHTTP (SplitHTTP) stream mode: stream-one (single H2 POST) or packet-up (GET download + sequential POST upload)." },
+        "xhttp_path": { "type": "string", "description": "HTTP path prefix for xhttp+* outer transports (default: /xhttp)." },
         "insecure": { "type": "boolean" },
         "reality": { "$ref": "#/$defs/reality" },
         "outbounds": { "type": "array", "items": { "type": "string" } },

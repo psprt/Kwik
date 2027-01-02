@@ -95,6 +95,8 @@ func (a *quicAdapter) Close() error          { return a.qs.Close() }
 type Engine struct {
 	cfg           *config.Config
 	cfgPath       string
+	cfgProfile    string
+	cfgSets       []string
 	rt            atomic.Pointer[router.Router]
 	fakeIP        *dns.FakeIPPool
 	fakeIP6       *dns.FakeIP6Pool
@@ -234,6 +236,8 @@ func New(cfg *config.Config) (*Engine, error) {
 			WSPath:             o.WSPath,
 			WSHost:             o.WSHost,
 			GRPCServiceName:    o.GRPCServiceName,
+			XHTTPMode:          o.XHTTPMode,
+			XHTTPPath:          o.XHTTPPath,
 			TLSFragment:        o.TLSFragment,
 			TLSFragmentSize:    o.TLSFragmentSize,
 			TLSFragmentDelayMS: o.TLSFragmentDelayMS,

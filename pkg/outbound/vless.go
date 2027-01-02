@@ -3,6 +3,7 @@ package outbound
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/psprt/kwik/pkg/inbound"
 	"github.com/psprt/kwik/pkg/transport"
@@ -24,6 +26,10 @@ const (
 	vlessAddrIPv4   = 0x01
 	vlessAddrDomain = 0x02
 	vlessAddrIPv6   = 0x03
+
+	visionCmdPaddingContinue byte = 0x00
+	visionCmdPaddingEnd      byte = 0x01
+	visionCmdPaddingDirect   byte = 0x02
 )
 
 // VLESSOptions configures a VLESS v0 outbound (TCP/UDP, optional xtls-rprx-vision flow).
@@ -120,11 +126,18 @@ func (v *VLESSOutbound) buildHeader(cmd byte, target string) ([]byte, error) {
 
 type vlessConn struct {
 	net.Conn
-	rmu       sync.Mutex
-	hdrRead   bool
-	vision    bool
-	uuid      [16]byte
-	visionBuf []byte
+	rmu              sync.Mutex
+	wmu              sync.Mutex
+	hdrRead          bool
+	vision           bool
+	uuid             [16]byte
+	visionWFirstSent bool
+	visionWDirect    bool
+	visionRChecked   bool
+	visionRDirect    bool
+	visionRHasUUID   bool
+	visionBuf        []byte
+	visionPadLeft    int
 }
 
 func (c *vlessConn) ensureRespHeader() error {
@@ -147,13 +160,162 @@ func (c *vlessConn) ensureRespHeader() error {
 	return nil
 }
 
+func (c *vlessConn) Write(p []byte) (int, error) {
+	if !c.vision || len(p) == 0 {
+		return c.Conn.Write(p)
+	}
+	c.wmu.Lock()
+	defer c.wmu.Unlock()
+	if c.visionWDirect {
+		return c.Conn.Write(p)
+	}
+
+	// Determine Vision command byte:
+	// - Inner TLS Application Data (record type 0x17) switches to direct copy (0x02).
+	// - Initial TLS handshake/alert records stay padded (0x00), else end padding (0x01).
+	cmd := visionCmdPaddingEnd
+	if len(p) >= 3 && p[0] == 0x17 && p[1] == 0x03 {
+		cmd = visionCmdPaddingDirect
+	} else if len(p) >= 3 && p[0] == 0x16 && p[1] == 0x03 {
+		cmd = visionCmdPaddingContinue
+	}
+
+	total := 0
+	for off := 0; off < len(p); off += 8192 {
+		end := off + 8192
+		if end > len(p) {
+			end = len(p)
+		}
+		chunk := p[off:end]
+		cCmd := cmd
+		if end < len(p) {
+			cCmd = visionCmdPaddingContinue
+		}
+		padLen := 0
+		if cCmd != visionCmdPaddingDirect && len(chunk) < 900 {
+			var rb [2]byte
+			_, _ = rand.Read(rb[:])
+			padLen = 32 + int(binary.BigEndian.Uint16(rb[:])%256)
+		}
+		var frame bytes.Buffer
+		if !c.visionWFirstSent {
+			frame.Write(c.uuid[:])
+			c.visionWFirstSent = true
+		}
+		frame.WriteByte(cCmd)
+		_ = binary.Write(&frame, binary.BigEndian, uint16(len(chunk)))
+		_ = binary.Write(&frame, binary.BigEndian, uint16(padLen))
+		frame.Write(chunk)
+		if padLen > 0 {
+			pad := make([]byte, padLen)
+			_, _ = rand.Read(pad)
+			frame.Write(pad)
+		}
+		if _, err := c.Conn.Write(frame.Bytes()); err != nil {
+			return total, err
+		}
+		total += len(chunk)
+		if cCmd == visionCmdPaddingDirect {
+			c.visionWDirect = true
+			if end < len(p) {
+				n, err := c.Conn.Write(p[end:])
+				return total + n, err
+			}
+		}
+	}
+	return total, nil
+}
+
 func (c *vlessConn) Read(p []byte) (int, error) {
 	c.rmu.Lock()
 	defer c.rmu.Unlock()
 	if err := c.ensureRespHeader(); err != nil {
 		return 0, err
 	}
-	return c.Conn.Read(p)
+	if !c.vision || c.visionRDirect {
+		if len(c.visionBuf) > 0 {
+			n := copy(p, c.visionBuf)
+			c.visionBuf = c.visionBuf[n:]
+			return n, nil
+		}
+		return c.Conn.Read(p)
+	}
+	if len(c.visionBuf) > 0 {
+		n := copy(p, c.visionBuf)
+		c.visionBuf = c.visionBuf[n:]
+		return n, nil
+	}
+	if !c.visionRChecked {
+		c.visionRChecked = true
+		var prefix [21]byte
+		n, err := io.ReadAtLeast(c.Conn, prefix[:], 16)
+		if err != nil {
+			if n > 0 {
+				c.visionRDirect = true
+				c.visionBuf = append(c.visionBuf[:0], prefix[:n]...)
+				cn := copy(p, c.visionBuf)
+				c.visionBuf = c.visionBuf[cn:]
+				return cn, nil
+			}
+			return 0, err
+		}
+		if bytes.Equal(prefix[:16], c.uuid[:]) {
+			if n < 21 {
+				if _, err := io.ReadFull(c.Conn, prefix[n:21]); err != nil {
+					return 0, err
+				}
+			}
+			c.visionRHasUUID = true
+			return c.readVisionBlock(p, prefix[16], binary.BigEndian.Uint16(prefix[17:19]), binary.BigEndian.Uint16(prefix[19:21]))
+		}
+		// Non-Vision server reply: gracefully fall back to direct pass-through.
+		c.visionRDirect = true
+		c.visionBuf = append(c.visionBuf[:0], prefix[:n]...)
+		cn := copy(p, c.visionBuf)
+		c.visionBuf = c.visionBuf[cn:]
+		return cn, nil
+	}
+	// Subsequent Vision block: [cmd(1), contentLen(2), paddingLen(2)]
+	var hdr [5]byte
+	if _, err := io.ReadFull(c.Conn, hdr[:]); err != nil {
+		return 0, err
+	}
+	if hdr[0] > visionCmdPaddingDirect {
+		return 0, fmt.Errorf("vless vision: invalid command byte 0x%02x", hdr[0])
+	}
+	return c.readVisionBlock(p, hdr[0], binary.BigEndian.Uint16(hdr[1:3]), binary.BigEndian.Uint16(hdr[3:5]))
+}
+
+func (c *vlessConn) readVisionBlock(p []byte, cmd byte, contentLen, padLen uint16) (int, error) {
+	if contentLen > 0 {
+		buf := make([]byte, contentLen)
+		if _, err := io.ReadFull(c.Conn, buf); err != nil {
+			return 0, err
+		}
+		if padLen > 0 {
+			if _, err := io.CopyN(io.Discard, c.Conn, int64(padLen)); err != nil {
+				return 0, err
+			}
+		}
+		if cmd == visionCmdPaddingDirect || cmd == visionCmdPaddingEnd {
+			c.visionRDirect = true
+		}
+		n := copy(p, buf)
+		if n < len(buf) {
+			c.visionBuf = buf[n:]
+		}
+		return n, nil
+	}
+	if padLen > 0 {
+		if _, err := io.CopyN(io.Discard, c.Conn, int64(padLen)); err != nil {
+			return 0, err
+		}
+	}
+	if cmd == visionCmdPaddingDirect || cmd == visionCmdPaddingEnd {
+		c.visionRDirect = true
+		return c.Conn.Read(p)
+	}
+	return 0, nil
 }
 
 func (v *VLESSOutbound) DialTCP(ctx context.Context, target string) (io.ReadWriteCloser, error) {
@@ -189,10 +351,15 @@ func (v *VLESSOutbound) OpenUDP(ctx context.Context) (inbound.UDPHandler, error)
 }
 
 func (u *vlessUDP) SendTo(addr string, data []byte) error {
+	if len(data) > 65535 {
+		return fmt.Errorf("vless udp: payload too large (%d > 65535)", len(data))
+	}
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	if u.conn == nil {
-		c, err := transport.DialOuterStream(context.Background(), u.v.opts.Server, u.v.opts.Outer)
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		c, err := transport.DialOuterStream(ctx, u.v.opts.Server, u.v.opts.Outer)
 		if err != nil {
 			return err
 		}

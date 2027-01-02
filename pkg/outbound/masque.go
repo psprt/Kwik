@@ -210,22 +210,71 @@ func (u *masqueUDP) ensureTunnel(target string) error {
 	return nil
 }
 
-// SendTo encodes an RFC 9297 DATAGRAM capsule (type=0x00, varint len, contextID=0x00, payload).
+// appendQUICVarint encodes v using RFC 9000 Section 16 variable-length integer encoding.
+func appendQUICVarint(dst []byte, v uint64) ([]byte, error) {
+	switch {
+	case v <= 63:
+		return append(dst, byte(v)), nil
+	case v <= 16383:
+		var b [2]byte
+		binary.BigEndian.PutUint16(b[:], uint16(v)|0x4000)
+		return append(dst, b[:]...), nil
+	case v <= 1073741823:
+		var b [4]byte
+		binary.BigEndian.PutUint32(b[:], uint32(v)|0x80000000)
+		return append(dst, b[:]...), nil
+	case v <= 4611686018427387903:
+		var b [8]byte
+		binary.BigEndian.PutUint64(b[:], v|0xC000000000000000)
+		return append(dst, b[:]...), nil
+	default:
+		return nil, fmt.Errorf("quic varint overflow: %d", v)
+	}
+}
+
+// readQUICVarint decodes an RFC 9000 Section 16 variable-length integer from r.
+func readQUICVarint(r io.Reader) (uint64, error) {
+	var first [1]byte
+	if _, err := io.ReadFull(r, first[:]); err != nil {
+		return 0, err
+	}
+	prefix := first[0] >> 6
+	length := 1 << prefix
+	val := uint64(first[0] & 0x3f)
+	if length == 1 {
+		return val, nil
+	}
+	var rest [7]byte
+	if _, err := io.ReadFull(r, rest[:length-1]); err != nil {
+		return 0, err
+	}
+	for i := 0; i < length-1; i++ {
+		val = (val << 8) | uint64(rest[i])
+	}
+	return val, nil
+}
+
+// SendTo encodes an RFC 9297 DATAGRAM capsule (type=0x00, RFC 9000 varint len, contextID=0x00, payload).
 func (u *masqueUDP) SendTo(addr string, data []byte) error {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	if err := u.ensureTunnel(addr); err != nil {
 		return err
 	}
-	payloadLen := 1 + len(data)
-	var hdr [16]byte
-	hdr[0] = 0x00 // DATAGRAM capsule type
-	n := binary.PutUvarint(hdr[1:], uint64(payloadLen))
-	hdr[1+n] = 0x00 // Context ID 0
-	pkt := make([]byte, 2+n+len(data))
-	copy(pkt, hdr[:2+n])
-	copy(pkt[2+n:], data)
-	_, err := u.w.Write(pkt)
+	payloadLen := uint64(1 + len(data))
+	pkt := make([]byte, 0, 1+8+1+len(data))
+	var err error
+	pkt, err = appendQUICVarint(pkt, 0x00) // DATAGRAM capsule type
+	if err != nil {
+		return err
+	}
+	pkt, err = appendQUICVarint(pkt, payloadLen)
+	if err != nil {
+		return err
+	}
+	pkt = append(pkt, 0x00) // Context ID 0
+	pkt = append(pkt, data...)
+	_, err = u.w.Write(pkt)
 	return err
 }
 
@@ -238,30 +287,50 @@ func (u *masqueUDP) RecvFrom() (string, []byte, error) {
 		return "", nil, io.EOF
 	}
 	for {
-		var tb [1]byte
-		if _, err := io.ReadFull(r, tb[:]); err != nil {
+		capType, err := readQUICVarint(r)
+		if err != nil {
 			return "", nil, err
 		}
-		var lb [8]byte
-		var ln uint64
-		for i := 0; i < 8; i++ {
-			if _, err := io.ReadFull(r, lb[i:i+1]); err != nil {
+		ln, err := readQUICVarint(r)
+		if err != nil {
+			return "", nil, err
+		}
+		if ln > 16*1024*1024 {
+			return "", nil, fmt.Errorf("masque capsule too large: %d", ln)
+		}
+		// RFC 9297: skip unknown capsule types gracefully.
+		if capType != 0x00 {
+			if _, err := io.CopyN(io.Discard, r, int64(ln)); err != nil {
 				return "", nil, err
 			}
-			v, read := binary.Uvarint(lb[:i+1])
-			if read > 0 {
-				ln = v
-				break
-			}
+			continue
 		}
 		buf := make([]byte, ln)
 		if _, err := io.ReadFull(r, buf); err != nil {
 			return "", nil, err
 		}
-		if tb[0] == 0x00 && len(buf) >= 1 && buf[0] == 0x00 {
-			return tgt, buf[1:], nil
+		if len(buf) >= 1 {
+			ctxID, n := readQUICVarintBytes(buf)
+			if n > 0 && ctxID == 0 {
+				return tgt, buf[n:], nil
+			}
 		}
 	}
+}
+
+func readQUICVarintBytes(b []byte) (uint64, int) {
+	if len(b) == 0 {
+		return 0, 0
+	}
+	length := 1 << (b[0] >> 6)
+	if len(b) < length {
+		return 0, 0
+	}
+	val := uint64(b[0] & 0x3f)
+	for i := 1; i < length; i++ {
+		val = (val << 8) | uint64(b[i])
+	}
+	return val, length
 }
 
 func (u *masqueUDP) Close() error {

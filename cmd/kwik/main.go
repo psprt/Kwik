@@ -133,7 +133,7 @@ func main() {
 		if err != nil {
 			log.Fatalf("quick URI error: %v", err)
 		}
-		runEngine(cfg, "")
+		runEngine(cfg, "", "", nil)
 	case "test":
 		fs := flag.NewFlagSet("test", flag.ExitOnError)
 		cfgPath := fs.String("c", "", "path to JSONC config file")
@@ -369,6 +369,8 @@ func main() {
 		if resp.StatusCode != http.StatusOK {
 			os.Exit(1)
 		}
+	case "diff":
+		runDiffCommand(os.Args[2:])
 	case "ctl":
 		runCtlCommand(os.Args[2:])
 	case "top":
@@ -389,7 +391,7 @@ func main() {
 		if err != nil {
 			log.Fatalf("load config: %v", err)
 		}
-		runEngine(cfg, *cfgPath)
+		runEngine(cfg, *cfgPath, *profile, sets)
 	default:
 		printUsage()
 		os.Exit(1)
@@ -429,13 +431,13 @@ func buildClientConfigFromURI(uri, listen string) (*config.Config, error) {
 	return cfg, nil
 }
 
-func runEngine(cfg *config.Config, cfgPath string) {
+func runEngine(cfg *config.Config, cfgPath, profile string, sets []string) {
 	eng, err := engine.New(cfg)
 	if err != nil {
 		log.Fatalf("init engine: %v", err)
 	}
 	if cfgPath != "" {
-		eng.SetConfigPath(cfgPath)
+		eng.SetConfigSource(cfgPath, profile, sets)
 	}
 	bound, err := eng.Start()
 	if err != nil {
@@ -456,9 +458,10 @@ func runEngine(cfg *config.Config, cfgPath string) {
 func printUsage() {
 	fmt.Println("Usage: kwik <command> [options]")
 	fmt.Println("  run -c <config.jsonc>          Start Kwik client or server (SIGHUP reloads rules)")
-	fmt.Println("  ctl [-api url] <action>        Live control (status, mode, conns, kill, logs, reload, select, gateway, metrics, probe)")
+	fmt.Println("  ctl [-api url] [-json] <act>   Live control (status, mode, conns, kill, trace, mitm rules, reload, select, metrics, probe)")
+	fmt.Println("  diff [opts] <a.jsonc> <b.jsonc> Structural JSONC config or profile diff")
 	fmt.Println("  top [-api url] [-interval 1s]  Live terminal traffic & connection monitor")
-	fmt.Println("  bench [-mb 32]                 Run local loopback throughput benchmark (splice TCP & TUN)")
+	fmt.Println("  bench [-mb 32] [-json]         Loopback splice(2) vs userspace TUN benchmark")
 	fmt.Println("  test (-c cfg | -u uri) [opts]  Probe outbound latency/IP or test route match")
 	fmt.Println("  quick -u <uri> [-l addr]       Start local mixed proxy straight from a node URI (default :10810)")
 	fmt.Println("  import-uri [-listen addr] <uri> Convert a node URI into JSONC client config")

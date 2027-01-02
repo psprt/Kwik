@@ -58,10 +58,12 @@ type WireGuardOutbound struct {
 	peerAddr    *net.UDPAddr
 	senderIdx   uint32
 	receiverIdx uint32
-	sendAEAD    cipher.AEAD
-	recvAEAD    cipher.AEAD
-	sendCounter atomic.Uint64
-	established bool
+	sendAEAD     cipher.AEAD
+	recvAEAD     cipher.AEAD
+	sendCounter  atomic.Uint64
+	replayMax    uint64
+	replayBitmap uint64
+	established  bool
 }
 
 func decodeKey32(b64 string) ([32]byte, error) {
@@ -298,6 +300,13 @@ func (w *WireGuardOutbound) Handshake(ctx context.Context) error {
 		return fmt.Errorf("wireguard: invalid handshake response (len=%d type=%d)", n, resp[0])
 	}
 	recvIdx := binary.LittleEndian.Uint32(resp[4:8])
+	echoIdx := binary.LittleEndian.Uint32(resp[8:12])
+	if echoIdx != senderIdx {
+		_ = pc.Close()
+		return fmt.Errorf("wireguard: handshake receiver index mismatch (got=%d want=%d)", echoIdx, senderIdx)
+	}
+	// Clear handshake deadline so subsequent RecvFrom calls do not expire immediately.
+	_ = pc.SetReadDeadline(time.Time{})
 	var respEphPub [32]byte
 	copy(respEphPub[:], resp[12:44])
 	ck, _ = wgKDF2(ck[:], respEphPub[:])
@@ -342,6 +351,8 @@ func (w *WireGuardOutbound) Handshake(ctx context.Context) error {
 	w.receiverIdx = recvIdx
 	w.sendAEAD = sendAEAD
 	w.recvAEAD = recvAEAD
+	w.replayMax = 0
+	w.replayBitmap = 0
 	w.established = true
 	w.mu.Unlock()
 	return nil
@@ -378,20 +389,50 @@ func (w *WireGuardOutbound) SealTransport(payload []byte) ([]byte, error) {
 	return out, nil
 }
 
-// OpenTransport decrypts a WireGuard type-4 transport packet.
+// OpenTransport decrypts and anti-replay checks a WireGuard type-4 transport packet.
 func (w *WireGuardOutbound) OpenTransport(pkt []byte) ([]byte, error) {
 	if len(pkt) < 32 || pkt[0] != wgMsgTransport {
 		return nil, errors.New("wireguard: invalid transport packet")
 	}
 	w.mu.Lock()
 	aead := w.recvAEAD
+	expectedIdx := w.senderIdx
 	w.mu.Unlock()
 	if aead == nil {
 		return nil, errors.New("wireguard: session not established")
 	}
+	if recvIdx := binary.LittleEndian.Uint32(pkt[4:8]); recvIdx != expectedIdx {
+		return nil, fmt.Errorf("wireguard: unexpected receiver index %d (want %d)", recvIdx, expectedIdx)
+	}
+	ctr := binary.LittleEndian.Uint64(pkt[8:16])
 	var nonce [12]byte
 	copy(nonce[4:12], pkt[8:16])
-	return aead.Open(nil, nonce[:], pkt[16:], nil)
+	plain, err := aead.Open(nil, nonce[:], pkt[16:], nil)
+	if err != nil {
+		return nil, err
+	}
+	w.mu.Lock()
+	if w.replayBitmap == 0 && w.replayMax == 0 {
+		w.replayMax = ctr
+		w.replayBitmap = 1
+	} else if ctr > w.replayMax {
+		diff := ctr - w.replayMax
+		if diff >= 64 {
+			w.replayBitmap = 1
+		} else {
+			w.replayBitmap = (w.replayBitmap << diff) | 1
+		}
+		w.replayMax = ctr
+	} else {
+		diff := w.replayMax - ctr
+		if diff >= 64 || (w.replayBitmap&(uint64(1)<<diff)) != 0 {
+			w.mu.Unlock()
+			return nil, fmt.Errorf("wireguard: replayed or stale counter %d", ctr)
+		}
+		w.replayBitmap |= uint64(1) << diff
+	}
+	w.mu.Unlock()
+	return plain, nil
 }
 
 func (w *WireGuardOutbound) DialTCP(ctx context.Context, target string) (io.ReadWriteCloser, error) {

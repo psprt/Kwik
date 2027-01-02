@@ -405,6 +405,8 @@ type Outbound struct {
 	WSPath          string        `json:"ws_path,omitempty"`
 	WSHost          string        `json:"ws_host,omitempty"`
 	GRPCServiceName string        `json:"grpc_service_name,omitempty"`
+	XHTTPMode       string        `json:"xhttp_mode,omitempty"`
+	XHTTPPath       string        `json:"xhttp_path,omitempty"`
 	Insecure bool          `json:"insecure,omitempty"`
 	Reality  RealityConfig `json:"reality,omitempty"`
 

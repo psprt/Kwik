@@ -111,7 +111,7 @@ func ParseURI(raw string) (*Node, error) {
 			}
 		}
 	}
-	for _, k := range []string{"fp", "flow", "path", "host", "serviceName", "padding_scheme", "plugin", "obfs", "obfs-password"} {
+	for _, k := range []string{"fp", "flow", "path", "host", "serviceName", "mode", "padding_scheme", "plugin", "obfs", "obfs-password"} {
 		if v := q.Get(k); v != "" {
 			n.Extra[k] = v
 		}
@@ -253,7 +253,10 @@ func (n *Node) ToOutbound(tag string) (config.Outbound, error) {
 		netKind := strings.ToLower(strings.TrimSpace(n.Network))
 		prefix := ""
 		switch netKind {
-		case "ws", "httpupgrade", "grpc":
+		case "splithttp":
+			netKind = "xhttp"
+			prefix = "xhttp+"
+		case "ws", "httpupgrade", "grpc", "xhttp":
 			prefix = netKind + "+"
 		}
 		switch sec {
@@ -284,6 +287,10 @@ func (n *Node) ToOutbound(tag string) (config.Outbound, error) {
 		out.WSPath = n.Extra["path"]
 		out.WSHost = n.Extra["host"]
 		out.GRPCServiceName = n.Extra["serviceName"]
+		if strings.EqualFold(n.Network, "xhttp") || strings.EqualFold(n.Network, "splithttp") {
+			out.XHTTPPath = n.Extra["path"]
+			out.XHTTPMode = n.Extra["mode"]
+		}
 		out.PaddingScheme = n.Extra["padding_scheme"]
 		out.UDPRelayMode = n.Extra["udp_relay_mode"]
 	}
