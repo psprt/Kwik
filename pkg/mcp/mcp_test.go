@@ -50,6 +50,9 @@ func (f *fakeBackend) DoctorJSON(_ context.Context, host string, port uint16) an
 func (f *fakeBackend) SystemDoctorJSON(_ context.Context) any {
 	return map[string]any{"ok": true, "overall_status": "ok", "checks": []any{}}
 }
+func (f *fakeBackend) LLMStatsJSON() any {
+	return map[string]any{"ok": true, "llm": map[string]any{"requests": 3, "total_tokens": 1200}}
+}
 
 func TestMCPStdioAndHTTP(t *testing.T) {
 	fb := &fakeBackend{}
@@ -66,6 +69,7 @@ func TestMCPStdioAndHTTP(t *testing.T) {
 		`{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"kwik_sandbox_audit","arguments":{"limit":10}}}`,
 		`{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"kwik_connections","arguments":{}}}`,
 		`{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"kwik_reload_rules","arguments":{}}}`,
+		`{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"kwik_llm_stats","arguments":{}}}`,
 	}, "\n") + "\n"
 
 	var out bytes.Buffer
@@ -73,8 +77,8 @@ func TestMCPStdioAndHTTP(t *testing.T) {
 		t.Fatal(err)
 	}
 	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
-	if len(lines) != 9 { // notification produces no response
-		t.Fatalf("expected 9 responses, got %d: %s", len(lines), out.String())
+	if len(lines) != 10 { // notification produces no response
+		t.Fatalf("expected 10 responses, got %d: %s", len(lines), out.String())
 	}
 	if fb.selectedGroup != "auto" || fb.selectedOut != "us-1" {
 		t.Fatalf("select outbound not applied: %s/%s", fb.selectedGroup, fb.selectedOut)

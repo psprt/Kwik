@@ -23,6 +23,7 @@ import (
 	"github.com/psprt/kwik/pkg/bench"
 	"github.com/psprt/kwik/pkg/cachefile"
 	"github.com/psprt/kwik/pkg/config"
+	"github.com/psprt/kwik/pkg/dlp"
 	"github.com/psprt/kwik/pkg/dns"
 	"github.com/psprt/kwik/pkg/ebpf"
 	"github.com/psprt/kwik/pkg/fw"
@@ -30,6 +31,7 @@ import (
 	"github.com/psprt/kwik/pkg/inbound"
 	"github.com/psprt/kwik/pkg/kpp"
 	"github.com/psprt/kwik/pkg/ktp"
+	"github.com/psprt/kwik/pkg/llm"
 	"github.com/psprt/kwik/pkg/mcp"
 	"github.com/psprt/kwik/pkg/mitm"
 	"github.com/psprt/kwik/pkg/nlrule"
@@ -128,6 +130,8 @@ type Engine struct {
 	tunStacks     []*tun.Stack
 	sandbox       *AgentSandbox
 	mitm          *mitm.Interceptor
+	dlp           *dlp.Scanner
+	llm           *llm.Observer
 	closed        bool
 }
 
@@ -501,6 +505,20 @@ func New(cfg *config.Config) (*Engine, error) {
 			eng.tracker.Publish(TrackerEvent{Type: "mitm", Data: ce})
 		})
 		eng.mitm = it
+	}
+	if cfg.DLP != nil {
+		eng.dlp = dlp.New(*cfg.DLP)
+	}
+	if cfg.LLM != nil {
+		eng.llm = llm.New(*cfg.LLM)
+	}
+	if eng.mitm != nil {
+		if eng.dlp != nil {
+			eng.mitm.SetDLP(eng.dlp)
+		}
+		if eng.llm != nil {
+			eng.mitm.SetLLM(eng.llm)
+		}
 	}
 	eng.rt.Store(rt)
 	if needDNS {
@@ -888,8 +906,33 @@ func (e *Engine) HealthJSON() any {
 		"total_down_bytes":   downBytes,
 		"mitm_enabled":       e.mitm != nil && e.mitm.Enabled(),
 		"mitm_captures":      func() int { if e.mitm == nil { return 0 }; return len(e.mitm.Captures(0)) }(),
+		"dlp_enabled":        e.dlp != nil && e.dlp.Enabled(),
+		"llm_enabled":        e.llm != nil && e.llm.Enabled(),
 		"kwikr_enabled":      kwikrEnabled,
 		"kwikr_listen":       kwikrListen,
+	}
+}
+
+// LLMStatsJSON implements mcp.Backend and summarizes LLM, DLP, and Cassette state.
+func (e *Engine) LLMStatsJSON() any {
+	var cas mitm.CassetteStatus
+	if e.mitm != nil {
+		cas = e.mitm.Cassette().Status()
+	} else {
+		cas = mitm.CassetteStatus{Mode: mitm.CassetteOff}
+	}
+	var pendingCount int
+	e.mu.Lock()
+	if e.sandbox != nil {
+		pendingCount = len(e.sandbox.PendingApprovals())
+	}
+	e.mu.Unlock()
+	return map[string]any{
+		"ok":               true,
+		"llm":              e.llm.Stats(),
+		"dlp":              e.dlp.Stats(),
+		"cassette":         cas,
+		"pending_approvals": pendingCount,
 	}
 }
 
@@ -1042,20 +1085,25 @@ func (e *Engine) dialOutboundTagDepth(ctx context.Context, tag, target string, d
 	}
 	if g, ok := e.groups[tag]; ok {
 		host := target
-		if h, _, err := net.SplitHostPort(target); err == nil {
+		var port uint16
+		if h, pStr, err := net.SplitHostPort(target); err == nil {
 			host = h
+			if p, perr := strconv.Atoi(pStr); perr == nil && p > 0 && p <= 65535 {
+				port = uint16(p)
+			}
 		}
-		cands := g.Candidates(host)
+		profile := ClassifyProfile(host, port)
+		cands := g.SelectForProfile(host, profile)
 		var lastErr error
 		for _, member := range cands {
 			start := time.Now()
 			conn, err := e.dialOutboundTagDepth(ctx, member, target, depth+1)
 			if err == nil {
-				g.RecordProbe(member, true, time.Since(start).Milliseconds())
+				g.RecordResultForProfile(member, profile, true, time.Since(start).Milliseconds())
 				g.PinHost(host, member)
 				return conn, nil
 			}
-			g.MarkFailed(member)
+			g.RecordResultForProfile(member, profile, false, 0)
 			lastErr = err
 		}
 		if lastErr == nil {
@@ -1331,6 +1379,120 @@ func (e *Engine) startControlAPIWithSecret(listen, secret string) (string, error
 		ttl := time.Duration(req.TTLSec) * time.Second
 		g := sb.GrantDomain(req.Domain, ttl)
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "grant": g, "grants": sb.ActiveGrants()})
+	})
+	mux.HandleFunc("/sandbox/approvals", func(w http.ResponseWriter, _ *http.Request) {
+		e.mu.Lock()
+		sb := e.sandbox
+		e.mu.Unlock()
+		if sb == nil {
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "enabled": false, "approvals": []ApprovalTicket{}})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "enabled": true, "hitl_enabled": sb.cfg.HITLEnabled, "approvals": sb.PendingApprovals()})
+	})
+	mux.HandleFunc("/sandbox/decide", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "POST required"})
+			return
+		}
+		e.mu.Lock()
+		sb := e.sandbox
+		e.mu.Unlock()
+		if sb == nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "agent_sandbox is not enabled"})
+			return
+		}
+		var req struct {
+			ID       string `json:"id"`
+			Decision string `json:"decision"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req); err != nil || strings.TrimSpace(req.ID) == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "id and decision required"})
+			return
+		}
+		t, err := sb.DecideApproval(req.ID, req.Decision)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "ticket": t})
+	})
+	mux.HandleFunc("/sandbox/approvals/", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "POST required"})
+			return
+		}
+		e.mu.Lock()
+		sb := e.sandbox
+		e.mu.Unlock()
+		if sb == nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "agent_sandbox is not enabled"})
+			return
+		}
+		rest := strings.TrimPrefix(r.URL.Path, "/sandbox/approvals/")
+		id, _, _ := strings.Cut(rest, "/")
+		var req struct {
+			Decision string `json:"decision"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req); err != nil || id == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "id and decision required"})
+			return
+		}
+		t, err := sb.DecideApproval(id, req.Decision)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "ticket": t})
+	})
+	mux.HandleFunc("/dlp/stats", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "stats": e.dlp.Stats(), "top_rules": e.dlp.TopRules(10)})
+	})
+	mux.HandleFunc("/dlp/events", func(w http.ResponseWriter, r *http.Request) {
+		limit := 50
+		if lStr := r.URL.Query().Get("limit"); lStr != "" {
+			if v, err := strconv.Atoi(lStr); err == nil && v > 0 {
+				limit = v
+			}
+		}
+		evs := e.dlp.Events(limit)
+		if evs == nil {
+			evs = []dlp.Event{}
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "events": evs})
+	})
+	mux.HandleFunc("/llm/stats", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "stats": e.llm.Stats()})
+	})
+	mux.HandleFunc("/llm/calls", func(w http.ResponseWriter, r *http.Request) {
+		limit := 50
+		if lStr := r.URL.Query().Get("limit"); lStr != "" {
+			if v, err := strconv.Atoi(lStr); err == nil && v > 0 {
+				limit = v
+			}
+		}
+		calls := e.llm.Calls(limit)
+		if calls == nil {
+			calls = []llm.Call{}
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "calls": calls})
+	})
+	mux.HandleFunc("/config/evolve", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "POST required"})
+			return
+		}
+		var req EvolveRequest
+		if err := json.NewDecoder(io.LimitReader(r.Body, 16384)).Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid json"})
+			return
+		}
+		res, err := e.EvolveConfig(r.Context(), req)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, res)
+			return
+		}
+		writeJSON(w, http.StatusOK, res)
 	})
 	mux.HandleFunc("/config/format", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
@@ -1611,6 +1773,8 @@ func (e *Engine) startControlAPIWithSecret(listen, secret string) (string, error
 		}
 		w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-store")
+		dlpSt := e.dlp.Stats()
+		llmSt := e.llm.Stats()
 		_, _ = fmt.Fprintf(w,
 			"# HELP kwik_connections_active Current active proxied connections.\n# TYPE kwik_connections_active gauge\nkwik_connections_active %d\n"+
 				"# HELP kwik_connections_total Total connections observed since start.\n# TYPE kwik_connections_total counter\nkwik_connections_total %d\n"+
@@ -1622,11 +1786,16 @@ func (e *Engine) startControlAPIWithSecret(listen, secret string) (string, error
 				"# HELP kwik_tun_ipv6_packets_total IPv6 packets handled by TUN stack.\n# TYPE kwik_tun_ipv6_packets_total counter\nkwik_tun_ipv6_packets_total %d\n"+
 				"# HELP kwik_tun_dropped_ipv6_total Non-TCP/UDP or malformed IPv6 packets dropped.\n# TYPE kwik_tun_dropped_ipv6_total counter\nkwik_tun_dropped_ipv6_total %d\n"+
 				"# HELP kwik_sandbox_events_total Recent AI Agent Sandbox audit events retained.\n# TYPE kwik_sandbox_events_total gauge\nkwik_sandbox_events_total %d\n"+
+				"# HELP kwik_dlp_hits_total Total DLP secret/PII matches observed.\n# TYPE kwik_dlp_hits_total counter\nkwik_dlp_hits_total %d\n"+
+				"# HELP kwik_llm_requests_total Total LLM API requests observed.\n# TYPE kwik_llm_requests_total counter\nkwik_llm_requests_total %d\n"+
+				"# HELP kwik_llm_tokens_total Total LLM prompt and completion tokens observed.\n# TYPE kwik_llm_tokens_total counter\nkwik_llm_tokens_total %d\n"+
+				"# HELP kwik_llm_cost_usd_total Estimated cumulative LLM API cost in USD.\n# TYPE kwik_llm_cost_usd_total counter\nkwik_llm_cost_usd_total %.6f\n"+
 				"# HELP kwik_rule_reloads_total Total atomic rule reloads executed.\n# TYPE kwik_rule_reloads_total counter\nkwik_rule_reloads_total %d\n"+
 				"# HELP kwik_uptime_seconds Engine uptime in seconds.\n# TYPE kwik_uptime_seconds gauge\nkwik_uptime_seconds %d\n",
 			activeConns, totalConns, upBytes, downBytes,
 			tunTCP, tunUDP, tunDNS, tunIPv6, tunDropIPv6,
-			sbCount, e.reloadCount.Load(), int64(time.Since(e.startedAt).Seconds()),
+			sbCount, dlpSt.Hits, llmSt.Requests, llmSt.TotalTokens, llmSt.EstimatedCostUSD,
+			e.reloadCount.Load(), int64(time.Since(e.startedAt).Seconds()),
 		)
 	})
 	mux.HandleFunc("/events", func(w http.ResponseWriter, r *http.Request) {
@@ -1723,6 +1892,74 @@ func (e *Engine) startControlAPIWithSecret(listen, secret string) (string, error
 		}
 		e.mitm.SetEnabled(body.Enabled)
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "enabled": e.mitm.Enabled()})
+	})
+	mux.HandleFunc("/mitm/cassette", func(w http.ResponseWriter, _ *http.Request) {
+		if e.mitm == nil {
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "configured": false, "cassette": mitm.CassetteStatus{Mode: mitm.CassetteOff}})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "configured": true, "cassette": e.mitm.Cassette().Status()})
+	})
+	mux.HandleFunc("/mitm/cassette/record", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "POST required"})
+			return
+		}
+		if e.mitm == nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "mitm not configured"})
+			return
+		}
+		var req struct {
+			Path string `json:"path"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req); err != nil || strings.TrimSpace(req.Path) == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "path required"})
+			return
+		}
+		if err := e.mitm.Cassette().StartRecord(req.Path); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "cassette": e.mitm.Cassette().Status()})
+	})
+	mux.HandleFunc("/mitm/cassette/replay", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "POST required"})
+			return
+		}
+		if e.mitm == nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "mitm not configured"})
+			return
+		}
+		var req struct {
+			Path string `json:"path"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req); err != nil || strings.TrimSpace(req.Path) == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "path required"})
+			return
+		}
+		n, err := e.mitm.Cassette().StartReplay(req.Path)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "loaded": n, "cassette": e.mitm.Cassette().Status()})
+	})
+	mux.HandleFunc("/mitm/cassette/stop", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "POST required"})
+			return
+		}
+		if e.mitm == nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "mitm not configured"})
+			return
+		}
+		st, err := e.mitm.Cassette().Stop()
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error(), "cassette": st})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "cassette": st})
 	})
 	mux.HandleFunc("/probe", func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
@@ -1897,6 +2134,9 @@ func (e *Engine) startKwikr(kc *config.KwikrConfig) (string, error) {
 		opts = append(opts, ktp.WithDialTCP(func(_ context.Context, addr string) (io.ReadWriteCloser, error) {
 			return e.dialTCPTarget(addr)
 		}))
+	}
+	if kc.MCPEnabled {
+		opts = append(opts, ktp.WithMCPHandler(mcp.NewServer(e)))
 	}
 	srv, err := ktp.NewServer(kcfg, opts...)
 	if err != nil {

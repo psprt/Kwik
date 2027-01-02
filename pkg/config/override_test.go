@@ -19,7 +19,7 @@ func TestProfileAndOverridesAndBatchRuleSets(t *testing.T) {
 		"profiles": {
 			"openwrt": {
 				"low_memory": true,
-				"api_listen": "192.168.8.1:9090"
+				"api_listen": "192.168.8.1:10811"
 			}
 		},
 		"route": {
@@ -54,7 +54,7 @@ func TestProfileAndOverridesAndBatchRuleSets(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Parse: %v", err)
 	}
-	if !cfg.LowMemory || cfg.APIListen != "192.168.8.1:9090" || cfg.LogLevel != "debug" {
+	if !cfg.LowMemory || cfg.APIListen != "192.168.8.1:10811" || cfg.LogLevel != "debug" {
 		t.Fatalf("profile/override mismatch: low=%v api=%s log=%s", cfg.LowMemory, cfg.APIListen, cfg.LogLevel)
 	}
 	if len(cfg.Route.RuleSets) != 2 {

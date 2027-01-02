@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"github.com/psprt/kwik/pkg/dlp"
+	"github.com/psprt/kwik/pkg/llm"
 	"github.com/psprt/kwik/pkg/mitm"
 )
 
@@ -27,6 +29,8 @@ type Config struct {
 	LowMemory     bool                       `json:"low_memory,omitempty"`    // compact caches/buffers for 512MB OpenWrt routers
 	Gateway       *GatewayConfig             `json:"gateway,omitempty"`       // optional LAN gateway mode (DNS + routed proxy)
 	AgentSandbox  *AgentSandboxConfig  `json:"agent_sandbox,omitempty"` // isolated proxy inbound for local AI agents
+	DLP           *dlp.Config          `json:"dlp,omitempty"`           // pure-Go egress secret & PII scanner
+	LLM           *llm.Config          `json:"llm,omitempty"`           // pure-Go semantic LLM API observer & failover
 	EBPF          *EBPFConfig          `json:"ebpf,omitempty"`          // optional Linux eBPF tc/cgroup fast-path probe/config
 	MITM          *MITMConfig          `json:"mitm,omitempty"`          // optional pure-Go HTTP/HTTPS MITM & rewrite engine
 	DNS           *DNSConfig           `json:"dns,omitempty"`
@@ -110,6 +114,8 @@ type AgentSandboxConfig struct {
 	AllowedPresets []string `json:"allowed_presets,omitempty"` // e.g. ["openai", "anthropic", "github"]
 	Outbound       string   `json:"outbound,omitempty"`        // defaults to route.final
 	MaxReqPerMin   int      `json:"max_req_per_min,omitempty"` // optional sliding-window rate limit (0 = unlimited)
+	HITLEnabled    bool     `json:"hitl_enabled,omitempty"`    // pause unknown domains pending live human approval
+	HITLTimeoutSec int      `json:"hitl_timeout_sec,omitempty"` // approval wait timeout (default 30s)
 }
 
 // ShouldBlockPrivate returns whether private/loopback/metadata IPs are blocked (defaults true).
@@ -284,6 +290,7 @@ type KwikrConfig struct {
 	AllowLoopbackTCP bool                   `json:"allow_loopback_tcp,omitempty"`
 	AllowedTCPCIDRs  []string               `json:"allowed_tcp_cidrs,omitempty"`
 	RouteViaKwik     bool                   `json:"route_via_kwik,omitempty"` // dial /tcp & /ktp-exit targets via Kwik router
+	MCPEnabled       bool                   `json:"mcp_enabled,omitempty"`    // expose /ktp-mcp federated MCP bridge
 	ExitNode         *KwikrExitNodeConfig   `json:"exit_node,omitempty"`
 	Grants           []KwikrGrantConfig     `json:"grants,omitempty"`
 	Funnels          []KwikrFunnelConfig    `json:"funnels,omitempty"`

@@ -284,7 +284,7 @@ func ApplyProfile(raw []byte, profileName string) ([]byte, error) {
 	return json.MarshalIndent(root, "", "  ")
 }
 
-// ApplyOverrides applies dot-path key=value overrides (e.g. "api_listen=127.0.0.1:9090", "low_memory=true").
+// ApplyOverrides applies dot-path key=value overrides (e.g. "api_listen=127.0.0.1:10811", "low_memory=true").
 func ApplyOverrides(raw []byte, pairs []string) ([]byte, error) {
 	if len(pairs) == 0 {
 		return raw, nil

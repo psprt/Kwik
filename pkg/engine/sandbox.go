@@ -31,18 +31,38 @@ type SandboxGrant struct {
 	ExpiresAt string `json:"expires_at"`
 }
 
+// ApprovalTicket represents a pending human-in-the-loop egress approval request.
+type ApprovalTicket struct {
+	ID        string `json:"id"`
+	Target    string `json:"target"`
+	Host      string `json:"host"`
+	Reason    string `json:"reason"`
+	CreatedAt string `json:"created_at"`
+	ExpiresAt string `json:"expires_at"`
+	Decision  string `json:"decision,omitempty"`
+}
+
+type pendingApproval struct {
+	ticket ApprovalTicket
+	ch     chan string
+}
+
 // AgentSandbox isolates local AI agents behind a dedicated mixed proxy enforcing
-// private/metadata IP blocking, optional static & temporary domain allowlists, and rate limits.
+// private/metadata IP blocking, optional static & temporary domain allowlists,
+// HITL real-time approval queue, and rate limits.
 type AgentSandbox struct {
 	cfg     *config.AgentSandboxConfig
 	eng     *Engine
 	srv     *inbound.MixedServer
 	allowed []string
 
-	mu      sync.Mutex
-	audit   []SandboxAuditEvent
-	grants  map[string]time.Time
-	reqHist []time.Time
+	mu       sync.Mutex
+	audit    []SandboxAuditEvent
+	grants   map[string]time.Time
+	denied   map[string]time.Time
+	pending  map[string]*pendingApproval
+	nextTick uint64
+	reqHist  []time.Time
 }
 
 var (
@@ -75,6 +95,129 @@ func newAgentSandbox(cfg *config.AgentSandboxConfig, eng *Engine) *AgentSandbox 
 		eng:     eng,
 		allowed: allowed,
 		grants:  make(map[string]time.Time),
+		denied:  make(map[string]time.Time),
+		pending: make(map[string]*pendingApproval),
+	}
+}
+
+func (s *AgentSandbox) hitlTimeout() time.Duration {
+	if s.cfg.HITLTimeoutSec > 0 {
+		return time.Duration(s.cfg.HITLTimeoutSec) * time.Second
+	}
+	return 30 * time.Second
+}
+
+// PendingApprovals returns all currently waiting HITL approval tickets.
+func (s *AgentSandbox) PendingApprovals() []ApprovalTicket {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]ApprovalTicket, 0, len(s.pending))
+	for _, p := range s.pending {
+		out = append(out, p.ticket)
+	}
+	return out
+}
+
+// DecideApproval resolves a pending HITL ticket.
+// Valid decisions: "allow_once", "allow_10m", "allow_1h", "deny".
+func (s *AgentSandbox) DecideApproval(id, decision string) (ApprovalTicket, error) {
+	dec := strings.ToLower(strings.TrimSpace(decision))
+	switch dec {
+	case "allow_once", "allow_10m", "allow_1h", "deny":
+	default:
+		return ApprovalTicket{}, fmt.Errorf("invalid decision %q (expected allow_once, allow_10m, allow_1h, or deny)", decision)
+	}
+	s.mu.Lock()
+	pa, ok := s.pending[id]
+	if !ok {
+		s.mu.Unlock()
+		return ApprovalTicket{}, fmt.Errorf("approval ticket %q not found or expired", id)
+	}
+	delete(s.pending, id)
+	t := pa.ticket
+	t.Decision = dec
+	switch dec {
+	case "allow_10m":
+		if s.grants == nil {
+			s.grants = make(map[string]time.Time)
+		}
+		s.grants[t.Host] = time.Now().Add(10 * time.Minute)
+		delete(s.denied, t.Host)
+	case "allow_1h":
+		if s.grants == nil {
+			s.grants = make(map[string]time.Time)
+		}
+		s.grants[t.Host] = time.Now().Add(1 * time.Hour)
+		delete(s.denied, t.Host)
+	case "deny":
+		if s.denied == nil {
+			s.denied = make(map[string]time.Time)
+		}
+		s.denied[t.Host] = time.Now().Add(5 * time.Minute)
+	}
+	s.mu.Unlock()
+	select {
+	case pa.ch <- dec:
+	default:
+	}
+	if s.eng != nil && s.eng.tracker != nil {
+		s.eng.tracker.Publish(TrackerEvent{Type: "sandbox_approval_resolved", Data: t})
+	}
+	return t, nil
+}
+
+func (s *AgentSandbox) awaitApproval(ctx context.Context, target, host, reason string) (bool, string) {
+	timeout := s.hitlTimeout()
+	now := time.Now()
+	s.mu.Lock()
+	if exp, ok := s.denied[host]; ok {
+		if now.Before(exp) {
+			s.mu.Unlock()
+			return false, "denied_by_hitl_cache: " + host
+		}
+		delete(s.denied, host)
+	}
+	s.nextTick++
+	id := fmt.Sprintf("hitl-%d", s.nextTick)
+	pa := &pendingApproval{
+		ticket: ApprovalTicket{
+			ID:        id,
+			Target:    target,
+			Host:      host,
+			Reason:    reason,
+			CreatedAt: now.UTC().Format(time.RFC3339),
+			ExpiresAt: now.Add(timeout).UTC().Format(time.RFC3339),
+		},
+		ch: make(chan string, 1),
+	}
+	if s.pending == nil {
+		s.pending = make(map[string]*pendingApproval)
+	}
+	s.pending[id] = pa
+	s.mu.Unlock()
+
+	if s.eng != nil && s.eng.tracker != nil {
+		s.eng.tracker.Publish(TrackerEvent{Type: "sandbox_approval_pending", Data: pa.ticket})
+	}
+
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case dec := <-pa.ch:
+		if dec == "deny" {
+			return false, "denied_by_human: " + host
+		}
+		return true, "approved_by_human:" + dec
+	case <-timer.C:
+		s.mu.Lock()
+		delete(s.pending, id)
+		s.mu.Unlock()
+		return false, "hitl_timeout: " + host
+	case <-ctx.Done():
+		s.mu.Lock()
+		delete(s.pending, id)
+		s.mu.Unlock()
+		return false, "hitl_cancelled: " + host
 	}
 }
 
@@ -257,6 +400,37 @@ func (s *AgentSandbox) CheckTarget(ctx context.Context, target string) (bool, st
 
 func (s *AgentSandbox) dialTCP(target string) (io.ReadWriteCloser, error) {
 	allowed, reason := s.CheckTarget(context.Background(), target)
+	if !allowed && s.cfg.HITLEnabled && strings.HasPrefix(reason, "domain not in sandbox allowlist:") {
+		host, _, err := net.SplitHostPort(target)
+		if err != nil {
+			host = target
+		}
+		host = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
+		// Never allow private/metadata IPs even via HITL approval.
+		if s.cfg.ShouldBlockPrivate() {
+			if addr, perr := netip.ParseAddr(host); perr == nil && isPrivateOrMetadataIP(addr) {
+				s.record(target, false, reason)
+				return nil, fmt.Errorf("agent_sandbox denied %s: %s", target, reason)
+			}
+		}
+		allowed, reason = s.awaitApproval(context.Background(), target, host, reason)
+		if allowed && s.cfg.ShouldBlockPrivate() {
+			if _, perr := netip.ParseAddr(host); perr != nil {
+				dCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+				ips, lerr := net.DefaultResolver.LookupNetIP(dCtx, "ip", host)
+				cancel()
+				if lerr == nil {
+					for _, ip := range ips {
+						if isPrivateOrMetadataIP(ip) {
+							allowed = false
+							reason = fmt.Sprintf("resolved private/metadata IP blocked: %s -> %s", host, ip)
+							break
+						}
+					}
+				}
+			}
+		}
+	}
 	s.record(target, allowed, reason)
 	if !allowed {
 		return nil, fmt.Errorf("agent_sandbox denied %s: %s", target, reason)

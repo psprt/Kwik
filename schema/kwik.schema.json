@@ -114,7 +114,50 @@
         "allowed_domains": { "type": "array", "items": { "type": "string" } },
         "allowed_presets": { "type": "array", "items": { "type": "string" } },
         "outbound": { "type": "string" },
-        "max_req_per_min": { "type": "integer", "minimum": 0, "default": 0, "description": "Optional sliding-window per-minute connection limit (0 = unlimited)." }
+        "max_req_per_min": { "type": "integer", "minimum": 0, "default": 0, "description": "Optional sliding-window per-minute connection limit (0 = unlimited)." },
+        "hitl_enabled": { "type": "boolean", "default": false, "description": "Pause unknown non-allowlisted domains pending real-time human approval via SSE/API." },
+        "hitl_timeout_sec": { "type": "integer", "minimum": 1, "default": 30, "description": "Timeout in seconds for pending HITL approval requests." }
+      }
+    },
+    "dlp": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Pure-Go egress secret & PII scanner integrated with MITM inspection.",
+      "properties": {
+        "enabled": { "type": "boolean", "default": false },
+        "mode": { "type": "string", "enum": ["off", "audit", "redact", "block"], "default": "redact" },
+        "allow_hosts": { "type": "array", "items": { "type": "string" } },
+        "max_scan_bytes": { "type": "integer", "minimum": 1024, "default": 1048576 },
+        "disable_builtins": { "type": "boolean", "default": false },
+        "max_events": { "type": "integer", "minimum": 10, "default": 200 },
+        "custom_patterns": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["name", "pattern"],
+            "properties": {
+              "name": { "type": "string" },
+              "category": { "type": "string", "default": "custom" },
+              "pattern": { "type": "string" },
+              "severity": { "type": "string", "enum": ["high", "medium", "low"], "default": "medium" },
+              "entropy_min": { "type": "number", "minimum": 0 },
+              "luhn_check": { "type": "boolean", "default": false },
+              "placeholder": { "type": "string" }
+            }
+          }
+        }
+      }
+    },
+    "llm": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Pure-Go semantic LLM API observer (OpenAI, Anthropic, Gemini, Ollama) with token/cost tracking and 429/529/503 failover retries.",
+      "properties": {
+        "enabled": { "type": "boolean", "default": false },
+        "max_calls": { "type": "integer", "minimum": 10, "default": 200 },
+        "failover_enabled": { "type": "boolean", "default": false },
+        "failover_retries": { "type": "integer", "minimum": 1, "maximum": 5, "default": 2 },
+        "extra_hosts": { "type": "array", "items": { "type": "string" } }
       }
     },
     "ebpf": {
@@ -297,7 +340,8 @@
         "drive_writable": { "type": "boolean" },
         "inbox_dir": { "type": "string" },
         "auto_accept_inbox": { "type": "boolean" },
-        "route_via_kwik": { "type": "boolean" }
+        "route_via_kwik": { "type": "boolean" },
+        "mcp_enabled": { "type": "boolean", "description": "Expose authenticated MCP JSON-RPC 2.0 federation endpoint at /ktp-mcp (requires auth_token or mcp grant)." }
       }
     },
     "inbounds": {

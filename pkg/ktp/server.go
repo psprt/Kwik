@@ -35,10 +35,23 @@ type Server struct {
 	directUpgraded    atomic.Int64
 	funnels           map[string]*FunnelRule
 	sshTargets        map[string]string
+	mcpHandler        http.Handler
 }
 
 // Option customizes an embedded KTP/1 Server.
 type Option func(*Server)
+
+// WithMCPHandler mounts an authenticated MCP JSON-RPC 2.0 handler at /ktp-mcp.
+func WithMCPHandler(h http.Handler) Option {
+	return func(s *Server) { s.mcpHandler = h }
+}
+
+// SetMCPHandler installs or replaces the /ktp-mcp handler at runtime.
+func (s *Server) SetMCPHandler(h http.Handler) {
+	if s != nil {
+		s.mcpHandler = h
+	}
+}
 
 // WithDialTCP routes /tcp WebSocket gateway connections through a custom dialer
 // (for example, Kwik's router/proxy pipeline) when RouteViaKwik is enabled.
@@ -92,6 +105,7 @@ func NewServer(cfg *Config, opts ...Option) (*Server, error) {
 	mux.HandleFunc(ExitInfoPath, s.handleExitInfo)
 	mux.HandleFunc(FunnelPrefix, s.handleFunnel)
 	mux.HandleFunc(SSHPath, s.handleSSH)
+	mux.HandleFunc("/ktp-mcp", s.handleMCP)
 
 	s.httpServer = &http.Server{
 		Addr:              cfg.Listen,
@@ -193,6 +207,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 			"ssh":          len(s.sshTargets) > 0,
 			"drive":        s.cfg.EdgePeer.Enabled && s.cfg.EdgePeer.DriveDir != "",
 			"inbox":        s.cfg.EdgePeer.Enabled && s.cfg.EdgePeer.InboxDir != "",
+			"mcp":          s.mcpHandler != nil,
 		},
 	})
 }
@@ -261,6 +276,7 @@ func (s *Server) StatusSnapshot() map[string]any {
 			"ssh":          len(s.sshTargets) > 0,
 			"drive":        s.cfg.EdgePeer.Enabled && s.cfg.EdgePeer.DriveDir != "",
 			"inbox":        s.cfg.EdgePeer.Enabled && s.cfg.EdgePeer.InboxDir != "",
+			"mcp":          s.mcpHandler != nil,
 		},
 	}
 }
@@ -449,4 +465,27 @@ func (s *Server) resolveAllowedTCPAddr(ctx context.Context, host string, port in
 		}
 	}
 	return net.JoinHostPort(ips[0].Unmap().String(), strconv.Itoa(port)), nil
+}
+
+func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Access-Control-Allow-Origin", "*")
+	w.Header().Set("Access-Control-Allow-Methods", "POST, OPTIONS")
+	w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Kwikr-Token")
+	if r.Method == http.MethodOptions {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	if s.mcpHandler == nil {
+		writeJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "mcp federation not enabled"})
+		return
+	}
+	if s.cfg.AuthToken == "" && len(s.cfg.Grants) == 0 {
+		writeJSON(w, http.StatusForbidden, map[string]any{"ok": false, "error": "mcp requires auth_token or mcp grant"})
+		return
+	}
+	if _, ok := s.authorize(r, "mcp"); !ok {
+		writeJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": "unauthorized"})
+		return
+	}
+	s.mcpHandler.ServeHTTP(w, r)
 }

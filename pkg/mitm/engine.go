@@ -13,6 +13,9 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/psprt/kwik/pkg/dlp"
+	"github.com/psprt/kwik/pkg/llm"
 )
 
 // Options configures a pure-Go MITM & Rewrite Interceptor.
@@ -51,6 +54,9 @@ type Interceptor struct {
 	rulesMu            sync.RWMutex
 	rules              []Rule
 	captures           *CaptureBuffer
+	cassette           *Cassette
+	dlpScanner         *dlp.Scanner
+	llmObserver        *llm.Observer
 }
 
 // NewInterceptor compiles hostname patterns and rewrite rules and loads/generates the Root CA.
@@ -100,6 +106,7 @@ func NewInterceptor(opts Options) (*Interceptor, error) {
 		patterns:           pats,
 		rules:              compiled,
 		captures:           NewCaptureBuffer(opts.CaptureLimit, opts.CaptureSensitive),
+		cassette:           NewCassette(),
 	}
 	it.enabled.Store(opts.Enabled)
 	return it, nil
@@ -133,6 +140,54 @@ func (it *Interceptor) SetOnCapture(fn func(CaptureEntry)) {
 	if it != nil {
 		it.captures.SetOnAdd(fn)
 	}
+}
+
+// Cassette returns the deterministic HTTP/LLM record & replay controller.
+func (it *Interceptor) Cassette() *Cassette {
+	if it == nil {
+		return nil
+	}
+	return it.cassette
+}
+
+// SetDLP attaches an egress secret/PII scanner to the interceptor.
+func (it *Interceptor) SetDLP(s *dlp.Scanner) {
+	if it == nil {
+		return
+	}
+	it.rulesMu.Lock()
+	it.dlpScanner = s
+	it.rulesMu.Unlock()
+}
+
+// DLP returns the attached egress DLP scanner, if any.
+func (it *Interceptor) DLP() *dlp.Scanner {
+	if it == nil {
+		return nil
+	}
+	it.rulesMu.RLock()
+	defer it.rulesMu.RUnlock()
+	return it.dlpScanner
+}
+
+// SetLLM attaches a semantic LLM API observer to the interceptor.
+func (it *Interceptor) SetLLM(o *llm.Observer) {
+	if it == nil {
+		return
+	}
+	it.rulesMu.Lock()
+	it.llmObserver = o
+	it.rulesMu.Unlock()
+}
+
+// LLM returns the attached semantic LLM API observer, if any.
+func (it *Interceptor) LLM() *llm.Observer {
+	if it == nil {
+		return nil
+	}
+	it.rulesMu.RLock()
+	defer it.rulesMu.RUnlock()
+	return it.llmObserver
 }
 
 // Rules returns a snapshot of the currently active MITM rewrite rules.
@@ -195,6 +250,8 @@ func (it *Interceptor) Status() map[string]any {
 	}
 	it.rulesMu.RLock()
 	rc := len(it.rules)
+	dlpOn := it.dlpScanner != nil && it.dlpScanner.Enabled()
+	llmOn := it.llmObserver != nil && it.llmObserver.Enabled()
 	it.rulesMu.RUnlock()
 	return map[string]any{
 		"enabled":         it.enabled.Load(),
@@ -203,6 +260,9 @@ func (it *Interceptor) Status() map[string]any {
 		"rules_count":     rc,
 		"capture_enabled": it.captureEnabled,
 		"captures_count":  it.captures.Len(),
+		"dlp_enabled":     dlpOn,
+		"llm_enabled":     llmOn,
+		"cassette":        it.cassette.Status(),
 	}
 }
 
@@ -371,10 +431,124 @@ func (it *Interceptor) roundTrip(connID string, seq int, req *http.Request, sche
 		ruleName = rule.Name
 	}
 
+	dlpSc := it.DLP()
+	llmObs := it.LLM()
+	var llmProv llm.Provider = llm.ProviderUnknown
+	if llmObs != nil && llmObs.Enabled() {
+		llmProv = llmObs.DetectProvider(req.Host, req.URL.RequestURI())
+	}
+	casMode := it.cassette.Mode()
+	needReadReq := it.captureEnabled ||
+		(rule != nil && len(rule.RequestBodyReplace) > 0) ||
+		(dlpSc != nil && dlpSc.Enabled()) ||
+		(llmProv != llm.ProviderUnknown) ||
+		(casMode != CassetteOff)
+
 	var reqBodyBytes []byte
 	var reqTruncated bool
-	if req.Body != nil && (it.captureEnabled || (rule != nil && len(rule.RequestBodyReplace) > 0)) {
+	if req.Body != nil && needReadReq {
 		reqBodyBytes, reqTruncated, _ = readLimitedBody(req.Body, it.maxBodyBytes)
+	}
+
+	// Egress DLP scan (audit / redact / block secrets & PII before leaving device or hitting cassettes).
+	if dlpSc != nil && dlpSc.Enabled() && !reqTruncated && len(reqBodyBytes) > 0 {
+		dres := dlpSc.ScanRequest(req.Host, req.Method, req.URL.RequestURI(), reqBodyBytes)
+		if dres.Blocked {
+			blkBody := dlp.MarshalBlockJSON(dres)
+			hdr := make(http.Header)
+			hdr.Set("Content-Type", "application/json; charset=utf-8")
+			hdr.Set("Content-Length", strconv.Itoa(len(blkBody)))
+			hdr.Set("X-Kwik-DLP", "blocked")
+			diffs = append(diffs, RewriteDiff{Target: "dlp", Before: "egress", After: "blocked", RuleName: "dlp"})
+			resp := &http.Response{
+				StatusCode:    http.StatusForbidden,
+				Status:        "403 Forbidden",
+				Proto:         "HTTP/1.1",
+				ProtoMajor:    1,
+				ProtoMinor:    1,
+				Header:        hdr,
+				ContentLength: int64(len(blkBody)),
+				Body:          io.NopCloser(bytes.NewReader(blkBody)),
+				Request:       req,
+			}
+			if it.captureEnabled {
+				it.captures.Add(CaptureEntry{
+					ConnID:          connID,
+					Seq:             seq,
+					Method:          req.Method,
+					URL:             fullURL,
+					Host:            req.Host,
+					Status:          resp.StatusCode,
+					DurationMS:      time.Since(start).Milliseconds(),
+					ReqBytes:        int64(len(reqBodyBytes)),
+					RespBytes:       int64(len(blkBody)),
+					Rewritten:       true,
+					RuleName:        "dlp-block",
+					RewriteDiffs:    diffs,
+					ReqHeaders:      flattenHeaders(req.Header, it.captureSensitive),
+					RespHeaders:     flattenHeaders(resp.Header, it.captureSensitive),
+					RespBodyPreview: string(blkBody),
+				})
+			}
+			return resp, nil
+		}
+		if dres.Redacted {
+			reqBodyBytes = dres.Body
+			rewritten = true
+			diffs = append(diffs, RewriteDiff{Target: "dlp", Before: "(sensitive)", After: "redacted", RuleName: "dlp"})
+		}
+	}
+
+	// Deterministic Cassette Replay check (short-circuits upstream dial on hit).
+	if casMode == CassetteReplay {
+		if ent, ok := it.cassette.Lookup(req.Method, fullURL, reqBodyBytes); ok {
+			hdr := make(http.Header)
+			for k, v := range ent.Headers {
+				hdr.Set(k, v)
+			}
+			bodyBytes := []byte(ent.Body)
+			hdr.Set("X-Kwik-Cassette", "replay")
+			hdr.Set("Content-Length", strconv.Itoa(len(bodyBytes)))
+			resp := &http.Response{
+				StatusCode:    ent.Status,
+				Status:        fmt.Sprintf("%d %s", ent.Status, http.StatusText(ent.Status)),
+				Proto:         "HTTP/1.1",
+				ProtoMajor:    1,
+				ProtoMinor:    1,
+				Header:        hdr,
+				ContentLength: int64(len(bodyBytes)),
+				Body:          io.NopCloser(bytes.NewReader(bodyBytes)),
+				Request:       req,
+			}
+			diffs = append(diffs, RewriteDiff{Target: "cassette", Before: "upstream", After: "replay", RuleName: "cassette"})
+			if it.captureEnabled {
+				it.captures.Add(CaptureEntry{
+					ConnID:          connID,
+					Seq:             seq,
+					Method:          req.Method,
+					URL:             fullURL,
+					Host:            req.Host,
+					Status:          resp.StatusCode,
+					DurationMS:      time.Since(start).Milliseconds(),
+					ReqBytes:        int64(len(reqBodyBytes)),
+					RespBytes:       int64(len(bodyBytes)),
+					Rewritten:       true,
+					RuleName:        "cassette-replay",
+					RewriteDiffs:    diffs,
+					ReqHeaders:      flattenHeaders(req.Header, it.captureSensitive),
+					RespHeaders:     flattenHeaders(resp.Header, it.captureSensitive),
+					ReqBodyPreview:  string(reqBodyBytes),
+					RespBodyPreview: ent.Body,
+				})
+			}
+			return resp, nil
+		}
+	}
+
+	var llmModel string
+	var llmStream bool
+	if llmProv != llm.ProviderUnknown {
+		llmModel, llmStream = llm.ParseRequestMeta(reqBodyBytes)
 	}
 
 	// Synthetic short-circuit actions (redirect / reject / mock)
@@ -455,7 +629,7 @@ func (it *Interceptor) roundTrip(connID string, seq int, req *http.Request, sche
 			outReq.Header.Set("Accept-Encoding", "gzip, deflate, br")
 		}
 	}
-	if req.Body != nil && (it.captureEnabled || (rule != nil && len(rule.RequestBodyReplace) > 0)) {
+	if req.Body != nil && needReadReq {
 		outReq.Body = io.NopCloser(bytes.NewReader(reqBodyBytes))
 		outReq.ContentLength = int64(len(reqBodyBytes))
 		outReq.Header.Set("Content-Length", strconv.Itoa(len(reqBodyBytes)))
@@ -463,37 +637,89 @@ func (it *Interceptor) roundTrip(connID string, seq int, req *http.Request, sche
 	outReq.Close = true
 	outReq.Header.Set("Connection", "close")
 
-	upStart := time.Now()
-	upRaw, err := dialUpstream(targetAddr)
-	if err != nil {
-		return nil, err
-	}
-	var upConn io.ReadWriteCloser = upRaw
-	if useTLS {
-		sni := outReq.Host
-		if h, _, serr := net.SplitHostPort(sni); serr == nil {
-			sni = h
+	maxAttempts := 1
+	if llmProv != llm.ProviderUnknown && !reqTruncated {
+		if foOn, foRetries := llmObs.FailoverPolicy(); foOn && foRetries > 0 {
+			maxAttempts = 1 + foRetries
 		}
-		tc := tls.Client(&rwcNetConn{ReadWriteCloser: upRaw}, &tls.Config{
-			ServerName:         sni,
-			InsecureSkipVerify: it.skipVerifyUpstream,
-			NextProtos:         []string{"http/1.1"},
-		})
-		if herr := tc.Handshake(); herr != nil {
-			_ = upRaw.Close()
-			return nil, herr
-		}
-		upConn = tc
 	}
-	defer upConn.Close()
-	upstreamMS := time.Since(upStart).Milliseconds()
 
-	if err := outReq.Write(upConn); err != nil {
-		return nil, err
-	}
-	resp, err := http.ReadResponse(bufio.NewReader(upConn), outReq)
-	if err != nil {
-		return nil, err
+	var (
+		upConn     io.ReadWriteCloser
+		resp       *http.Response
+		upstreamMS int64
+		retried    int
+		err        error
+	)
+	for attempt := 0; attempt < maxAttempts; attempt++ {
+		if attempt > 0 {
+			retried++
+			if upConn != nil {
+				_ = upConn.Close()
+				upConn = nil
+			}
+			if req.Body != nil && needReadReq {
+				outReq.Body = io.NopCloser(bytes.NewReader(reqBodyBytes))
+				outReq.ContentLength = int64(len(reqBodyBytes))
+			}
+		}
+		upStart := time.Now()
+		var upRaw io.ReadWriteCloser
+		upRaw, err = dialUpstream(targetAddr)
+		if err != nil {
+			if attempt+1 < maxAttempts {
+				continue
+			}
+			return nil, err
+		}
+		upConn = upRaw
+		if useTLS {
+			sni := outReq.Host
+			if h, _, serr := net.SplitHostPort(sni); serr == nil {
+				sni = h
+			}
+			tc := tls.Client(&rwcNetConn{ReadWriteCloser: upRaw}, &tls.Config{
+				ServerName:         sni,
+				InsecureSkipVerify: it.skipVerifyUpstream,
+				NextProtos:         []string{"http/1.1"},
+			})
+			if herr := tc.Handshake(); herr != nil {
+				_ = upRaw.Close()
+				upConn = nil
+				err = herr
+				if attempt+1 < maxAttempts {
+					continue
+				}
+				return nil, herr
+			}
+			upConn = tc
+		}
+		upstreamMS = time.Since(upStart).Milliseconds()
+
+		if err = outReq.Write(upConn); err != nil {
+			_ = upConn.Close()
+			upConn = nil
+			if attempt+1 < maxAttempts {
+				continue
+			}
+			return nil, err
+		}
+		resp, err = http.ReadResponse(bufio.NewReader(upConn), outReq)
+		if err != nil {
+			_ = upConn.Close()
+			upConn = nil
+			if attempt+1 < maxAttempts {
+				continue
+			}
+			return nil, err
+		}
+		if attempt+1 < maxAttempts && llm.IsFailoverStatus(resp.StatusCode) {
+			_ = resp.Body.Close()
+			_ = upConn.Close()
+			upConn = nil
+			continue
+		}
+		break
 	}
 	ttfbMS := time.Since(start).Milliseconds()
 
@@ -504,9 +730,30 @@ func (it *Interceptor) roundTrip(connID string, seq int, req *http.Request, sche
 		}
 	}
 
+	isSSE := strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "text/event-stream")
 	var respBodyBytes []byte
 	var respBytes int64
-	needReadResp := it.captureEnabled || (rule != nil && len(rule.ResponseBodyReplace) > 0 && isTextLikeContentType(resp.Header.Get("Content-Type")))
+	needReadResp := it.captureEnabled ||
+		casMode == CassetteRecord ||
+		(rule != nil && len(rule.ResponseBodyReplace) > 0 && isTextLikeContentType(resp.Header.Get("Content-Type"))) ||
+		(llmProv != llm.ProviderUnknown && !isSSE && !llmStream)
+
+	if !needReadResp && llmProv != llm.ProviderUnknown && (isSSE || llmStream) && resp.Body != nil {
+		// Stream directly to caller so TTFT stays real-time; close upConn when stream ends.
+		baseCall := llm.Call{
+			Provider: llmProv,
+			Host:     req.Host,
+			Path:     req.URL.RequestURI(),
+			Model:    llmModel,
+			Stream:   true,
+			Status:   resp.StatusCode,
+			Retried:  retried,
+		}
+		resp.Body = llmObs.WrapStream(&closeWithConn{ReadCloser: resp.Body, conn: upConn}, baseCall, start)
+		return resp, nil
+	}
+	defer upConn.Close()
+
 	if needReadResp && resp.Body != nil {
 		rawResp, respTrunc, rerr := readLimitedBody(resp.Body, it.maxBodyBytes)
 		if rerr != nil {
@@ -538,8 +785,30 @@ func (it *Interceptor) roundTrip(connID string, seq int, req *http.Request, sche
 		} else {
 			resp.Body = io.NopCloser(bytes.NewReader(rawResp))
 		}
-		if isTextLikeContentType(resp.Header.Get("Content-Type")) {
+		if isTextLikeContentType(resp.Header.Get("Content-Type")) || isSSE {
 			respBodyBytes = decoded
+		}
+		if casMode == CassetteRecord && !respTrunc {
+			it.cassette.Record(req.Method, fullURL, reqBodyBytes, resp.StatusCode, flattenHeaders(resp.Header, true), decoded)
+		}
+		if llmProv != llm.ProviderUnknown {
+			m, pt, ct := llm.ParseResponseUsage(llmProv, decoded)
+			if llmModel == "" && m != "" {
+				llmModel = m
+			}
+			llmObs.Record(llm.Call{
+				Provider:         llmProv,
+				Host:             req.Host,
+				Path:             req.URL.RequestURI(),
+				Model:            llmModel,
+				Stream:           llmStream || isSSE,
+				Status:           resp.StatusCode,
+				PromptTokens:     pt,
+				CompletionTokens: ct,
+				TTFTMs:           float64(ttfbMS),
+				DurationMs:       float64(time.Since(start).Microseconds()) / 1000.0,
+				Retried:          retried,
+			})
 		}
 	}
 
@@ -583,3 +852,20 @@ type dummyAddr struct{}
 
 func (dummyAddr) Network() string { return "kwik" }
 func (dummyAddr) String() string  { return "kwik" }
+
+type closeWithConn struct {
+	io.ReadCloser
+	conn io.ReadWriteCloser
+	once sync.Once
+}
+
+func (c *closeWithConn) Close() error {
+	var err error
+	c.once.Do(func() {
+		err = c.ReadCloser.Close()
+		if c.conn != nil {
+			_ = c.conn.Close()
+		}
+	})
+	return err
+}

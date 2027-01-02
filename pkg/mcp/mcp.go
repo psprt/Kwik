@@ -22,6 +22,7 @@ type Backend interface {
 	ReloadRulesJSON(ctx context.Context) (any, error)
 	DoctorJSON(ctx context.Context, host string, port uint16) any
 	SystemDoctorJSON(ctx context.Context) any
+	LLMStatsJSON() any
 }
 
 // Server implements a zero-dependency MCP JSON-RPC 2.0 server over stdio and Streamable HTTP.
@@ -79,6 +80,11 @@ func toolDefinitions() []toolDef {
 				},
 				"required": []string{"host"},
 			},
+		},
+		{
+			Name:        "kwik_llm_stats",
+			Description: "Return semantic LLM gateway telemetry (requests, token usage, estimated USD cost, TTFT, throughput, rate limits, DLP hits, and cassette status).",
+			InputSchema: map[string]any{"type": "object", "properties": map[string]any{}},
 		},
 		{
 			Name:        "kwik_probe",
@@ -345,6 +351,8 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 			args.Port = 443
 		}
 		return s.backend.DoctorJSON(ctx, args.Host, args.Port), false
+	case "kwik_llm_stats":
+		return s.backend.LLMStatsJSON(), false
 	default:
 		return map[string]any{"error": fmt.Sprintf("unknown tool %q", name)}, true
 	}

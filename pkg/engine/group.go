@@ -47,6 +47,70 @@ type memberHealth struct {
 	failCount     uint64
 	consecFails   int
 	lastFailed    time.Time
+	profileHealth map[string]*profileMetric
+}
+
+type profileMetric struct {
+	ewmaMS       float64
+	successCount uint64
+	failCount    uint64
+	consecFails  int
+	lastFailed   time.Time
+}
+
+func (pm *profileMetric) score() float64 {
+	lat := pm.ewmaMS
+	if lat <= 0 {
+		lat = 180.0
+	}
+	total := pm.successCount + pm.failCount
+	sr := 1.0
+	if total > 0 {
+		sr = float64(pm.successCount) / float64(total)
+	}
+	if sr < 0.1 {
+		sr = 0.1
+	}
+	return math.Round((lat/sr+float64(pm.consecFails)*400.0)*10) / 10
+}
+
+// ClassifyProfile maps a target host/port to a traffic class for app-aware smart routing.
+func ClassifyProfile(host string, port uint16) string {
+	h := strings.ToLower(strings.TrimSpace(host))
+	switch {
+	case strings.Contains(h, "openai.com") ||
+		strings.Contains(h, "anthropic.com") ||
+		strings.Contains(h, "generativelanguage.googleapis.com") ||
+		strings.Contains(h, "claude.ai") ||
+		strings.Contains(h, "openrouter.ai") ||
+		strings.Contains(h, "deepseek.com") ||
+		strings.Contains(h, "groq.com") ||
+		strings.Contains(h, "x.ai"):
+		return "llm"
+	case strings.Contains(h, "youtube.com") ||
+		strings.Contains(h, "googlevideo.com") ||
+		strings.Contains(h, "netflix.com") ||
+		strings.Contains(h, "nflxvideo.net") ||
+		strings.Contains(h, "disneyplus.com") ||
+		strings.Contains(h, "twitch.tv") ||
+		strings.Contains(h, "bilibili.com"):
+		return "video"
+	case strings.Contains(h, "steam") ||
+		strings.Contains(h, "epicgames.com") ||
+		strings.Contains(h, "riotgames.com") ||
+		strings.Contains(h, "playstation.net") ||
+		strings.Contains(h, "xboxlive.com"):
+		return "gaming"
+	case port == 22 ||
+		strings.Contains(h, "github.com") ||
+		strings.Contains(h, "gitlab.com") ||
+		strings.Contains(h, "githubusercontent.com") ||
+		strings.Contains(h, "npmjs.org") ||
+		strings.Contains(h, "pypi.org"):
+		return "interactive"
+	default:
+		return "general"
+	}
 }
 
 func (mh *memberHealth) successRate() float64 {
@@ -292,6 +356,88 @@ func (g *OutboundGroup) RecordProbe(member string, ok bool, latencyMS int64) {
 // RecordDialResult feeds real-world dial outcomes and TTFB into the Smart Group scorer.
 func (g *OutboundGroup) RecordDialResult(member string, ok bool, ttfbMS int64) {
 	g.RecordProbe(member, ok, ttfbMS)
+}
+
+// RecordResultForProfile updates per-profile EWMA health (e.g. llm, video, gaming, interactive)
+// in addition to the member's overall health counters.
+func (g *OutboundGroup) RecordResultForProfile(member, profile string, ok bool, latencyMS int64) {
+	g.RecordProbe(member, ok, latencyMS)
+	if profile == "" || profile == "general" {
+		return
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	mh, exists := g.health[member]
+	if !exists {
+		return
+	}
+	if mh.profileHealth == nil {
+		mh.profileHealth = make(map[string]*profileMetric)
+	}
+	pm := mh.profileHealth[profile]
+	if pm == nil {
+		pm = &profileMetric{}
+		mh.profileHealth[profile] = pm
+	}
+	if ok {
+		pm.successCount++
+		pm.consecFails = 0
+		if pm.ewmaMS == 0 {
+			pm.ewmaMS = float64(latencyMS)
+		} else {
+			pm.ewmaMS = pm.ewmaMS*0.7 + float64(latencyMS)*0.3
+		}
+	} else {
+		pm.failCount++
+		pm.consecFails++
+		pm.lastFailed = time.Now()
+	}
+}
+
+// SelectForProfile returns an ordered candidate list ranked by profile-specific EWMA score
+// when the group is "smart" and profile telemetry exists; otherwise falls back to Candidates(host).
+func (g *OutboundGroup) SelectForProfile(host, profile string) []string {
+	if g.Type != "smart" || profile == "" || profile == "general" {
+		return g.Candidates(host)
+	}
+	host = strings.ToLower(strings.TrimSpace(host))
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	now := time.Now()
+	for _, m := range g.Members {
+		mh := g.health[m]
+		if !mh.healthy && !mh.lastFailed.IsZero() && now.Sub(mh.lastFailed) > 30*time.Second {
+			mh.healthy = true
+		}
+	}
+	primary := ""
+	bestScore := math.MaxFloat64
+	for _, m := range g.Members {
+		mh := g.health[m]
+		if !mh.healthy {
+			continue
+		}
+		sc := mh.smartScore()
+		if mh.profileHealth != nil {
+			if pm := mh.profileHealth[profile]; pm != nil && (pm.successCount+pm.failCount) > 0 {
+				sc = pm.score()
+			}
+		}
+		if primary == "" || sc < bestScore {
+			primary = m
+			bestScore = sc
+		}
+	}
+	out := make([]string, 0, len(g.Members))
+	if primary != "" {
+		out = append(out, primary)
+	}
+	for _, m := range g.Members {
+		if m != primary && g.health[m].healthy {
+			out = append(out, m)
+		}
+	}
+	return out
 }
 
 // MarkFailed marks member unhealthy for failover cooling.

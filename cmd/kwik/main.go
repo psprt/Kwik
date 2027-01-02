@@ -409,6 +409,10 @@ func main() {
 		}
 	case "diff":
 		runDiffCommand(os.Args[2:])
+	case "evolve":
+		runEvolveCommand(os.Args[2:])
+	case "mcp-remote":
+		runMCPRemoteCommand(os.Args[2:])
 	case "ctl":
 		runCtlCommand(os.Args[2:])
 	case "top":
@@ -505,6 +509,8 @@ func printUsage() {
 	fmt.Println("  import-uri [-listen addr] <uri> Convert a node URI into JSONC client config")
 	fmt.Println("  ssh-proxy -server h:p -target n OpenSSH ProxyCommand over KTP Shell (/ktp-ssh)")
 	fmt.Println("  mcp -c <config.jsonc>          Run zero-dependency stdio MCP control server")
+	fmt.Println("  mcp-remote -url <u/ktp-mcp>    Bridge stdio MCP to a remote Kwik node over KTP/1")
+	fmt.Println("  evolve [-apply] \"<intent>\"     Compile & safely apply intent-driven config evolution")
 	fmt.Println("  nl-rule \"<intent>\"             Compile natural-language intent into a JSONC route rule")
 	fmt.Println("  sub-import [-listen addr] <url> Fetch subscription URL and emit JSONC with sticky urltest")
 	fmt.Println("  ruleset-info <file>            Inspect binary .srs / .list / .jsonc rule-set")

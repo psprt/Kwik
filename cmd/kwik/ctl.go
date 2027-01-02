@@ -71,7 +71,7 @@ func runCtlCommand(args []string) {
 	base := strings.TrimRight(*api, "/")
 	rest := fs.Args()
 	if len(rest) == 0 {
-		log.Fatal("usage: kwik ctl [-api url] [-secret tok] [-json] <status|groups|mode [name]|conns [-outbound tag] [-host s] [-network tcp|udp]|kill <id>|trace <id> [-follow]|mitm rules [list|add|del]|subscriptions [status|refresh [tag]]|cache [status|flush [fakeip|all]]|ebpf [status]|bench [run|history]|captures|logs|reload|select <group> <member>|gateway [on|off]|metrics|probe [outbound]|flush-fakeip|doctor [host]>")
+		log.Fatal("usage: kwik ctl [-api url] [-secret tok] [-json] <status|groups|mode [name]|conns [-outbound tag] [-host s] [-network tcp|udp]|kill <id>|trace <id> [-follow]|mitm rules [list|add|del]|dlp [stats|events]|llm [stats|calls]|sandbox [audit|grants|grant|approvals|decide]|cassette [status|record <path>|replay <path>|stop]|evolve [-apply] <intent>|subscriptions [status|refresh [tag]]|cache [status|flush [fakeip|all]]|ebpf [status]|bench [run|history]|captures|logs|reload|select <group> <member>|gateway [on|off]|metrics|probe [outbound]|flush-fakeip|doctor [host]>")
 	}
 
 	client := &http.Client{Timeout: 12 * time.Second}
@@ -204,6 +204,104 @@ func runCtlCommand(args []string) {
 		}
 	case "captures":
 		data, code, err = apiRequest(client, http.MethodGet, base+"/mitm/captures?limit=50", *secret, nil)
+	case "dlp":
+		subAct := "stats"
+		if len(rest) >= 2 {
+			subAct = strings.ToLower(rest[1])
+		}
+		if subAct == "events" || subAct == "log" {
+			data, code, err = apiRequest(client, http.MethodGet, base+"/dlp/events?limit=50", *secret, nil)
+		} else {
+			data, code, err = apiRequest(client, http.MethodGet, base+"/dlp/stats", *secret, nil)
+		}
+	case "llm":
+		subAct := "stats"
+		if len(rest) >= 2 {
+			subAct = strings.ToLower(rest[1])
+		}
+		if subAct == "calls" || subAct == "list" || subAct == "log" {
+			data, code, err = apiRequest(client, http.MethodGet, base+"/llm/calls?limit=50", *secret, nil)
+		} else {
+			data, code, err = apiRequest(client, http.MethodGet, base+"/llm/stats", *secret, nil)
+		}
+	case "sandbox":
+		subAct := "audit"
+		if len(rest) >= 2 {
+			subAct = strings.ToLower(rest[1])
+		}
+		switch subAct {
+		case "audit":
+			data, code, err = apiRequest(client, http.MethodGet, base+"/sandbox/audit?limit=50", *secret, nil)
+		case "grants":
+			data, code, err = apiRequest(client, http.MethodGet, base+"/sandbox/grants", *secret, nil)
+		case "grant":
+			if len(rest) < 3 {
+				log.Fatal("usage: kwik ctl sandbox grant <domain> [ttl_sec]")
+			}
+			ttl := 600
+			if len(rest) >= 4 {
+				_, _ = fmt.Sscanf(rest[3], "%d", &ttl)
+			}
+			data, code, err = apiRequest(client, http.MethodPost, base+"/sandbox/grant", *secret, map[string]any{"domain": rest[2], "ttl_sec": ttl})
+		case "approvals", "pending":
+			data, code, err = apiRequest(client, http.MethodGet, base+"/sandbox/approvals", *secret, nil)
+		case "decide", "approve", "deny":
+			if subAct == "decide" {
+				if len(rest) < 4 {
+					log.Fatal("usage: kwik ctl sandbox decide <id> <allow_once|allow_10m|allow_1h|deny>")
+				}
+				data, code, err = apiRequest(client, http.MethodPost, base+"/sandbox/decide", *secret, map[string]string{"id": rest[2], "decision": rest[3]})
+			} else {
+				if len(rest) < 3 {
+					log.Fatalf("usage: kwik ctl sandbox %s <id>", subAct)
+				}
+				dec := "allow_10m"
+				if subAct == "deny" {
+					dec = "deny"
+				}
+				data, code, err = apiRequest(client, http.MethodPost, base+"/sandbox/decide", *secret, map[string]string{"id": rest[2], "decision": dec})
+			}
+		default:
+			log.Fatalf("unknown sandbox action %q", subAct)
+		}
+	case "cassette":
+		subAct := "status"
+		if len(rest) >= 2 {
+			subAct = strings.ToLower(rest[1])
+		}
+		switch subAct {
+		case "status":
+			data, code, err = apiRequest(client, http.MethodGet, base+"/mitm/cassette", *secret, nil)
+		case "record":
+			if len(rest) < 3 {
+				log.Fatal("usage: kwik ctl cassette record <path>")
+			}
+			data, code, err = apiRequest(client, http.MethodPost, base+"/mitm/cassette/record", *secret, map[string]string{"path": rest[2]})
+		case "replay":
+			if len(rest) < 3 {
+				log.Fatal("usage: kwik ctl cassette replay <path>")
+			}
+			data, code, err = apiRequest(client, http.MethodPost, base+"/mitm/cassette/replay", *secret, map[string]string{"path": rest[2]})
+		case "stop":
+			data, code, err = apiRequest(client, http.MethodPost, base+"/mitm/cassette/stop", *secret, map[string]any{})
+		default:
+			log.Fatalf("unknown cassette action %q (use status|record|replay|stop)", subAct)
+		}
+	case "evolve":
+		apply := false
+		var parts []string
+		for _, a := range rest[1:] {
+			if a == "-apply" || a == "--apply" {
+				apply = true
+			} else {
+				parts = append(parts, a)
+			}
+		}
+		intent := strings.TrimSpace(strings.Join(parts, " "))
+		if intent == "" {
+			log.Fatal(`usage: kwik ctl evolve [-apply] "<intent>"`)
+		}
+		data, code, err = apiRequest(client, http.MethodPost, base+"/config/evolve", *secret, map[string]any{"intent": intent, "apply": apply})
 	case "flush-fakeip":
 		data, code, err = apiRequest(client, http.MethodPost, base+"/cache/fakeip/flush", *secret, map[string]any{})
 	case "doctor":
