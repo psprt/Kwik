@@ -21,6 +21,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/psprt/kwik/pkg/tun"
 	utls "github.com/refraction-networking/utls"
 )
 
@@ -67,6 +68,27 @@ func DecodeShortIDHex(raw string) ([8]byte, error) {
 	return out, nil
 }
 
+// selectRealityHelloID maps a fingerprint name to an X25519/TLS 1.3-capable uTLS
+// preset. utls.HelloRandomized can pick legacy/non-X25519 ClientHellos that fail
+// REALITY ECDH key-share extraction, so "random" rotates among modern browsers.
+func selectRealityHelloID(fp string) utls.ClientHelloID {
+	id := selectClientHelloID(fp)
+	switch id {
+	case utls.HelloGolang:
+		return utls.HelloChrome_Auto
+	case utls.HelloRandomized:
+		candidates := []utls.ClientHelloID{
+			utls.HelloChrome_Auto,
+			utls.HelloFirefox_Auto,
+			utls.HelloEdge_Auto,
+			utls.HelloSafari_Auto,
+		}
+		return candidates[int(time.Now().UnixNano()&0x7fffffff)%len(candidates)]
+	default:
+		return id
+	}
+}
+
 // DialXTLSReality performs a wire-compatible XTLS REALITY client handshake over uTLS,
 // compatible with standard XTLS REALITY upstream servers.
 func DialXTLSReality(ctx context.Context, addr string, opts UTLSOptions) (net.Conn, error) {
@@ -83,8 +105,15 @@ func DialXTLSReality(ctx context.Context, addr string, opts UTLSOptions) (net.Co
 		return nil, err
 	}
 
-	dialer := &net.Dialer{Timeout: 8 * time.Second}
-	rawConn, err := dialer.DialContext(ctx, "tcp", addr)
+	dialCtx := opts.DialContext
+	if dialCtx == nil {
+		if DefaultDialContext != nil {
+			dialCtx = DefaultDialContext
+		} else {
+			dialCtx = tun.NewProtectedDialer(8 * time.Second).DialContext
+		}
+	}
+	rawConn, err := dialCtx(ctx, "tcp", addr)
 	if err != nil {
 		return nil, err
 	}
@@ -136,10 +165,7 @@ func DialXTLSReality(ctx context.Context, addr string, opts UTLSOptions) (net.Co
 		},
 	}
 
-	helloID := selectClientHelloID(opts.Fingerprint)
-	if helloID == utls.HelloGolang {
-		helloID = utls.HelloChrome_Auto
-	}
+	helloID := selectRealityHelloID(opts.Fingerprint)
 	uConn := utls.UClient(rawConn, cfg, utls.HelloCustom)
 	spec, err := utls.UTLSIdToSpec(helloID)
 	if err != nil {
@@ -157,11 +183,43 @@ func DialXTLSReality(ctx context.Context, addr string, opts UTLSOptions) (net.Co
 
 	hello := uConn.HandshakeState.Hello
 	ksKeys := uConn.HandshakeState.State13.KeyShareKeys
-	if ksKeys == nil || ksKeys.Ecdhe == nil {
-		_ = rawConn.Close()
-		return nil, errors.New("uTLS preset missing X25519 KeyShareKeys.Ecdhe")
+	var ecdhe *ecdh.PrivateKey
+	if ksKeys != nil {
+		ecdhe = ksKeys.Ecdhe
+		if ecdhe == nil {
+			ecdhe = ksKeys.MlkemEcdhe
+		}
 	}
-	shared, err := ksKeys.Ecdhe.ECDH(serverPub)
+	if ecdhe == nil {
+		// Defensive fallback to Chrome_Auto if a custom/older preset lacks X25519.
+		uConn = utls.UClient(rawConn, cfg, utls.HelloCustom)
+		spec, err = utls.UTLSIdToSpec(utls.HelloChrome_Auto)
+		if err != nil {
+			_ = rawConn.Close()
+			return nil, err
+		}
+		if err := uConn.ApplyPreset(&spec); err != nil {
+			_ = rawConn.Close()
+			return nil, err
+		}
+		if err := uConn.BuildHandshakeState(); err != nil {
+			_ = rawConn.Close()
+			return nil, err
+		}
+		hello = uConn.HandshakeState.Hello
+		ksKeys = uConn.HandshakeState.State13.KeyShareKeys
+		if ksKeys != nil {
+			ecdhe = ksKeys.Ecdhe
+			if ecdhe == nil {
+				ecdhe = ksKeys.MlkemEcdhe
+			}
+		}
+		if ecdhe == nil {
+			_ = rawConn.Close()
+			return nil, errors.New("uTLS preset missing X25519 KeyShareKeys.Ecdhe")
+		}
+	}
+	shared, err := ecdhe.ECDH(serverPub)
 	if err != nil {
 		_ = rawConn.Close()
 		return nil, fmt.Errorf("reality ECDH failed: %w", err)

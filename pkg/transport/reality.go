@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"github.com/psprt/kwik/pkg/kpp"
+	"github.com/psprt/kwik/pkg/tun"
 	utls "github.com/refraction-networking/utls"
 )
 
@@ -67,6 +68,7 @@ type UTLSOptions struct {
 	Insecure    bool
 	RealityPub  string // hex X25519 public key (enables REALITY SessionID auth)
 	ShortID     string // hex up to 8 bytes
+	DialContext func(ctx context.Context, network, addr string) (net.Conn, error)
 }
 
 func selectClientHelloID(fp string) utls.ClientHelloID {
@@ -291,8 +293,15 @@ func verifyRealityClientHello(fields *realityClientHelloFields, privKeyBytes []b
 
 // DialUTLS establishes a TCP connection wrapped in a uTLS browser-fingerprinted TLS 1.3 handshake.
 func DialUTLS(ctx context.Context, addr string, opts UTLSOptions) (net.Conn, error) {
-	dialer := &net.Dialer{Timeout: 8 * time.Second}
-	rawConn, err := dialer.DialContext(ctx, "tcp", addr)
+	dialCtx := opts.DialContext
+	if dialCtx == nil {
+		if DefaultDialContext != nil {
+			dialCtx = DefaultDialContext
+		} else {
+			dialCtx = tun.NewProtectedDialer(8 * time.Second).DialContext
+		}
+	}
+	rawConn, err := dialCtx(ctx, "tcp", addr)
 	if err != nil {
 		return nil, err
 	}
@@ -314,6 +323,7 @@ func DialUTLS(ctx context.Context, addr string, opts UTLSOptions) (net.Conn, err
 	}
 	helloID := selectClientHelloID(opts.Fingerprint)
 	if opts.RealityPub != "" {
+		helloID = selectRealityHelloID(opts.Fingerprint)
 		pubBytes, err := DecodeRealityPublicKey(opts.RealityPub)
 		if err != nil {
 			_ = rawConn.Close()
@@ -349,8 +359,26 @@ func DialUTLS(ctx context.Context, addr string, opts UTLSOptions) (net.Conn, err
 		hello := uConn.HandshakeState.Hello
 		ksKeys := uConn.HandshakeState.State13.KeyShareKeys
 		if ksKeys == nil || ksKeys.Ecdhe == nil {
-			_ = rawConn.Close()
-			return nil, errors.New("uTLS preset missing X25519 KeyShareKeys.Ecdhe")
+			uConn = utls.UClient(rawConn, cfg, utls.HelloCustom)
+			spec, err = utls.UTLSIdToSpec(utls.HelloChrome_Auto)
+			if err != nil {
+				_ = rawConn.Close()
+				return nil, err
+			}
+			if err := uConn.ApplyPreset(&spec); err != nil {
+				_ = rawConn.Close()
+				return nil, err
+			}
+			if err := uConn.BuildHandshakeState(); err != nil {
+				_ = rawConn.Close()
+				return nil, err
+			}
+			hello = uConn.HandshakeState.Hello
+			ksKeys = uConn.HandshakeState.State13.KeyShareKeys
+			if ksKeys == nil || ksKeys.Ecdhe == nil {
+				_ = rawConn.Close()
+				return nil, errors.New("uTLS preset missing X25519 KeyShareKeys.Ecdhe")
+			}
 		}
 		shared, err := ksKeys.Ecdhe.ECDH(serverPub)
 		if err != nil {

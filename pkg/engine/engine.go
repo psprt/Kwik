@@ -162,6 +162,7 @@ func New(cfg *config.Config) (*Engine, error) {
 		outbound.SetDefaultRoutingMark(cfg.Route.RoutingMark)
 	}
 	transport.ListenPacketFunc = outbound.ListenConfig().ListenPacket
+	transport.DefaultDialContext = outbound.NewDialer(8 * time.Second).DialContext
 	sets, err := loadRuleSets(cfg.Route.RuleSets)
 	if err != nil {
 		return nil, err

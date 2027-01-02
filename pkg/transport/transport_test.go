@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"github.com/psprt/kwik/pkg/kpp"
+	utls "github.com/refraction-networking/utls"
 )
 
 func TestRealityAuthorizedAndDecoyPassthrough(t *testing.T) {
@@ -399,5 +400,38 @@ func TestWebSocketAndXTLSRealityKeys(t *testing.T) {
 	}
 	if err := <-done; err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestSelectRealityHelloIDRandomAlwaysHasX25519(t *testing.T) {
+	for i := 0; i < 16; i++ {
+		id := selectRealityHelloID("random")
+		if id == utls.HelloRandomized || id == utls.HelloGolang {
+			t.Fatalf("selectRealityHelloID(\"random\") returned unsupported preset: %v", id)
+		}
+		spec, err := utls.UTLSIdToSpec(id)
+		if err != nil {
+			t.Fatalf("UTLSIdToSpec(%v) failed: %v", id, err)
+		}
+		c1, c2 := net.Pipe()
+		uc := utls.UClient(c1, &utls.Config{ServerName: "example.com", InsecureSkipVerify: true}, utls.HelloCustom)
+		if err := uc.ApplyPreset(&spec); err != nil {
+			_ = c1.Close()
+			_ = c2.Close()
+			t.Fatalf("ApplyPreset(%v) failed: %v", id, err)
+		}
+		if err := uc.BuildHandshakeState(); err != nil {
+			_ = c1.Close()
+			_ = c2.Close()
+			t.Fatalf("BuildHandshakeState(%v) failed: %v", id, err)
+		}
+		ks := uc.HandshakeState.State13.KeyShareKeys
+		if ks == nil || (ks.Ecdhe == nil && ks.MlkemEcdhe == nil) {
+			_ = c1.Close()
+			_ = c2.Close()
+			t.Fatalf("preset %v missing X25519 key share", id)
+		}
+		_ = c1.Close()
+		_ = c2.Close()
 	}
 }

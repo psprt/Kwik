@@ -12,6 +12,11 @@ import (
 	"github.com/psprt/kwik/pkg/tun"
 )
 
+// DefaultDialContext optionally supplies a protected TCP dialer (e.g. Linux
+// SO_MARK or Android VpnService.protect) for outer transports when callers do
+// not provide OuterOptions.DialContext.
+var DefaultDialContext func(ctx context.Context, network, addr string) (net.Conn, error)
+
 // OuterOptions configures composable outer transport layers:
 // "tcp", "tls", "utls", "reality", "ws", "ws+tls", "ws+utls", "ws+reality",
 // "httpupgrade", "httpupgrade+tls", "httpupgrade+utls", "httpupgrade+reality",
@@ -123,7 +128,11 @@ func DialOuterStream(ctx context.Context, addr string, opts OuterOptions) (net.C
 
 	baseDial := opts.DialContext
 	if baseDial == nil {
-		baseDial = tun.NewProtectedDialer(8 * time.Second).DialContext
+		if DefaultDialContext != nil {
+			baseDial = DefaultDialContext
+		} else {
+			baseDial = tun.NewProtectedDialer(8 * time.Second).DialContext
+		}
 	}
 
 	dialRaw := func() (net.Conn, error) {
@@ -131,20 +140,20 @@ func DialOuterStream(ctx context.Context, addr string, opts OuterOptions) (net.C
 	}
 
 	dialTLS := func() (net.Conn, error) {
-		raw, err := dialRaw()
-		if err != nil {
-			return nil, err
-		}
-		raw = wrapTLSFragment(raw, opts)
-		if opts.Fingerprint != "" && !strings.EqualFold(opts.Fingerprint, "go") && opts.DialContext == nil && !opts.TLSFragment {
-			_ = raw.Close()
+		if opts.Fingerprint != "" && !strings.EqualFold(opts.Fingerprint, "go") && !opts.TLSFragment {
 			return DialUTLS(ctx, addr, UTLSOptions{
 				ServerName:  sni,
 				Fingerprint: opts.Fingerprint,
 				ALPN:        opts.ALPN,
 				Insecure:    opts.Insecure,
+				DialContext: baseDial,
 			})
 		}
+		raw, err := dialRaw()
+		if err != nil {
+			return nil, err
+		}
+		raw = wrapTLSFragment(raw, opts)
 		alpn := opts.ALPN
 		if len(alpn) == 0 {
 			alpn = []string{"h2", "http/1.1"}
@@ -177,20 +186,20 @@ func DialOuterStream(ctx context.Context, addr string, opts OuterOptions) (net.C
 		case "tcp", "ws", "httpupgrade", "grpc", "xhttp":
 			return baseDial(dCtx, "tcp", addr)
 		case "tls", "ws+tls", "httpupgrade+tls", "grpc+tls", "xhttp+tls":
-			raw, rErr := baseDial(dCtx, "tcp", addr)
-			if rErr != nil {
-				return nil, rErr
-			}
-			raw = wrapTLSFragment(raw, opts)
-			if opts.Fingerprint != "" && !strings.EqualFold(opts.Fingerprint, "go") && opts.DialContext == nil && !opts.TLSFragment {
-				_ = raw.Close()
+			if opts.Fingerprint != "" && !strings.EqualFold(opts.Fingerprint, "go") && !opts.TLSFragment {
 				return DialUTLS(dCtx, addr, UTLSOptions{
 					ServerName:  sni,
 					Fingerprint: opts.Fingerprint,
 					ALPN:        opts.ALPN,
 					Insecure:    opts.Insecure,
+					DialContext: baseDial,
 				})
 			}
+			raw, rErr := baseDial(dCtx, "tcp", addr)
+			if rErr != nil {
+				return nil, rErr
+			}
+			raw = wrapTLSFragment(raw, opts)
 			alpn := opts.ALPN
 			if len(alpn) == 0 {
 				alpn = []string{"h2", "http/1.1"}
@@ -207,7 +216,7 @@ func DialOuterStream(ctx context.Context, addr string, opts OuterOptions) (net.C
 			}
 			return tc, nil
 		case "utls", "ws+utls", "httpupgrade+utls", "grpc+utls", "xhttp+utls":
-			if opts.DialContext != nil || opts.TLSFragment {
+			if opts.TLSFragment {
 				return dialTLS()
 			}
 			return DialUTLS(dCtx, addr, UTLSOptions{
@@ -215,6 +224,7 @@ func DialOuterStream(ctx context.Context, addr string, opts OuterOptions) (net.C
 				Fingerprint: opts.Fingerprint,
 				ALPN:        opts.ALPN,
 				Insecure:    opts.Insecure,
+				DialContext: baseDial,
 			})
 		case "reality", "ws+reality", "httpupgrade+reality", "grpc+reality", "xhttp+reality":
 			return DialXTLSReality(dCtx, addr, UTLSOptions{
@@ -224,6 +234,7 @@ func DialOuterStream(ctx context.Context, addr string, opts OuterOptions) (net.C
 				Insecure:    opts.Insecure,
 				RealityPub:  opts.RealityPub,
 				ShortID:     opts.ShortID,
+				DialContext: baseDial,
 			})
 		default:
 			return nil, fmt.Errorf("unsupported outer transport %q", mode)
